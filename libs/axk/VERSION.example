@@ -1,0 +1,17 @@
+# AiPi-MagicOS 制品锁 —— 一份制品一个文件，与 .a 和头文件同一次提交。
+# 复制为 libs/axk/VERSION 并填真实值；tools/preflight.py 只认 libs/axk/VERSION。
+#
+# 这四项决定制品能不能用：sdk / toolchain / abi / *_sha256。
+# 任一不符都不要"先跑起来再查"，直接退回内核仓重出对应目标。
+
+version=0.1.0
+commit=0000000000000000000000000000000000000000
+sdk=v2.3.40
+toolchain=riscv64-unknown-elf-gcc 14.3.0
+abi=RVC, double-float ABI
+target=bl618dg-ap-freertos
+built_at=2026-12-08T00:00:00Z
+
+# 制品本体与配置指纹（preflight 逐项比对）
+libaxk_core_sha256=0000000000000000000000000000000000000000000000000000000000000000
+config_sha256=0000000000000000000000000000000000000000000000000000000000000000

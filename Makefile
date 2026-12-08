@@ -21,3 +21,8 @@ $(error Bouffalo SDK 未就绪：$(BL_SDK_BASE) 下找不到 project.build，请
 endif
 
 include $(BL_SDK_BASE)/project.build
+
+# 单独跑内核制品自检（cmake 配置期会自动跑同一份脚本）
+preflight:
+	$(PYTHON) tools/preflight.py --repo-root . --allow-absent
+.PHONY: preflight

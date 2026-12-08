@@ -8,18 +8,35 @@
 libs/axk/
 ├─ include/axk/           公共头文件（common/ execution/ kernel/ platform/）
 ├─ lib/libaxk_core.a      BL618DG · FreeRTOS · AP 核 的静态库
-└─ VERSION                版本行：<tag> <commit> <构建日期>
+├─ VERSION                制品锁（四项判据，见下）
+└─ VERSION.example        模板：复制为 VERSION 后填真实值
 ```
 
-三者**同一次提交、同一个版本**。当前为空位（`include/`、`lib/` 只有 `.gitkeep`），等首个制品落地。
+当前为空位：`include/`、`lib/` 只有 `.gitkeep`，等首个制品落地。
 
-## 放置方法
+## VERSION 是闸门判据
+
+```
+version / commit         制品版本与内核 commit
+sdk                      SDK 子仓库 tag（preflight 与 os/ 对账）
+toolchain                GCC 版本（与当前编译器比 major.minor）
+abi                      ELF Flags（与 SDK 自带参考库比）
+libaxk_core_sha256       制品本体 sha256
+config_sha256            生成物指纹（追踪可复现性）
+```
+
+`tools/preflight.py` 在 cmake 配置期自动跑：制品缺席放行；一旦放入 `.a`，四项任一不符即 `FATAL_ERROR`。
+
+## 放置与校验
 
 ```bash
-# 拿到内部制品库的对应版本后，整目录替换
+# A 法：整目录覆盖（当前）
 unzip axk_core-<version>.zip -d /tmp/axk && cp -r /tmp/axk/* libs/axk/
-cat libs/axk/VERSION
-make CHIP=bl618dg BOARD=bl618dgdk
+# B 法：submodule 钉 tag（推荐，多产品共用）
+#   git submodule add -b main git@github.com:Ai-Thinker-AiPi/AiPi-MagicOS-dist.git libs/axk
+#   git -C libs/axk checkout v0.2.0
+
+make preflight            # 单项自检（编译期会自动跑同一份）
 ```
 
 放开根 `CMakeLists.txt` 的接线后即可参与链接：
@@ -28,8 +45,10 @@ make CHIP=bl618dg BOARD=bl618dgdk
 sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 ```
 
+分发与升级流程见 [../../docs/integration.md](../../docs/integration.md)「六、制品分发与同步」。
+
 ## 红线
 
 1. 不得修改、反编译、拆分 `.a`，也不得改公共头文件；
 2. 不得把制品转给第三方，或镜像到本仓之外的仓库；
-3. 版本只按 [../../docs/integration.md](../../docs/integration.md) 的流程推进，不接受手工替换同名文件。
+3. 不得跨 SDK 版本、跨编译开关复用同一份 `.a`（`-fshort-enums`、`-mabi` 都会改 ABI，链接不报错、运行必错位）。

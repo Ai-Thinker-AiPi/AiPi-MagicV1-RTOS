@@ -3,6 +3,24 @@ cmake_minimum_required(VERSION 3.15)
 # Bouffalo SDK：以子仓库形式放在 os/，BL_SDK_BASE 由根 Makefile 导出。
 find_package(bouffalo_sdk REQUIRED HINTS $ENV{BL_SDK_BASE})
 
+# 内核制品闸门：libs/axk 为空时放行（骨架阶段），一旦放入 .a 就必须与
+# SDK / 工具链 / ABI 一致 —— 这类不匹配不会在链接期报错，只会在上板后炸。
+# 见 docs/integration.md 与 tools/preflight.py。
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/preflight.py
+                --repo-root ${CMAKE_CURRENT_LIST_DIR}
+                --allow-absent
+                --cc ${CMAKE_C_COMPILER}
+                --expect-cc ${CMAKE_C_COMPILER_VERSION}
+                --reference-abi ${CMAKE_CURRENT_LIST_DIR}/os/drivers/lhal/src/pka/libpka_${CHIP}_b0.a
+        RESULT_VARIABLE AXK_PREFLIGHT_RESULT)
+    if(NOT AXK_PREFLIGHT_RESULT EQUAL 0)
+        message(FATAL_ERROR "libs/axk 制品自检未通过（见上方输出）；见 docs/integration.md")
+    endif()
+endif()
+
 # 固件入口。
 sdk_set_main_file(app/main.c)
 

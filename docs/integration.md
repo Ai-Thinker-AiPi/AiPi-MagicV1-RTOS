@@ -60,3 +60,64 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 2. 不得修改 `.a` 与内核头文件；需要字段、宏或新能力，提回内核发版。
 3. 不得把 `.a` 或头文件转给第三方，也不得镜像到本仓之外的任何仓库。
 4. 不得在本仓「补」内核行为：本地打补丁等于分叉，下次换制品必冲突。
+
+## 六、制品分发与同步
+
+内核仓产出 `.a` 后，产品仓怎么拿到、怎么跟上更新，只有三种放法。选哪种决定了闸门要校验什么，也决定"升级内核"是几次点击。
+
+| 放法 | 制品实体在哪 | 产品仓里有什么 | 适合 |
+|---|---|---|---|
+| A 入库 | 产品仓自己的 `libs/axk/` | `.a` + 头文件 + `VERSION` 都在仓里 | 单产品线、要完全离线复现、且**仓库私有** |
+| B 独立分发仓（推荐） | 私有仓 `AiPi-MagicOS-dist`，每版本一个 tag | `libs/axk` 作为 submodule 钉 tag，仓里只有指针 | 多产品共用一份制品，不重复存二进制 |
+| C 内部制品库 + 锁文件 | Nexus / OSS / S3 | 仓里只有 `VERSION`（含 sha256），`make deps` 现拉 | 制品大、要多版本并存、要审计与配额 |
+
+当前是 A（仓私有化之前不宜长期用：公开仓入库等于发布二进制）。多产品铺开前建议转 B——目录不变，只是把 `libs/axk` 从"普通目录"换成"submodule 钉 tag"，其余流程完全一样。
+
+### 6.1 发布（内核侧，配一次）
+
+```
+内核 PR 合并
+  → 打 tag（v0.2.0）
+  → CI 矩阵构建：每个目标一份制品（bl618dg-ap-freertos / 未来 rv1106-linux-*）
+  → 打包 axk-0.2.0-bl618dg-ap-freertos.tar.gz
+       libaxk_core.a + include/axk/** + VERSION
+  → 生成 .sha256，推到分发仓 release（或制品库对应路径）
+  → 广播：tag + 变更摘要 + 受影响的 `AXK_PROG_VERSION`
+```
+
+`VERSION` 里的四项缺一不可：`sdk`（子仓库 tag）、`toolchain`（GCC 版本）、`abi`（ELF Flags）、`libaxk_core_sha256`。它们是闸门的判据。
+
+### 6.2 同步（产品侧，一条命令 + 三道检查）
+
+```bash
+# B 法（submodule）
+git -C libs/axk fetch && git -C libs/axk checkout v0.2.0
+# A 法：解包覆盖 libs/axk/，C 法：make deps VERSION=0.2.0
+
+make preflight          # sha256 / sdk / abi / compiler 四项，不过就别编
+make CHIP=bl618dg BOARD=bl618dgdk
+# 上板回归：启动横幅 → 运行文件下发 → 能力调用 → 状态回读
+git commit -m "chore(axk): bump to 0.2.0"
+```
+
+`preflight` 在 cmake 配置期自动执行（`--allow-absent` 只对空制品放行）；制品一放入，四项任一不符就直接 `FATAL_ERROR`，不留到上板。
+
+### 6.3 多仓一致性
+
+- 所有产品仓锁**同一个 SDK tag**：`VERSION.sdk` 与 `os/` 子仓库由 preflight 对账，不一致就失败；
+- 升级内核 = 一次 PR（只改 `VERSION` + submodule 指针），**禁止手改 `.a`**；
+- 内核仓 CI 可对每个产品仓自动开 bump PR（改锁 + 跑 preflight + 编译），人只 review。
+
+| 内核 tag | 目标 | SDK | 产品仓 |
+|---|---|---|---|
+| `v0.2.0` | `bl618dg-ap-freertos` | `v2.3.40` | `AiPi-MagicV1-RTOS` |
+| `v0.3.0` | 同上 + `rv1106-linux` | 待定 | `AiPi-MagicV1-RTOS` / G2 产品仓 |
+
+### 6.4 编译开关也是 ABI
+
+本 SDK 的 C 编译参数里有 `-fshort-enums`、`-mabi=ilp32d`、`-march=rv32imafdc_zicsr_zifencei`。前两个直接改 ABI：
+
+- `-fshort-enums` 决定 `enum` 宽度 → 结构体偏移随之变化。内核 `.a` 若没带这个开关，**两边看到的 `axk_prog_t` 就不是同一个东西**，链接不报错、运行必错位；
+- `-mabi=ilp32d` 决定浮点传参用整数寄存器还是 FP 寄存器 → preflight 用 SDK 自带参考库（`libpka_<chip>_b0.a`）比对 ELF Flags 就是为了拦这个。
+
+结论：内核仓必须用**同一份 SDK 的 CMake + 同一套 toolchain** 出制品，不要手写 `gcc` 命令。
