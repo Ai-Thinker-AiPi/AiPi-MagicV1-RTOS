@@ -12,11 +12,11 @@
 
 ---
 
-**产品层开源，内核闭源。** 本仓源码采用 MIT 许可。AiPi-MagicOS 内核不开源：它以「预编译静态库 + 公共头文件」的形式随仓入库，不含内核源码，也不做逆向。责任划分见 [docs/integration.md](docs/integration.md)，许可范围见 [LICENSE](LICENSE)。
+**产品层开源，内核闭源。** 本仓源码采用 MIT 许可。AiPi-OS 内核不开源：它以「预编译静态库 + 公共头文件」的形式随仓入库，不含内核源码，也不做逆向。责任划分见 [docs/integration.md](docs/integration.md)，许可范围见 [LICENSE](LICENSE)。
 
 ## 一、概述
 
-AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：负责把 BL618DG 板级拉起来，把 FreeRTOS 适配到 AiPi-MagicOS 声明的接口契约上，并在预编译内核之上实现产品功能。
+AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：负责把 BL618DG 板级拉起来，把 FreeRTOS 适配到 AiPi-OS 声明的接口契约上，并在预编译内核之上实现产品功能。
 
 上位机将用户描述编译为与平台无关的字节码，打包为运行文件后经 USB 下发。设备侧由本仓负责：
 
@@ -31,7 +31,7 @@ AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：
 
 | 事项 | 责任方 |
 |---|---|
-| 字节码格式、虚拟机、能力模型、运行文件解码 | AiPi-MagicOS（预编译 `libaxk_core.a`） |
+| 字节码格式、虚拟机、能力模型、运行文件解码 | AiPi-OS（预编译 `libaxk_core.a`） |
 | 平台接口 `g_axk_port` —— 9 个函数 | 本仓，`board/bl618/port/` |
 | OS 接口 `g_axk_osal` —— 31 个接口 | 本仓，`osal/freertos/` |
 | 外设驱动：UART、USB CDC、MIPI DSI、触摸、I2C、SPI、WS2812 | 本仓，`board/bl618/drivers/` |
@@ -42,7 +42,7 @@ AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：
 ```mermaid
 flowchart TB
   app["app/ · 入口、启动、上位机通道、能力、界面"] --> axk
-  axk["libs/axk · AiPi-MagicOS（预编译 .a）"] --> contract
+  axk["libs/axk · AiPi-OS（预编译 .a）"] --> contract
   contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> osal
   osal["osal/freertos · FreeRTOS 适配"] --> board
   board["board/bl618 · port、BSP、驱动"] --> sdk
@@ -93,7 +93,7 @@ SDK 板级初始化（时钟、堆、控制台）
 AiPi-MagicV1-RTOS/
 ├─ os/                    Bouffalo SDK 子仓库，钉 v2.3.40
 ├─ libs/
-│  └─ axk/                AiPi-MagicOS 制品（专有）：include/ lib/ VERSION
+│  └─ axk/                AiPi-OS 制品（专有）：include/ lib/ VERSION
 ├─ board/
 │  └─ bl618/              BL618DG 板级适配
 │     ├─ port/            g_axk_port：时钟 复位 日志 通道 Flash
@@ -119,7 +119,7 @@ AiPi-MagicV1-RTOS/
 
 ## 四、开发说明
 
-**前置条件。** Bouffalo 工具链 `riscv64-unknown-elf-`（GCC 14.3 + Picolibc）、`make`、`python3`，以及 AiPi-MagicOS 制品。环境细节见 [docs/build.md](docs/build.md)。
+**前置条件。** Bouffalo 工具链 `riscv64-unknown-elf-`（GCC 14.3 + Picolibc）、`make`、`python3`，以及 AiPi-OS 制品。环境细节见 [docs/build.md](docs/build.md)。
 
 **拉取与编译。**
 
@@ -159,7 +159,7 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 | 依赖 | 固定到 | 位置 |
 |---|---|---|
 | Bouffalo SDK | `v2.3.40`（`a1ff6ad`） | `.gitmodules` + `os/` gitlink |
-| AiPi-MagicOS | 发布 tag + commit | `libs/axk/VERSION` |
+| AiPi-OS | 发布 tag + commit | `libs/axk/VERSION` |
 | 工具链 | GCC 14.3 | SDK `docs/` |
 
 **相关文档。**
@@ -167,7 +167,8 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 - 技术口径：`下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_技术架构_统一定稿_v1.0.md`
 - 操作系统层设计：`下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_OS架构规划_v1.0.md`
 - 引脚分配表：`下一代开源硬件/06_工程资产/AiPi-MagicV1_Core_GPIO分配表_v1.0.md`
-- 内核仓库：`Ai-Thinker-AiPi/AiPi-MagicOS`（私有，仅二进制下发）
+- 内核仓库：`Ai-Thinker-AiPi/AiPi-OS`（私有，仅二进制下发）
+- 开发计划：[docs/dev-plan.md](docs/dev-plan.md) —— 核心 `.a` 交付 + 平台适配源码释放；基线：[docs/baseline.md](docs/baseline.md)；验收模板：[docs/acceptance.md](docs/acceptance.md)
 
 ## 五、许可
 
@@ -175,4 +176,4 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 |---|---|
 | 本仓（`app/`、`board/`、`osal/`、`docs/`、构建文件） | MIT，见 [LICENSE](LICENSE) |
 | `os/` —— Bouffalo SDK | Apache License 2.0，随上游 |
-| `libs/axk/` —— AiPi-MagicOS | 专有，保留所有权利；仅提供二进制与头文件，不含源码 |
+| `libs/axk/` —— AiPi-OS | 专有，保留所有权利；仅提供二进制与头文件，不含源码 |

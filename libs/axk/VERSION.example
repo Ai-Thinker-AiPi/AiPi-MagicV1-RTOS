@@ -1,4 +1,4 @@
-# AiPi-MagicOS 制品锁 —— 一份制品一个文件，与 .a 和头文件同一次提交。
+# AiPi-OS 制品锁 —— 一份制品一个文件，与 .a 和头文件同一次提交。
 # 复制为 libs/axk/VERSION 并填真实值；tools/preflight.py 只认 libs/axk/VERSION。
 #
 # 这四项决定制品能不能用：sdk / toolchain / abi / *_sha256。

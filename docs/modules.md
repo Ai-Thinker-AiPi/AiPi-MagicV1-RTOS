@@ -1,6 +1,6 @@
 # 目录 ↔ 模块 ↔ 阶段
 
-> 目录与 [architecture.md](architecture.md) 的五层一一对应。阶段沿用 `AiPi-MagicOS` 的 V1a / V1b / V2 口径，
+> 目录与 [architecture.md](architecture.md) 的五层一一对应。阶段沿用 `AiPi-OS` 的 V1a / V1b / V2 口径，
 > 便于两侧对齐：**内核发到哪个阶段，本仓跟到哪个阶段。**
 
 ## ① SDK `os/`

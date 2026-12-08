@@ -1,6 +1,6 @@
-# AiPi-MagicOS 制品位（libs/axk）
+# AiPi-OS 制品位（libs/axk）
 
-本目录放 **AiPi-MagicOS 的编译版本**：字节码虚拟机、装载器、能力注册表、DDCP、系统服务都在里面。它是专有软件，**只有二进制与公共头文件**，本仓库不含它的源码。
+本目录放 **AiPi-OS 的编译版本**：字节码虚拟机、装载器、能力注册表、DDCP、系统服务都在里面。它是专有软件，**只有二进制与公共头文件**，本仓库不含它的源码。
 
 ## 目录契约
 
@@ -33,7 +33,7 @@ config_sha256            生成物指纹（追踪可复现性）
 # A 法：整目录覆盖（当前）
 unzip axk_core-<version>.zip -d /tmp/axk && cp -r /tmp/axk/* libs/axk/
 # B 法：submodule 钉 tag（推荐，多产品共用）
-#   git submodule add -b main git@github.com:Ai-Thinker-AiPi/AiPi-MagicOS-dist.git libs/axk
+#   git submodule add -b main git@github.com:Ai-Thinker-AiPi/AiPi-OS-dist.git libs/axk
 #   git -C libs/axk checkout v0.2.0
 
 make preflight            # 单项自检（编译期会自动跑同一份）

@@ -1,6 +1,6 @@
 # 分层与边界
 
-> 本仓只做「板级适配 + 产品功能」，字节码格式、虚拟机、能力模型归 `AiPi-MagicOS`（二进制）。
+> 本仓只做「板级适配 + 产品功能」，字节码格式、虚拟机、能力模型归 `AiPi-OS`（二进制）。
 > 图与表都按这一条画：**边界一旦跨过去，升级必冲突。**
 
 ## 一、五层
@@ -8,7 +8,7 @@
 | 层 | 目录 | 是什么 | 从哪来 |
 |---|---|---|---|
 | ⑤ 产品功能 | `app/` | 入口 `main`、启动顺序、上位机通道、本地 compute 能力、界面页、无线栈 | 本仓 |
-| ④ 内核（二进制） | `libs/axk/` | 装载器、字节码 VM、能力注册表、DDCP、程序槽、诊断 | `AiPi-MagicOS` 预编译 `.a` |
+| ④ 内核（二进制） | `libs/axk/` | 装载器、字节码 VM、能力注册表、DDCP、程序槽、诊断 | `AiPi-OS` 预编译 `.a` |
 | ③ OS 适配 | `osal/freertos/` | `g_axk_osal`：任务、时间、互斥、信号量、队列、定时器、临界区 | 本仓 |
 | ② 板级适配 | `board/bl618/` | `g_axk_port`、BSP、外设驱动 | 本仓 |
 | ① SDK | `os/` | FreeRTOS、LHAL 外设库、BL618DG SoC 驱动、板级初始化 | `bouffalo_sdk` 子仓库 |
@@ -16,7 +16,7 @@
 ```mermaid
 flowchart TB
   app["app/ · 入口、启动、上位机通道、能力、界面"] --> axk
-  axk["libs/axk · AiPi-MagicOS（预编译 .a）"] --> contract
+  axk["libs/axk · AiPi-OS（预编译 .a）"] --> contract
   contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> osal
   osal["osal/freertos · FreeRTOS 适配"] --> board
   board["board/bl618 · port、BSP、驱动"] --> sdk
@@ -58,7 +58,7 @@ SDK 板级初始化（时钟、堆、控制台）
 
 1. 内核库不含 `main`；入口由本仓 `app/main.c` 提供。
 2. `app/` 只调 `axk_*` 接口，不直接调 `bflb_*`；`bflb_*` 只允许出现在 `board/bl618/`。
-3. 不得在本仓修改内核行为（改 `.a` 等于分叉），需要新能力提回 `AiPi-MagicOS` 发版。
+3. 不得在本仓修改内核行为（改 `.a` 等于分叉），需要新能力提回 `AiPi-OS` 发版。
 4. 中断里只填环形缓冲，单次不超过 50 微秒；重活交给任务。
 5. 轻档禁止动态内存分配，所有对象静态分配、上限确定。
 

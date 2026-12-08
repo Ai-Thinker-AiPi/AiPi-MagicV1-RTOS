@@ -12,7 +12,7 @@
 
 ---
 
-**Open product layer, closed kernel.** The source in this repository is MIT licensed. The AiPi-MagicOS kernel is
+**Open product layer, closed kernel.** The source in this repository is MIT licensed. The AiPi-OS kernel is
 not open source: it ships as a prebuilt static library plus its public headers under `libs/axk/`, with no kernel
 source and no reverse engineering. Responsibility split: [docs/integration.md](docs/integration.md).
 Licence scopes: [LICENSE](LICENSE).
@@ -20,7 +20,7 @@ Licence scopes: [LICENSE](LICENSE).
 ## 1. Overview
 
 AiPi-MagicV1-RTOS is the program code that runs on AiPi-MagicV1. It is the product layer: it brings the BL618DG
-board up, adapts FreeRTOS to the contracts declared by AiPi-MagicOS, and implements the product features that sit on
+board up, adapts FreeRTOS to the contracts declared by AiPi-OS, and implements the product features that sit on
 top of the prebuilt kernel.
 
 The workbench compiles a user description into platform-neutral bytecode, packs it into a run file and sends it to
@@ -39,7 +39,7 @@ the bytecode format or the virtual machine.
 
 | Question | Owner |
 |---|---|
-| Bytecode format, virtual machine, capability model, run-file decoding | AiPi-MagicOS (prebuilt `libaxk_core.a`) |
+| Bytecode format, virtual machine, capability model, run-file decoding | AiPi-OS (prebuilt `libaxk_core.a`) |
 | Platform interface `g_axk_port` — 9 functions | this repository, `board/bl618/port/` |
 | OS interface `g_axk_osal` — 31 interfaces | this repository, `osal/freertos/` |
 | Peripheral drivers: UART, USB CDC, MIPI DSI, touch, I2C, SPI, WS2812 | this repository, `board/bl618/drivers/` |
@@ -50,7 +50,7 @@ the bytecode format or the virtual machine.
 ```mermaid
 flowchart TB
   app["app/ · entry, boot, workbench link, capabilities, UI"] --> axk
-  axk["libs/axk · AiPi-MagicOS (prebuilt .a)"] --> contract
+  axk["libs/axk · AiPi-OS (prebuilt .a)"] --> contract
   contract["g_axk_osal (31 interfaces) · g_axk_port (9 functions)"] --> osal
   osal["osal/freertos · FreeRTOS adaptation"] --> board
   board["board/bl618 · port, BSP, drivers"] --> sdk
@@ -108,7 +108,7 @@ T4 workbench link (low), T5 diagnostics (low). Every task must yield; blocking c
 AiPi-MagicV1-RTOS/
 ├─ os/                    Bouffalo SDK submodule, pinned to v2.3.40
 ├─ libs/
-│  └─ axk/                AiPi-MagicOS drop (proprietary): include/ lib/ VERSION
+│  └─ axk/                AiPi-OS drop (proprietary): include/ lib/ VERSION
 ├─ board/
 │  └─ bl618/              BL618DG board port
 │     ├─ port/            g_axk_port: clock reset log channel flash
@@ -138,7 +138,7 @@ kernel drop. Empty directories are tracked with `.gitkeep`.
 ## 4. Development
 
 **Prerequisites.** The Bouffalo toolchain `riscv64-unknown-elf-` (GCC 14.3 with Picolibc), `make`, `python3`, and
-the AiPi-MagicOS drop. Setup detail: [docs/build.md](docs/build.md).
+the AiPi-OS drop. Setup detail: [docs/build.md](docs/build.md).
 
 **Get the source and build.**
 
@@ -185,7 +185,7 @@ service routines must complete within 50 microseconds and must not parse frames.
 | Dependency | Pinned to | Where |
 |---|---|---|
 | Bouffalo SDK | `v2.3.40` (`a1ff6ad`) | `.gitmodules` + `os/` gitlink |
-| AiPi-MagicOS | release tag + commit | `libs/axk/VERSION` |
+| AiPi-OS | release tag + commit | `libs/axk/VERSION` |
 | Toolchain | GCC 14.3 | SDK `docs/` |
 
 **Related documents.**
@@ -193,7 +193,8 @@ service routines must complete within 50 microseconds and must not parse frames.
 - Technical baseline: `下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_技术架构_统一定稿_v1.0.md`
 - OS layer design: `下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_OS架构规划_v1.0.md`
 - Pin map: `下一代开源硬件/06_工程资产/AiPi-MagicV1_Core_GPIO分配表_v1.0.md`
-- Kernel repository: `Ai-Thinker-AiPi/AiPi-MagicOS` (private, binary delivery only)
+- Kernel repository: `Ai-Thinker-AiPi/AiPi-OS` (private, binary delivery only)
+- Development plan: [docs/dev-plan.md](docs/dev-plan.md) — core `.a` delivery plus platform-source release; baseline: [docs/baseline.md](docs/baseline.md); acceptance template: [docs/acceptance.md](docs/acceptance.md)
 
 ## 5. Licence
 
@@ -201,4 +202,4 @@ service routines must complete within 50 microseconds and must not parse frames.
 |---|---|
 | This repository (`app/`, `board/`, `osal/`, `docs/`, build files) | MIT, see [LICENSE](LICENSE) |
 | `os/` — Bouffalo SDK | Apache License 2.0, from upstream |
-| `libs/axk/` — AiPi-MagicOS | Proprietary, all rights reserved; binary plus headers, no source |
+| `libs/axk/` — AiPi-OS | Proprietary, all rights reserved; binary plus headers, no source |

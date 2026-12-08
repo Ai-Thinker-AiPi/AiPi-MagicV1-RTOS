@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AiPi-MagicOS 制品自检（configure 期闸门）。
+"""AiPi-OS 制品自检（configure 期闸门）。
 
 校验 `libs/axk` 里的内核静态库与当前 SDK / 工具链 / ABI 是否匹配。
 没有制品时放行（`--allow-absent`），有制品时任何一项不符即失败——
@@ -88,7 +88,7 @@ def sdk_tag(repo_root):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="AiPi-MagicOS 制品自检")
+    ap = argparse.ArgumentParser(description="AiPi-OS 制品自检")
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--allow-absent", action="store_true",
                     help="libs/axk 为空时放行（骨架阶段用）")

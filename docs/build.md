@@ -11,7 +11,7 @@
 | 工具链 | `riscv64-unknown-elf-`，GCC 14.3 + Picolibc（SDK 统一版本） |
 | 构建器 | `make`（SDK 自带 Windows 版在 `os/tools/make`）；可选 `ninja` |
 | Python | `python3`，Kconfig 生成用 |
-| AiPi-MagicOS | `libs/axk/` 的 `.a` 与头文件，由内部制品库下发（不入库） |
+| AiPi-OS | `libs/axk/` 的 `.a` 与头文件，由内部制品库下发（不入库） |
 
 ## 二、拉取
 

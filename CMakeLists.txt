@@ -24,7 +24,7 @@ endif()
 # 固件入口。
 sdk_set_main_file(app/main.c)
 
-# AiPi-MagicOS 公共头文件（由内部制品库下发，不入库，见 docs/integration.md）。
+# AiPi-OS 公共头文件（由内部制品库下发，不入库，见 docs/integration.md）。
 sdk_add_system_include_directories(libs/axk/include)
 
 # 产品各层：目录补齐源码后逐个放开，源码统一挂在 SDK 预置的 app 静态库上
@@ -33,7 +33,7 @@ sdk_add_system_include_directories(libs/axk/include)
 #   add_subdirectory(board/bl618)     g_axk_port、BSP、外设驱动
 #   add_subdirectory(osal/freertos)   g_axk_osal
 #
-# AiPi-MagicOS 静态库接线（拿到 libaxk_core.a 之后放开）：
+# AiPi-OS 静态库接线（拿到 libaxk_core.a 之后放开）：
 #   sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 project(AiPi-MagicV1)
