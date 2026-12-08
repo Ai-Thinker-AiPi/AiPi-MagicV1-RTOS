@@ -1,0 +1,23 @@
+# AiPi-MagicV1-RTOS · 构建入口
+#
+# 构建系统沿用 Bouffalo SDK 自身的一套（Makefile → CMake → ninja/make），
+# SDK 位于 os/ 子仓库，BL_SDK_BASE 指向它的根目录。
+#
+#   make CHIP=bl618dg BOARD=bl618dgdk              # 编译
+#   make flash CHIP=bl618dg BOARD=bl618dgdk COMX=COM5
+#   make menuconfig CHIP=bl618dg BOARD=bl618dgdk   # 改 Kconfig 选项（仅 Linux / macOS）
+#   make size                                      # 段大小报告
+#   make clean
+#
+# CHIP / BOARD 必须显式传入（SDK 默认值是 bl616dk，不会告警）。
+# bl618dg 的 CPU_ID 默认 ap，由 SDK 的 board.build 补齐。
+
+SDK_DEMO_PATH ?= $(abspath .)
+BL_SDK_BASE ?= $(abspath ./os)
+export BL_SDK_BASE
+
+ifeq ($(wildcard $(BL_SDK_BASE)/project.build),)
+$(error Bouffalo SDK 未就绪：$(BL_SDK_BASE) 下找不到 project.build，请先执行 git submodule update --init --depth 1)
+endif
+
+include $(BL_SDK_BASE)/project.build

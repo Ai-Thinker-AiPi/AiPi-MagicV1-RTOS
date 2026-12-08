@@ -1,0 +1,11 @@
+# 统一换行：仓库内一律 LF（嵌入式端在 Linux 侧编译）
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.zip binary
+*.bin binary
+*.a binary

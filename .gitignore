@@ -1,0 +1,23 @@
+build*/
+out/
+*.o
+*.obj
+*.exe
+*.elf
+*.bin
+*.hex
+*.map
+.vscode/
+.idea/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+.DS_Store
+
+# AiPi-MagicOS 制品（libs/axk/include、libs/axk/lib）随版本入库，因此不忽略 *.a
+# 二进制与头文件必须与 libs/axk/VERSION 在同一次提交里更新
+
+# 本地临时产物
+*.log
+*.swp
+tmp/
