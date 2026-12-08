@@ -60,5 +60,27 @@ Windows 下没有该目标，只能直接手写 `defconfig`，或 `make config-i
 | `Bouffalo SDK 未就绪：…/os 下找不到 project.build` | 子仓库没初始化 | `git submodule update --init --depth 1` |
 | `find_package(bouffalo_sdk)` 失败 | `BL_SDK_BASE` 没导出 | 从仓根用 `make` 驱动，别直接 `cmake` |
 | 编出 `bl616dk` 的固件 | 漏传 `CHIP` / `BOARD` | 命令行补全，见上 |
+| 配置期 `Failed to generate …/flash_prog_cfg.ini`（错误信息为空） | Windows 上没有真正的 `python3`：`Microsoft\WindowsApps\python3.exe` 是商店存根，被 SDK 的 `flash_prog_cfg.py` 调用时静默退出 | 装 Python 3 并保证 `python3` 可执行；或显式传 `PYTHON=<python 全路径>` |
+| `process_begin: CreateProcess(… cmake.exe …) failed` + `make (e=2)` | **工程路径含中文**：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake | 把仓库放到纯 ASCII 路径（如 `D:\work\AiPi-MagicV1-RTOS`），或改用 WSL / Linux 构建 |
 | 链接期 `undefined reference` 到 `axk_*` | `libs/axk` 未放置或未接线 | 见 [integration.md](integration.md) |
 | 烧录握手失败 | 串口被占用 / 波特率过高 | 关掉串口助手，降 `BAUDRATE` |
+
+## 六、验证记录
+
+2026-12-08 实测通过（WSL + `riscv64-unknown-elf-gcc` 14.3.0 + SDK `v2.3.40`）：
+
+```bash
+make CHIP=bl618dg BOARD=bl618dgdk PYTHON=python3
+# ...
+# [166 个编译单元] → Built target combine
+```
+
+| 产物 | 大小 | 说明 |
+|---|---|---|
+| `build/build_out/AiPi-MagicV1_bl618dg_ap.bin` | 39,296 B | 烧录用镜像，开头 `BFNP` + `FCFG` 头 |
+| `build/build_out/AiPi-MagicV1_bl618dg_ap.elf` | 616 KB | RISC-V EXEC，入口 `0xb0000000` |
+| `build/build_out/AiPi-MagicV1_bl618dg_ap.xz.ota` | 19 KB | OTA 包（含 MD5 头） |
+
+段占用：`text 29,110 / data 4,228 / bss 12,020`。入口 `app/main.c` 打印 `Hello, AiPi-MagicV1!` 与每秒一次的存活计数。
+
+> 同一份工程在 **Windows + 中文路径** 下停在配置期（见上表最后两条），换 ASCII 路径即可；WSL 下路径含中文不受影响。

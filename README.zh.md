@@ -134,6 +134,8 @@ make flash CHIP=bl618dg BOARD=bl618dgdk COMX=COM5
 
 `CHIP` 与 `BOARD` 必须显式传入：SDK 默认值是 `bl616dk`，不传不会告警。产物在 `build/build_out/`，`make size` 出段大小报告。
 
+Windows 下工程路径必须是纯 ASCII：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake，会停在配置期并报 `make (e=2)`；WSL 与 Linux 不受影响。另外 `python3` 必须是真实解释器——微软商店存根会静默退出，导致烧录镜像生成失败。
+
 **内核制品。** `libs/axk/` 随仓带静态库、公共头文件与 `VERSION`，三者同一次提交。再由 `CMakeLists.txt` 里一行接入链接：
 
 ```cmake
@@ -148,7 +150,7 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| V1a | SDK 子仓库、板级 `g_axk_port`、FreeRTOS `g_axk_osal`、插件总线 UART、开机横幅 | 未开始 |
+| V1a | SDK 子仓库、板级 `g_axk_port`、FreeRTOS `g_axk_osal`、插件总线 UART、开机横幅 | 构建已验证、横幅已通；移植层与驱动未开始 |
 | V1b | MIPI DSI 屏与触摸、USB CDC 上位机通道、WS2812 灯环、I2C 加速度计、运行文件端到端执行 | 未开始 |
 | V2 | Wi-Fi 与 BLE、OTA、多插件编排 | 未开始 |
 

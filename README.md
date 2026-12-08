@@ -154,6 +154,10 @@ make flash CHIP=bl618dg BOARD=bl618dgdk COMX=COM5
 `CHIP` and `BOARD` must always be passed: the SDK defaults to `bl616dk` and does not warn. Output lands in
 `build/build_out/`; `make size` reports the section sizes.
 
+On Windows the checkout path must be plain ASCII: the SDK's bundled mingw `make` cannot launch cmake from a
+non-ASCII path and stops at configure time with `make (e=2)`. WSL and Linux are unaffected. `python3` must also be
+a real interpreter — the Microsoft Store stub exits silently and breaks flash-image generation.
+
 **Kernel drop.** `libs/axk/` carries the prebuilt library, its public headers and `VERSION`, committed as one unit.
 One line in `CMakeLists.txt` puts it on the link line:
 
@@ -172,7 +176,7 @@ service routines must complete within 50 microseconds and must not parse frames.
 
 | Stage | Scope | Status |
 |---|---|---|
-| V1a | SDK submodule, board port (`g_axk_port`), FreeRTOS adaptation (`g_axk_osal`), plugin bus UART, boot banner | Not started |
+| V1a | SDK submodule, board port (`g_axk_port`), FreeRTOS adaptation (`g_axk_osal`), plugin bus UART, boot banner | Build verified, banner done; ports and drivers not started |
 | V1b | MIPI DSI panel and touch, USB CDC workbench link, WS2812 ring, I2C accelerometer, end-to-end run file execution | Not started |
 | V2 | Wi-Fi and BLE, OTA, multi-plugin orchestration | Not started |
 
