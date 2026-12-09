@@ -32,6 +32,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_imu.h"
+#include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
 
@@ -171,6 +172,12 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
+
+    /* 实时性台架：只依赖 g_axk_osal / g_axk_port */
+    {
+        rt_bench_cfg_t bench_cfg = {20000U, 20U, 10U};
+        (void)rt_bench_run_all(&bench_cfg);
+    }
     float fx = 0.0f;
     float fy = 0.0f;
     float fz = 0.0f;
