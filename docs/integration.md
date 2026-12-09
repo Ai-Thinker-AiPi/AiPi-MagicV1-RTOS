@@ -12,7 +12,7 @@
 |---|---|---|
 | 字节码格式、VM、能力模型 | 禁止修改 | 唯一来源 |
 | `g_axk_port`（9 函数：时钟 / 复位 / 日志 / 通道 / Flash） | **实现** | 定义契约 |
-| `g_axk_osal`（31 接口） | 由平台适配源码包提供（`platform/axk/`），随固件编译；FreeRTOS 本体来自 `os/` | 定义契约 |
+| `g_axk_osal`（31 接口） | 由平台适配源码包提供（`platform/aipi-os/`），随固件编译；FreeRTOS 本体来自 `os/` | 定义契约 |
 | 外设驱动（UART / DSI / I2C / SPI / USB / WS2812） | **实现** | 定义接口 |
 | 产品功能、界面页、能力实现 | **实现** | 只提供机制 |
 | 入口 `main` | **实现** | 不提供 |
@@ -20,7 +20,7 @@
 ## 二、制品布局
 
 ```
-libs/axk/
+libs/aipi-os/
 ├─ include/axk/**                  公共头文件
 ├─ lib/libaxk_core.a             静态库（BL618DG · FreeRTOS · AP 核）
 ├─ config/axk_config.h           冻结的端口配置（OPQ 尺寸 / 任务数 / 队列数）
@@ -36,7 +36,7 @@ libs/axk/
 闸门 `tools/preflight.py` 只认 `MANIFEST.json`：逐文件校验 SHA256、`sdk` 与 `os/` 子仓库对账、
 `.a` 的 ELF Flags 与 SDK 自带参考库比对、`.comment` 编译器版本比对。
 
-**制品怎么进来的：`libs/axk` 是一个 git submodule**，URL 指向公开分发仓
+**制品怎么进来的：`libs/aipi-os` 是一个 git submodule**，URL 指向公开分发仓
 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉在某个 tag 上（如 `aipi-os-beta-v0.0.1`）。
 
 内核源码仓 `AiPi-OS` 是私有的，它的 Release 公开仓读不到；因此制品由内核仓出包后**同步到公开分发仓**，
@@ -44,20 +44,20 @@ libs/axk/
 
 ## 三、接线
 
-1. 制品已在 `libs/axk/`（随仓库检出）；
+1. 制品已在 `libs/aipi-os/`（随仓库检出）；
 2. 放开根 `CMakeLists.txt` 里的一行：
 
 ```cmake
-sdk_add_static_library(libs/axk/lib/libaxk_core.a)
+sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 ```
 
-3. 头文件路径已由 `sdk_add_system_include_directories(libs/axk/include)` 挂好，无需再动；
+3. 头文件路径已由 `sdk_add_system_include_directories(libs/aipi-os/include)` 挂好，无需再动；
 4. 编译。`app` 目标由 SDK 以 `--whole-archive` 链接，能力注册表等静态表不会被裁掉。
 
 ## 四、版本推进
 
 1. 内核侧发版（tag + `CHANGELOG.md` 一条）；
-2. 本仓把 `libs/axk/` 整目录替换为新制品，更新 `libs/axk/VERSION`；
+2. 本仓把 `libs/aipi-os/` 整目录替换为新制品，更新 `libs/aipi-os/VERSION`；
 3. 本仓回归：启动横幅 → 运行文件下发 → 能力调用 → 状态回读；
 4. 本仓 `CHANGELOG.md` 记一条：内核 tag + 本仓适配改动；
 5. 一个提交里同时带上 `.a`、头文件与 `VERSION`，**不允许制品与版本行不一致**。
@@ -77,11 +77,11 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 | 放法 | 制品实体在哪 | 产品仓里有什么 | 适合 |
 |---|---|---|---|
-| A 入库 | 产品仓自己的 `libs/axk/` | `.a` + 头文件 + `VERSION` 都在仓里 | 单产品线、要完全离线复现、且**仓库私有** |
-| B 独立分发仓（推荐） | 私有仓 `AiPi-OS-dist`，每版本一个 tag | `libs/axk` 作为 submodule 钉 tag，仓里只有指针 | 多产品共用一份制品，不重复存二进制 |
+| A 入库 | 产品仓自己的 `libs/aipi-os/` | `.a` + 头文件 + `VERSION` 都在仓里 | 单产品线、要完全离线复现、且**仓库私有** |
+| B 独立分发仓（推荐） | 私有仓 `AiPi-OS-dist`，每版本一个 tag | `libs/aipi-os` 作为 submodule 钉 tag，仓里只有指针 | 多产品共用一份制品，不重复存二进制 |
 | C 内部制品库 + 锁文件 | Nexus / OSS / S3 | 仓里只有 `VERSION`（含 sha256），`make deps` 现拉 | 制品大、要多版本并存、要审计与配额 |
 
-当前是 A（仓私有化之前不宜长期用：公开仓入库等于发布二进制）。多产品铺开前建议转 B——目录不变，只是把 `libs/axk` 从"普通目录"换成"submodule 钉 tag"，其余流程完全一样。
+当前是 A（仓私有化之前不宜长期用：公开仓入库等于发布二进制）。多产品铺开前建议转 B——目录不变，只是把 `libs/aipi-os` 从"普通目录"换成"submodule 钉 tag"，其余流程完全一样。
 
 ### 6.1 发布（内核侧，配一次）
 
@@ -112,12 +112,12 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 ```bash
 # 首次接入
-git submodule add https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git libs/axk
-git -C libs/axk checkout aipi-os-beta-v0.0.1
+git submodule add https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git libs/aipi-os
+git -C libs/aipi-os checkout aipi-os-beta-v0.0.1
 
 # 升级：只换 tag，不碰任何文件
-git -C libs/axk fetch --tags && git -C libs/axk checkout aipi-os-v0.1.0
-git add libs/axk
+git -C libs/aipi-os fetch --tags && git -C libs/aipi-os checkout aipi-os-v0.1.0
+git add libs/aipi-os
 
 make preflight          # MANIFEST 18/18 + sdk + abi + compiler，不过就别编
 make CHIP=bl618dg BOARD=bl618dgdk

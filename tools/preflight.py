@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """AiPi-OS 制品闸门（configure 期自检）。
 
-校验 `libs/axk/` 里的内核制品与当前 SDK / 工具链 / ABI 是否匹配。
+校验 `libs/aipi-os/` 里的内核制品与当前 SDK / 工具链 / ABI 是否匹配。
 没有制品时放行（`--allow-absent`），有制品时任何一项不符即失败——
 这类不匹配不会在链接期报错，只会在上板后表现为结构体错位或浮点算错。
 
 制品契约由内核仓 `tools/make_release.py` 定义：
-  libs/axk/
+  libs/aipi-os/
   ├─ include/axk/**            头文件
   ├─ lib/libaxk_core.a         静态库
   ├─ config/axk_config.h       冻结的端口配置（OPQ 尺寸 / 任务数 / 队列数）
@@ -88,7 +88,7 @@ def main():
     ap = argparse.ArgumentParser(description="AiPi-OS 制品闸门")
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--allow-absent", action="store_true",
-                    help="libs/axk 为空时放行（骨架阶段用）")
+                    help="libs/aipi-os 为空时放行（骨架阶段用）")
     ap.add_argument("--cc", default="", help="当前工程使用的编译器全路径")
     ap.add_argument("--expect-cc", default="", help="期望的 GCC 版本（major.minor）")
     ap.add_argument("--reference-abi", default="",
@@ -96,13 +96,13 @@ def main():
     args = ap.parse_args()
 
     root = os.path.abspath(args.repo_root)
-    axk_dir = os.path.join(root, "libs", "axk")
+    axk_dir = os.path.join(root, "libs", "aipi-os")
     lib_dir = os.path.join(axk_dir, "lib")
     archives = sorted(f for f in os.listdir(lib_dir) if f.endswith(".a")) \
         if os.path.isdir(lib_dir) else []
 
     if not archives:
-        msg = "[preflight] libs/axk/lib 下没有 .a：跳过 AiPi-OS 制品校验"
+        msg = "[preflight] libs/aipi-os/lib 下没有 .a：跳过 AiPi-OS 制品校验"
         if args.allow_absent:
             print(msg + "（骨架阶段）")
             return 0
@@ -120,7 +120,7 @@ def main():
     # 1) MANIFEST 是机读权威，没有它无法判定"这一份"是哪一版
     man_path = os.path.join(axk_dir, "MANIFEST.json")
     if not os.path.isfile(man_path):
-        print("[preflight] FAIL  manifest     缺 libs/axk/MANIFEST.json（制品不完整，重跑 axk-sync.py）")
+        print("[preflight] FAIL  manifest     缺 libs/aipi-os/MANIFEST.json（制品不完整，重跑 axk-sync.py）")
         return 1
     with open(man_path, encoding="utf-8") as fh:
         man = json.load(fh)

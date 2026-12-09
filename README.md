@@ -13,7 +13,7 @@
 ---
 
 **Open product layer, closed kernel.** The source in this repository is MIT licensed. The AiPi-OS kernel is
-not open source: it ships as a prebuilt static library plus its public headers under `libs/axk/`, with no kernel
+not open source: it ships as a prebuilt static library plus its public headers under `libs/aipi-os/`, with no kernel
 source and no reverse engineering. Responsibility split: [docs/integration.md](docs/integration.md).
 Licence scopes: [LICENSE](LICENSE).
 
@@ -40,8 +40,8 @@ the bytecode format or the virtual machine.
 | Question | Owner |
 |---|---|
 | Bytecode format, virtual machine, capability model, run-file decoding | AiPi-OS (prebuilt `libaxk_core.a`) |
-| Platform interface `g_axk_port` — 9 functions | platform source package (`platform/axk/`), released by AiPi-OS |
-| OS interface `g_axk_osal` — 31 interfaces | platform source package (`platform/axk/`), released by AiPi-OS; FreeRTOS itself comes from `os/` |
+| Platform interface `g_axk_port` — 9 functions | platform source package (`platform/aipi-os/`), released by AiPi-OS |
+| OS interface `g_axk_osal` — 31 interfaces | platform source package (`platform/aipi-os/`), released by AiPi-OS; FreeRTOS itself comes from `os/` |
 | Peripheral drivers: UART, USB CDC, MIPI DSI, touch, I2C, SPI, WS2812 | this repository, `board/drivers/` (planned) |
 | Entry point `main`, boot order, workbench link, local capabilities, UI pages | this repository, `app/` |
 
@@ -50,9 +50,9 @@ the bytecode format or the virtual machine.
 ```mermaid
 flowchart TB
   app["app/ · entry, boot, workbench link, capabilities, UI"] --> axk
-  axk["libs/axk · AiPi-OS (prebuilt .a)"] --> contract
+  axk["libs/aipi-os · AiPi-OS (prebuilt .a)"] --> contract
   contract["g_axk_osal (31 interfaces) · g_axk_port (9 functions)"] --> platform
-  platform["platform/axk · platform adaptation (source)"] --> board
+  platform["platform/aipi-os · platform adaptation (source)"] --> board
   board["board/magicv1 · project board (BSP, pins, flash/PSRAM)"] --> sdk
   sdk["os/ · bouffalo_sdk: FreeRTOS, LHAL, BL618DG SoC"] --> hw
   hw["AiPi-MagicV1 hardware · BL618DG, MIPI panel, plugin bus"]
@@ -64,15 +64,15 @@ repository layout maps onto them one to one:
 | Layer | Directory | Contents | Provided by |
 |---|---|---|---|
 | 5. Product features | `app/` | `main`, boot, workbench link, local capabilities, UI pages, wireless bring-up | this repository |
-| 4. Kernel (binary) | `libs/axk/` | Loader, bytecode VM, capability registry, protocol frames, diagnostics | prebuilt `.a` |
-| 3. Platform adaptation | `platform/axk/` | `g_axk_osal` bridge on FreeRTOS; FreeRTOS itself is provided by `os/` | source package (AiPi-OS) |
+| 4. Kernel (binary) | `libs/aipi-os/` | Loader, bytecode VM, capability registry, protocol frames, diagnostics | prebuilt `.a` |
+| 3. Platform adaptation | `platform/aipi-os/` | `g_axk_osal` bridge on FreeRTOS; FreeRTOS itself is provided by `os/` | source package (AiPi-OS) |
 | 2. Board layer | `board/magicv1/` | Project board (BSP, pins, flash/PSRAM); peripheral drivers later under `board/drivers/` | this repository |
 | 1. SDK | `os/` | FreeRTOS, LHAL, BL618DG SoC drivers, board init | `bouffalo_sdk` submodule |
 
 **Platform abstraction.** The kernel interacts with the platform through two interface tables and never includes a
 vendor SDK header. The platform adaptation package implements both:
 
-- `axk/platform/axk_port.h` declares 9 functions covering clock read and reset control, log output, channel
+- `axk/platform/aipi-os_port.h` declares 9 functions covering clock read and reset control, log output, channel
   transfer, and flash read and write.
 - `axk/kernel/axk_osal.h` declares 31 interfaces covering task and time management, mutexes and semaphores, queues,
   timers, critical sections, and stack and watchdog checks.
@@ -85,7 +85,7 @@ workbench link is USB, and the debug console is UART0. Pin map and rail sequenci
 
 | Chip | Core | OS | Directories | Status |
 |---|---|---|---|---|
-| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `platform/axk/` | Planned |
+| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `platform/aipi-os/` | Planned |
 | bl618dg | `np` | FreeRTOS | `os/` only — wireless stack, no product code | Out of scope |
 
 **Boot order.**
@@ -108,10 +108,10 @@ T4 workbench link (low), T5 diagnostics (low). Every task must yield; blocking c
 AiPi-MagicV1-RTOS/
 ├─ os/                    Bouffalo SDK submodule, pinned to v2.3.40
 ├─ libs/
-│  └─ axk/                AiPi-OS drop (proprietary): include/ lib/ VERSION
+│  └─ aipi-os/                AiPi-OS drop (proprietary): include/ lib/ VERSION
 ├─ board/
 │  └─ magicv1/            project board layer (copy of SDK bsp/board/bl618dgdk)
-├─ platform/axk/          platform source package (g_axk_osal bridge)
+├─ platform/aipi-os/          platform source package (g_axk_osal bridge)
 ├─ app/
 │  ├─ main.c              entry point
 │  ├─ boot/               boot order, log backend, power-on self test
@@ -128,7 +128,7 @@ AiPi-MagicV1-RTOS/
 ```
 
 The layout and the documents are in place; no module is implemented yet, and no directory carries a trailing `*`
-(in this repository a trailing `*` marks an implemented module). `os/` and `libs/axk/` are git submodules: the SDK
+(in this repository a trailing `*` marks an implemented module). `os/` and `libs/aipi-os/` are git submodules: the SDK
 (`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.1`), both filled by `git submodule update --init`.
 Empty directories are tracked with `.gitkeep`.
 
@@ -155,11 +155,11 @@ On Windows the checkout path must be plain ASCII: the SDK's bundled mingw `make`
 non-ASCII path and stops at configure time with `make (e=2)`. WSL and Linux are unaffected. `python3` must also be
 a real interpreter — the Microsoft Store stub exits silently and breaks flash-image generation.
 
-**Kernel drop.** `libs/axk/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.1`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
+**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.1`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
 One line in `CMakeLists.txt` puts it on the link line:
 
 ```cmake
-sdk_add_static_library(libs/axk/lib/libaxk_core.a)
+sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 ```
 
 Upgrade and red lines: [docs/integration.md](docs/integration.md).
@@ -182,7 +182,7 @@ service routines must complete within 50 microseconds and must not parse frames.
 | Dependency | Pinned to | Where |
 |---|---|---|
 | Bouffalo SDK | `v2.3.40` (`a1ff6ad`) | `.gitmodules` + `os/` gitlink |
-| AiPi-OS | release tag + commit | `libs/axk/VERSION` |
+| AiPi-OS | release tag + commit | `libs/aipi-os/VERSION` |
 | Toolchain | GCC 14.3 | SDK `docs/` |
 
 **Related documents.**
@@ -198,5 +198,5 @@ service routines must complete within 50 microseconds and must not parse frames.
 |---|---|
 | This repository (`app/`, `board/`, `docs/`, build files) | MIT, see [LICENSE](LICENSE) |
 | `os/` — Bouffalo SDK | Apache License 2.0, from upstream |
-| `platform/axk/` — platform adaptation | Proprietary source, internal use only |
-| `libs/axk/` — AiPi-OS | Proprietary, all rights reserved; binary plus headers, no source |
+| `platform/aipi-os/` — platform adaptation | Proprietary source, internal use only |
+| `libs/aipi-os/` — AiPi-OS | Proprietary, all rights reserved; binary plus headers, no source |

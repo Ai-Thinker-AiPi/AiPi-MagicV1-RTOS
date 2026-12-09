@@ -11,18 +11,18 @@
 | 工具链 | `riscv64-unknown-elf-`，GCC 14.3 + Picolibc（SDK 统一版本） |
 | 构建器 | `make`（SDK 自带 Windows 版在 `os/tools/make`）；可选 `ninja` |
 | Python | `python3`，Kconfig 生成用 |
-| AiPi-OS | `libs/axk/` 的 `.a` 与头文件，由内部制品库下发（不入库） |
+| AiPi-OS | `libs/aipi-os/` 的 `.a` 与头文件，由内部制品库下发（不入库） |
 
 ## 二、拉取
 
 ```bash
 git clone git@github.com:Ai-Thinker-AiPi/AiPi-MagicV1-RTOS.git
 cd AiPi-MagicV1-RTOS
-git submodule update --init --depth 1      # 同时拉 os/（SDK）与 libs/axk/（AiPi-OS 制品）；首次建议浅拉
+git submodule update --init --depth 1      # 同时拉 os/（SDK）与 libs/aipi-os/（AiPi-OS 制品）；首次建议浅拉
 ```
 
 已拉过子模块的同事改用 `git submodule update --init` 即可；`--remote` **不要用**，版本靠 commit 固定。
-`libs/axk/` 指向公开分发仓 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉 tag `aipi-os-beta-v0.0.1`；升级=切 tag，不要在子模块里改文件。
+`libs/aipi-os/` 指向公开分发仓 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉 tag `aipi-os-beta-v0.0.1`；升级=切 tag，不要在子模块里改文件。
 
 ## 三、编译
 
@@ -67,7 +67,7 @@ Windows 下没有该目标，只能直接手写 `defconfig`，或 `make config-i
 | 编出 `bl616dk` 的固件 | 漏传 `CHIP` / `BOARD` | 命令行补全，见上 |
 | 配置期 `Failed to generate …/flash_prog_cfg.ini`（错误信息为空） | Windows 上没有真正的 `python3`：`Microsoft\WindowsApps\python3.exe` 是商店存根，被 SDK 的 `flash_prog_cfg.py` 调用时静默退出 | 装 Python 3 并保证 `python3` 可执行；或显式传 `PYTHON=<python 全路径>` |
 | `process_begin: CreateProcess(… cmake.exe …) failed` + `make (e=2)` | **工程路径含中文**：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake | 把仓库放到纯 ASCII 路径（如 `D:\work\AiPi-MagicV1-RTOS`），或改用 WSL / Linux 构建 |
-| 链接期 `undefined reference` 到 `axk_*` | `libs/axk` 未放置或未接线 | 见 [integration.md](integration.md) |
+| 链接期 `undefined reference` 到 `axk_*` | `libs/aipi-os` 未放置或未接线 | 见 [integration.md](integration.md) |
 | 烧录握手失败 | 串口被占用 / 波特率过高 | 关掉串口助手，降 `BAUDRATE` |
 
 ## 六、验证记录
