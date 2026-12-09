@@ -19,7 +19,7 @@
   <div>连接：<span id="conn">等待数据…</span></div>
   <div>加速度：<b id="acc">-</b></div>
   <div>朝向：<span id="badge">-</span></div>
-  <div>roll <span id="roll">-</span>° · pitch <span id="pitch">-</span>°</div>
+  <div>倾斜 <span id="tilt">-</span>° · 方位 <span id="azim">-</span>°</div>
   <div style="margin-top:6px"><button id="cal" style="background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer">校准为 0°</button></div>
 </div>
 <div id="err"></div>
@@ -128,11 +128,17 @@ function render() {
   }
 
   const qRel = qNow.clone().multiply(qZero ? qZero.clone().invert() : new THREE.Quaternion());
-  rig.quaternion.copy(qRel);
 
-  const e = new THREE.Euler().setFromQuaternion(qRel, 'XYZ');
-  shownRoll = e.z * 180 / Math.PI;
-  shownPitch = e.x * 180 / Math.PI;
+  /* 四元数二次平滑 + 死区：静止时只有小于 0.4° 的抖动就完全不更新 */
+  const dq = rig.quaternion.angleTo(qRel);
+  if (dq > 0.007) {
+    rig.quaternion.slerp(qRel, 0.12);
+  }
+
+  /* 用相对姿态旋转“向上”向量，得到稳定的倾斜角与方位角 */
+  const v = MODEL_UP.clone().applyQuaternion(qRel);
+  const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
+  const azim = Math.atan2(v.y, v.x) * 180 / Math.PI;
 
   const ax = Math.abs(smooth.x), ay = Math.abs(smooth.y), az = Math.abs(smooth.z);
   let cand = 'flat';
@@ -154,8 +160,8 @@ function render() {
   document.getElementById('acc').textContent =
     `(${smooth.x.toFixed(0)}, ${smooth.y.toFixed(0)}, ${smooth.z.toFixed(0)})`;
   document.getElementById('badge').textContent = dirNow;
-  document.getElementById('roll').textContent = shownRoll.toFixed(1);
-  document.getElementById('pitch').textContent = shownPitch.toFixed(1);
+  document.getElementById('tilt').textContent = tilt.toFixed(1);
+  document.getElementById('azim').textContent = azim.toFixed(1);
 
   renderer.render(scene, camera);
 }
