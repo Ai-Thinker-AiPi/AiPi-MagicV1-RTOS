@@ -12,7 +12,7 @@
 |---|---|---|
 | 字节码格式、VM、能力模型 | 禁止修改 | 唯一来源 |
 | `g_axk_port`（9 函数：时钟 / 复位 / 日志 / 通道 / Flash） | **实现** | 定义契约 |
-| `g_axk_osal`（31 接口：任务 / 时间 / 互斥 / 信号量 / 队列 / 定时器 / 临界区） | **实现** | 定义契约 |
+| `g_axk_osal`（31 接口） | 由平台适配源码包提供（`platform/axk/`），随固件编译；FreeRTOS 本体来自 `os/` | 定义契约 |
 | 外设驱动（UART / DSI / I2C / SPI / USB / WS2812） | **实现** | 定义接口 |
 | 产品功能、界面页、能力实现 | **实现** | 只提供机制 |
 | 入口 `main` | **实现** | 不提供 |
@@ -21,13 +21,20 @@
 
 ```
 libs/axk/
-├─ include/axk/{common,execution,kernel,platform}/*.h
-├─ lib/libaxk_core.a
-└─ VERSION                      # <tag> <commit> <构建日期>
+├─ include/axk/**                  公共头文件
+├─ lib/libaxk_core.a             静态库（BL618DG · FreeRTOS · AP 核）
+├─ config/axk_config.h           冻结的端口配置（OPQ 尺寸 / 任务数 / 队列数）
+├─ SYMBOLS.md                    导出与未定义符号清单
+├─ VERSION                       版本行（人读）
+├─ MANIFEST.json                 逐文件 SHA256 + tag/commit/sdk（机读，权威）
+└─ LICENSE
 ```
 
-三样东西**同一次提交、同一个版本**，不允许分开更新：头文件决定编译期契约，`.a` 决定链接期实现，
-`VERSION` 是两者的身份证。任何一个落后，都会在链接期或运行期以「找不到符号」「结构体错位」的形式暴露。
+七样东西**同一次同步、同一个版本**：头文件决定编译期契约，`.a` 决定链接期实现，
+`config/axk_config.h` 决定结构体布局，`MANIFEST.json` 是这三件事的身份证。
+
+闸门 `tools/preflight.py` 只认 `MANIFEST.json`：逐文件校验 SHA256、`sdk` 与 `os/` 子仓库对账、
+`.a` 的 ELF Flags 与 SDK 自带参考库比对、`.comment` 编译器版本比对。
 
 > **注意（仓库可见性）**：本仓为公开仓，制品入库等于对外发布二进制。若要按内核许可保守处理，
 > 应先把仓库转为私有——这一步需产品线负责人拍板，转私有之前不要把新制品推进来。
@@ -90,17 +97,19 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 ### 6.2 同步（产品侧，一条命令 + 三道检查）
 
 ```bash
-# B 法（submodule）
-git -C libs/axk fetch && git -C libs/axk checkout v0.2.0
-# A 法：解包覆盖 libs/axk/，C 法：make deps VERSION=0.2.0
+# 内核仓 dist/ 下取到 zip，用它自带的同步工具落盘（默认 dry-run，--write 才写）
+python3 axk-sync.py --zip axk-core-0.2.0-bl618-freertos.zip --target libs/axk --write
 
-make preflight          # sha256 / sdk / abi / compiler 四项，不过就别编
+make preflight          # MANIFEST 18/18 + sdk + abi + compiler，不过就别编
 make CHIP=bl618dg BOARD=bl618dgdk
 # 上板回归：启动横幅 → 运行文件下发 → 能力调用 → 状态回读
 git commit -m "chore(axk): bump to 0.2.0"
 ```
 
-`preflight` 在 cmake 配置期自动执行（`--allow-absent` 只对空制品放行）；制品一放入，四项任一不符就直接 `FATAL_ERROR`，不留到上板。
+`axk-sync.py` 只写制品里有的文件、不删其它文件（除非 `--prune`），落盘前按 `MANIFEST.json` 校验每个文件的 SHA256；
+`--check` 供 CI 判断"目标目录是否与制品完全一致"。
+
+`preflight` 在 cmake 配置期自动执行（`--allow-absent` 只对空制品放行）；制品一放入，任一项不符就直接 `FATAL_ERROR`，不留到上板。
 
 ### 6.3 多仓一致性
 

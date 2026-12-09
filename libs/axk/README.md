@@ -1,42 +1,43 @@
 # AiPi-OS 制品位（libs/axk）
 
-本目录放 **AiPi-OS 的编译版本**：字节码虚拟机、装载器、能力注册表、DDCP、系统服务都在里面。它是专有软件，**只有二进制与公共头文件**，本仓库不含它的源码。
+本目录放 **AiPi-OS 的编译版本**：字节码虚拟机、装载器、能力注册表、系统服务都在里面。它是专有软件，**只有二进制与公共头文件**，本仓库不含它的源码。
 
-## 目录契约
+## 制品布局（由内核仓 `tools/make_release.py` 产出）
 
 ```
 libs/axk/
-├─ include/axk/           公共头文件（common/ execution/ kernel/ platform/）
-├─ lib/libaxk_core.a      BL618DG · FreeRTOS · AP 核 的静态库
-├─ VERSION                制品锁（四项判据，见下）
-└─ VERSION.example        模板：复制为 VERSION 后填真实值
+├─ include/axk/**          公共头文件
+├─ lib/libaxk_core.a      BL618DG · FreeRTOS · AP 核 静态库
+├─ config/axk_config.h    冻结的端口配置（OPQ 尺寸 / 任务数 / 队列数）
+├─ SYMBOLS.md             导出与未定义符号清单
+├─ VERSION                版本行（人读）
+├─ MANIFEST.json          逐文件 SHA256 + tag/commit/sdk（机读，权威）
+└─ LICENSE
 ```
 
-当前为空位：`include/`、`lib/` 只有 `.gitkeep`，等首个制品落地。
+当前为空位（`include/`、`lib/` 只有 `.gitkeep`），等首个制品落地。
 
-## VERSION 是闸门判据
+## 闸门：只认 MANIFEST.json
 
-```
-version / commit         制品版本与内核 commit
-sdk                      SDK 子仓库 tag（preflight 与 os/ 对账）
-toolchain                GCC 版本（与当前编译器比 major.minor）
-abi                      ELF Flags（与 SDK 自带参考库比）
-libaxk_core_sha256       制品本体 sha256
-config_sha256            生成物指纹（追踪可复现性）
-```
+`tools/preflight.py` 在 cmake 配置期自动跑：
 
-`tools/preflight.py` 在 cmake 配置期自动跑：制品缺席放行；一旦放入 `.a`，四项任一不符即 `FATAL_ERROR`。
+| 检查 | 依据 |
+|---|---|
+| 文件完整性 | `MANIFEST.json` 里每个文件的 SHA256 |
+| SDK 一致性 | `manifest.sdk` ↔ 本仓 `os/` 子仓库 tag |
+| ABI | `.a` 的 ELF Flags ↔ SDK 自带参考库（`libpka_<chip>_b0.a`） |
+| 编译器 | `.comment` 的 GCC major.minor ↔ 当前工具链 |
 
-## 放置与校验
+任一项不符直接 `FATAL_ERROR`；`libs/axk/lib` 为空时放行（骨架阶段）。
+
+## 放置方法
 
 ```bash
-# A 法：整目录覆盖（当前）
-unzip axk_core-<version>.zip -d /tmp/axk && cp -r /tmp/axk/* libs/axk/
-# B 法：submodule 钉 tag（推荐，多产品共用）
-#   git submodule add -b main git@github.com:Ai-Thinker-AiPi/AiPi-OS-dist.git libs/axk
-#   git -C libs/axk checkout v0.2.0
+# 用内核仓 dist/ 里自带的同步工具（默认 dry-run，--write 才落盘）
+python3 axk-sync.py --zip axk-core-<tag>-bl618-freertos.zip --target libs/axk --write
 
-make preflight            # 单项自检（编译期会自动跑同一份）
+make preflight     # 单独跑闸门
+make CHIP=bl618dg BOARD=bl618dgdk
 ```
 
 放开根 `CMakeLists.txt` 的接线后即可参与链接：
@@ -49,6 +50,6 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 ## 红线
 
-1. 不得修改、反编译、拆分 `.a`，也不得改公共头文件；
-2. 不得把制品转给第三方，或镜像到本仓之外的仓库；
+1. 不得手改 `.a`、头文件或 `config/axk_config.h`——`MANIFEST` 的 SHA256 就是用来抓这个的；
+2. 不得跳过 `axk-sync.py` 手工复制，否则 MANIFEST 与 `--check` 失去意义；
 3. 不得跨 SDK 版本、跨编译开关复用同一份 `.a`（`-fshort-enums`、`-mabi` 都会改 ABI，链接不报错、运行必错位）。
