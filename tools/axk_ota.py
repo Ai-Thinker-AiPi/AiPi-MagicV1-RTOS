@@ -31,6 +31,17 @@ def read_until(ser, token, timeout):
     return False, buf
 
 
+
+def draw_bar(done, total, t0):
+    width = 24
+    ratio = (done / total) if total else 1.0
+    filled = int(ratio * width)
+    speed = (done / 1024.0) / max(time.time() - t0, 1e-6)
+    sys.stdout.write("\r\x1b[32m" + "#" * filled + "\x1b[0m" + "-" * (width - filled)
+                     + f" {ratio * 100:5.1f}%  {done}/{total} B  {speed:6.1f} KB/s")
+    sys.stdout.flush()
+
+
 def reset_board(ser):
     ser.dtr = True
     time.sleep(0.15)
@@ -59,15 +70,21 @@ def one_cycle(port, baud, image, no_reset):
         else:
             return False, "no READY"
 
+        print("[1/4] 握手完成，等待设备擦除 ...", flush=True)
         ser.write(struct.pack("<II", len(payload), crc))
         ok, _ = read_until(ser, b"AXKOTA:SEND", 20)
         if not ok:
             return False, "no SEND"
+        print("[2/4] 擦除完成，开始传输", flush=True)
+        t0 = time.time()
         for off in range(0, len(payload), 2048):
             ser.write(payload[off:off + 2048])
             ser.flush()
             if not ser.read(1) == b"K":
                 return False, "no block ACK"
+            draw_bar(min(off + 2048, len(payload)), len(payload), t0)
+        sys.stdout.write("\n")
+        print("[3/4] 传输完成，等待设备校验并切换 bank", flush=True)
         ok, buf = read_until(ser, OK, 20)
         if not ok:
             msgs = [m for m in buf.decode("utf-8", "replace").splitlines() if "AXKOTA" in m]
