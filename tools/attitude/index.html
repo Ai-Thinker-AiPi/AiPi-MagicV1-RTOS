@@ -104,6 +104,17 @@ function updateCamera() {
 }
 updateCamera();
 
+function nudgeRot(dx, dy, dz) {
+  for (const [id, d] of [['sx', dy], ['sy', dx], ['sz', dz]]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    let v = Number(el.value) + d;
+    v = ((v + 180) % 360 + 360) % 360 - 180;
+    el.value = v;
+    el.dispatchEvent(new Event('input'));
+  }
+}
+
 canvas.addEventListener('pointerdown', (e) => {
   dragging = true; lastX = e.clientX; lastY = e.clientY;
   canvas.setPointerCapture(e.pointerId);
@@ -115,12 +126,18 @@ canvas.addEventListener('pointermove', (e) => {
   lastX = e.clientX; lastY = e.clientY;
   const adjust = document.getElementById('adjust');
   if (adjust && adjust.checked) {
-    posX = Math.max(-200, Math.min(200, posX + dx * 0.8));
-    posY = Math.max(-200, Math.min(200, posY - dy * 0.8));
-    document.getElementById('px').value = posX;
-    document.getElementById('py').value = posY;
-    document.getElementById('pxn').value = Math.round(posX);
-    document.getElementById('pyn').value = Math.round(posY);
+    if (e.shiftKey) {
+      posX = Math.max(-200, Math.min(200, posX + dx * 0.8));
+      posY = Math.max(-200, Math.min(200, posY - dy * 0.8));
+      document.getElementById('px').value = posX;
+      document.getElementById('py').value = posY;
+      document.getElementById('pxn').value = Math.round(posX);
+      document.getElementById('pyn').value = Math.round(posY);
+    } else if (e.altKey) {
+      nudgeRot(0, 0, dx * 0.8);
+    } else {
+      nudgeRot(dx * 0.8, -dy * 0.8, 0);
+    }
     return;
   }
   camTheta -= dx * 0.006;
