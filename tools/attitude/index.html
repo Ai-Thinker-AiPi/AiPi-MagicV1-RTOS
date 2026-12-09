@@ -72,14 +72,18 @@ function fallbackBox() {
 }
 
 function fitObject(obj) {
-  const box = new THREE.Box3().setFromObject(obj);
+  /* 用外层 holder 统一缩放与居中，保证包围盒中心正好落在旋转原点 */
+  const holder = new THREE.Group();
+  holder.add(obj);
+  const box = new THREE.Box3().setFromObject(holder);
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
-  obj.position.sub(center);
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
   const scale = 260 / maxDim;
-  obj.scale.setScalar(scale);
-  rig.add(obj);
+  holder.scale.setScalar(scale);
+  holder.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+  holder.updateMatrixWorld(true);
+  rig.add(holder);
 }
 
 new THREE.GLTFLoader().load('/model.glb', (gltf) => {
