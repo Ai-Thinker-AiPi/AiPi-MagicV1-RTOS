@@ -26,21 +26,27 @@ sdk_set_main_file(app/main.c)
 
 # AiPi-OS 公共头文件（由内部制品库下发，不入库，见 docs/integration.md）。
 sdk_add_system_include_directories(libs/aipi-os/include)
+sdk_add_system_include_directories(libs/aipi-os/config)
 
 # 产品各层：目录补齐源码后逐个放开，源码统一挂在 SDK 预置的 app 静态库上
 # （项目宏会以 --whole-archive 链接 app，注册表类符号不会被裁掉）。
 #   add_subdirectory(app)             产品功能：boot / link / capability / ui / wireless
+#   add_subdirectory(board/aipi-os)    平台适配：g_axk_port（9）+ g_axk_osal（31）
 #   add_subdirectory(board/drivers)    产品外设驱动（后续按需放开；板级在 board/magicv1/）
-#   add_subdirectory(platform/aipi-os)    平台适配源码包（g_axk_port / g_axk_osal）
 #
 # 板级层：board/magicv1/ 是项目自有板（复制自 SDK bsp/board/bl618dgdk）。
 # SDK 的选择顺序是先 os/bsp/board/<BOARD>、后 <SDK_DEMO_PATH>/<BOARD>，
 # 所以用独立板名 BOARD=board/magicv1 才能选中本仓目录，官方板保持不动。
 #
-# FreeRTOS 本体在 os/components/os/freertos（SDK 自带）；g_axk_osal 桥梁随
-# 平台适配源码包释放到 platform/aipi-os/，不在此处单独实现。
+# FreeRTOS 本体在 os/components/os/freertos（SDK 自带）；g_axk_osal 的适配实现
+# 在本仓 board/aipi-os/，随固件编译。
 #
-# AiPi-OS 静态库接线（拿到 libaxk_core.a 之后放开）：
-#   sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
+# 当前还没有内核调用点，强制保留两张平台表，便于 verify 与后续接入。
+sdk_add_link_options(-Wl,-u,g_axk_port -Wl,-u,g_axk_osal)
+# AiPi-OS 静态库接线：平台适配已提供 g_axk_port / g_axk_osal，制品的未定义符号可解析。
+sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 
 project(AiPi-MagicV1)
+
+# 平台适配层：g_axk_port（9）+ g_axk_osal（31）
+add_subdirectory(board/aipi-os)

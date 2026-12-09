@@ -32,8 +32,8 @@ AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：
 | 事项 | 责任方 |
 |---|---|
 | 字节码格式、虚拟机、能力模型、运行文件解码 | AiPi-OS（预编译 `libaxk_core.a`） |
-| 平台接口 `g_axk_port` —— 9 个函数 | 平台适配源码包 `platform/aipi-os/`（由 AiPi-OS 释放） |
-| OS 接口 `g_axk_osal` —— 31 个接口 | 平台适配源码包 `platform/aipi-os/`（由 AiPi-OS 释放）；FreeRTOS 本体来自 `os/` |
+| 平台接口 `g_axk_port` —— 9 个函数 | 本仓，`board/aipi-os/` |
+| OS 接口 `g_axk_osal` —— 31 个接口 | 本仓，`board/aipi-os/`；FreeRTOS 本体来自 `os/` |
 | 外设驱动：UART、USB CDC、MIPI DSI、触摸、I2C、SPI、WS2812 | 本仓，`board/drivers/`（待建） |
 | 入口 `main`、启动顺序、上位机通道、本地能力、界面页 | 本仓，`app/` |
 
@@ -44,7 +44,7 @@ flowchart TB
   app["app/ · 入口、启动、上位机通道、能力、界面"] --> axk
   axk["libs/aipi-os · AiPi-OS（预编译 .a）"] --> contract
   contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> platform
-  platform["platform/aipi-os · 平台适配（源码包）"] --> board
+  platform["board/aipi-os · 平台适配（g_axk_port / g_axk_osal）"] --> board
   board["board/magicv1 · 项目板（BSP、引脚、Flash/PSRAM）"] --> sdk
   sdk["os/ · bouffalo_sdk：FreeRTOS、LHAL、BL618DG SoC"] --> hw
   hw["实机 · BL618DG、MIPI 屏、插件总线"]
@@ -56,13 +56,13 @@ flowchart TB
 |---|---|---|---|
 | ⑤ 产品功能 | `app/` | `main`、启动、上位机通道、本地能力、界面页、无线栈拉起 | 本仓 |
 | ④ 内核（二进制） | `libs/aipi-os/` | 装载器、字节码 VM、能力注册表、协议帧、诊断 | 预编译 `.a` |
-| ③ 平台适配 | `platform/aipi-os/` | `g_axk_osal` 桥梁（FreeRTOS 本体由 `os/` 提供） | 平台源码包（AiPi-OS） |
+| ③ 平台适配 | `board/aipi-os/` | `g_axk_port` + `g_axk_osal`（FreeRTOS 本体由 `os/` 提供） | 本仓 |
 | ② 板级层 | `board/magicv1/` | 项目自有板（BSP、引脚、Flash/PSRAM）；外设驱动后续放 `board/drivers/` | 本仓 |
 | ① SDK | `os/` | FreeRTOS、LHAL、BL618DG SoC 驱动、板级初始化 | `bouffalo_sdk` 子仓库 |
 
-**平台抽象。** 内核通过两张接口表与平台交互，从不引用芯片厂商 SDK 头文件。两张表由平台适配层实现（`g_axk_osal` 桥梁随平台源码包释放）：
+**平台抽象。** 内核通过两张接口表与平台交互，从不引用芯片厂商 SDK 头文件。两张表都在 `board/aipi-os/` 实现：
 
-- `axk/platform/aipi-os_port.h` 定义 9 个函数，覆盖时钟读取与复位控制、日志输出、通道收发以及 Flash 读写；
+- `axk/platform/axk_port.h` 定义 9 个函数，覆盖时钟读取与复位控制、日志输出、通道收发以及 Flash 读写；
 - `axk/kernel/axk_osal.h` 定义 31 个接口，覆盖任务与时间管理、互斥量与信号量、队列、定时器、临界区以及栈与看门狗检查。
 
 **板级事实。** 主控为 Ai-M65S-01 模组（BL618DG，68 脚，内置 NOR Flash）。显示屏为 2.0 寸 460×460 AMOLED，走 MIPI DSI，触摸在 I²C1；灯环为 WS2812；插件总线为 UART2；上位机通道为 USB；调试口为 UART0。引脚全表与上电时序见 [docs/board.md](docs/board.md)。
@@ -71,7 +71,7 @@ flowchart TB
 
 | 芯片 | 核 | OS | 目录 | 状态 |
 |---|---|---|---|---|
-| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `platform/aipi-os/` | 规划中 |
+| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `board/aipi-os/` | 规划中 |
 | bl618dg | `np` | FreeRTOS | 仅 `os/`，无线栈，无产品代码 | 不在范围 |
 
 **启动顺序。**
@@ -95,8 +95,8 @@ AiPi-MagicV1-RTOS/
 ├─ libs/
 │  └─ aipi-os/                AiPi-OS 制品（专有）：include/ lib/ VERSION
 ├─ board/
-│  └─ magicv1/            项目自有板级层（复制自 SDK bsp/board/bl618dgdk）
-├─ platform/aipi-os/          平台适配源码包（g_axk_osal 桥梁）
+│  ├─ magicv1/            项目自有板级层（复制自 SDK bsp/board/bl618dgdk）
+│  └─ aipi-os/            平台适配：g_axk_port、g_axk_osal
 ├─ app/
 │  ├─ main.c              固件入口
 │  ├─ boot/               启动顺序、日志后端、开机自检
@@ -172,5 +172,4 @@ sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 |---|---|
 | 本仓（`app/`、`board/`、`docs/`、构建文件） | MIT，见 [LICENSE](LICENSE) |
 | `os/` —— Bouffalo SDK | Apache License 2.0，随上游 |
-| `platform/aipi-os/` —— 平台适配源码 | 专有源码，仅内部使用 |
 | `libs/aipi-os/` —— AiPi-OS | 专有，保留所有权利；仅提供二进制与头文件，不含源码 |

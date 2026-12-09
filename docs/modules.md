@@ -22,14 +22,14 @@
 | WS2812 灯环（DIN GPIO7 + 负载开关 GPIO6） | `board/drivers/` | V1b | 未开始 |
 | SPI 插件排针（SPI0，片选/中断） | `board/drivers/` | V1b | 未开始 |
 
-## ③ 平台适配 `platform/aipi-os/`（平台源码包）
+## ③ 平台适配 `board/aipi-os/`（本仓实现）
 
-> `osal/` 已删除：FreeRTOS 本体由 `os/` 子模块自带。`g_axk_osal` 桥梁随平台适配源码包释放，不在此处自行重写。
+> `osal/` 已删除：FreeRTOS 本体由 `os/` 子模块自带。两张契约表的实现在 `board/aipi-os/`，随固件编译。
 
 | 模块 | 目录 | 阶段 | 状态 |
 |---|---|---|---|
-| `g_axk_port`：9 函数（时钟 / 复位 / 日志 / 通道 / Flash） | `platform/aipi-os/port/bl618/` | V1a | 待释放 |
-| `g_axk_osal`：31 接口（任务 / 时间 / 互斥 / 信号量 / 队列 / 定时器 / 临界区） | `platform/aipi-os/osal/freertos/` | V1a | 待释放 |
+| `g_axk_port`：9 函数（时钟 / 复位 / 日志 / 通道 / Flash） | `board/aipi-os/aipi_os_port.c` | V1a | 已实现 |
+| `g_axk_osal`：31 接口（任务 / 时间 / 互斥 / 信号量 / 队列 / 定时器 / 临界区） | `board/aipi-os/aipi_os_osal.c` | V1a | 已实现 |
 
 ## ④ 产品功能 `app/`
 

@@ -40,8 +40,8 @@ the bytecode format or the virtual machine.
 | Question | Owner |
 |---|---|
 | Bytecode format, virtual machine, capability model, run-file decoding | AiPi-OS (prebuilt `libaxk_core.a`) |
-| Platform interface `g_axk_port` — 9 functions | platform source package (`platform/aipi-os/`), released by AiPi-OS |
-| OS interface `g_axk_osal` — 31 interfaces | platform source package (`platform/aipi-os/`), released by AiPi-OS; FreeRTOS itself comes from `os/` |
+| Platform interface `g_axk_port` — 9 functions | this repository, `board/aipi-os/` |
+| OS interface `g_axk_osal` — 31 interfaces | this repository, `board/aipi-os/`; FreeRTOS itself comes from `os/` |
 | Peripheral drivers: UART, USB CDC, MIPI DSI, touch, I2C, SPI, WS2812 | this repository, `board/drivers/` (planned) |
 | Entry point `main`, boot order, workbench link, local capabilities, UI pages | this repository, `app/` |
 
@@ -52,7 +52,7 @@ flowchart TB
   app["app/ · entry, boot, workbench link, capabilities, UI"] --> axk
   axk["libs/aipi-os · AiPi-OS (prebuilt .a)"] --> contract
   contract["g_axk_osal (31 interfaces) · g_axk_port (9 functions)"] --> platform
-  platform["platform/aipi-os · platform adaptation (source)"] --> board
+  platform["board/aipi-os · platform adaptation (g_axk_port / g_axk_osal)"] --> board
   board["board/magicv1 · project board (BSP, pins, flash/PSRAM)"] --> sdk
   sdk["os/ · bouffalo_sdk: FreeRTOS, LHAL, BL618DG SoC"] --> hw
   hw["AiPi-MagicV1 hardware · BL618DG, MIPI panel, plugin bus"]
@@ -65,14 +65,14 @@ repository layout maps onto them one to one:
 |---|---|---|---|
 | 5. Product features | `app/` | `main`, boot, workbench link, local capabilities, UI pages, wireless bring-up | this repository |
 | 4. Kernel (binary) | `libs/aipi-os/` | Loader, bytecode VM, capability registry, protocol frames, diagnostics | prebuilt `.a` |
-| 3. Platform adaptation | `platform/aipi-os/` | `g_axk_osal` bridge on FreeRTOS; FreeRTOS itself is provided by `os/` | source package (AiPi-OS) |
+| 3. Platform adaptation | `board/aipi-os/` | `g_axk_port` + `g_axk_osal` on FreeRTOS; FreeRTOS itself is provided by `os/` | this repository |
 | 2. Board layer | `board/magicv1/` | Project board (BSP, pins, flash/PSRAM); peripheral drivers later under `board/drivers/` | this repository |
 | 1. SDK | `os/` | FreeRTOS, LHAL, BL618DG SoC drivers, board init | `bouffalo_sdk` submodule |
 
 **Platform abstraction.** The kernel interacts with the platform through two interface tables and never includes a
-vendor SDK header. The platform adaptation package implements both:
+vendor SDK header. Both tables are implemented in `board/aipi-os/`:
 
-- `axk/platform/aipi-os_port.h` declares 9 functions covering clock read and reset control, log output, channel
+- `axk/platform/axk_port.h` declares 9 functions covering clock read and reset control, log output, channel
   transfer, and flash read and write.
 - `axk/kernel/axk_osal.h` declares 31 interfaces covering task and time management, mutexes and semaphores, queues,
   timers, critical sections, and stack and watchdog checks.
@@ -85,7 +85,7 @@ workbench link is USB, and the debug console is UART0. Pin map and rail sequenci
 
 | Chip | Core | OS | Directories | Status |
 |---|---|---|---|---|
-| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `platform/aipi-os/` | Planned |
+| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `board/aipi-os/` | Planned |
 | bl618dg | `np` | FreeRTOS | `os/` only — wireless stack, no product code | Out of scope |
 
 **Boot order.**
@@ -110,8 +110,8 @@ AiPi-MagicV1-RTOS/
 ├─ libs/
 │  └─ aipi-os/                AiPi-OS drop (proprietary): include/ lib/ VERSION
 ├─ board/
-│  └─ magicv1/            project board layer (copy of SDK bsp/board/bl618dgdk)
-├─ platform/aipi-os/          platform source package (g_axk_osal bridge)
+│  ├─ magicv1/            project board layer (copy of SDK bsp/board/bl618dgdk)
+│  └─ aipi-os/            platform adaptation: g_axk_port, g_axk_osal
 ├─ app/
 │  ├─ main.c              entry point
 │  ├─ boot/               boot order, log backend, power-on self test
@@ -196,5 +196,4 @@ service routines must complete within 50 microseconds and must not parse frames.
 |---|---|
 | This repository (`app/`, `board/`, `docs/`, build files) | MIT, see [LICENSE](LICENSE) |
 | `os/` — Bouffalo SDK | Apache License 2.0, from upstream |
-| `platform/aipi-os/` — platform adaptation | Proprietary source, internal use only |
 | `libs/aipi-os/` — AiPi-OS | Proprietary, all rights reserved; binary plus headers, no source |
