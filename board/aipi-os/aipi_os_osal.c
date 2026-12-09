@@ -572,24 +572,30 @@ static void axk_osal_exit_critical(void)
     }
 }
 
-/** @brief 检查任务栈水位，过低返回错误 */
+/**
+ * @brief 查询任务栈余量（单位：字）
+ *
+ * @param[in] name 任务名；为空或找不到时取当前任务
+ * @return int32_t 剩余栈字数；不支持或查询失败返回 -1
+ */
 static int32_t axk_osal_stack_check(const char *name)
 {
-#if defined(INCLUDE_uxTaskGetStackHighWaterMark) && (INCLUDE_uxTaskGetStackHighWaterMark == 1) && \
-    defined(INCLUDE_xTaskGetHandle) && (INCLUDE_xTaskGetHandle == 1)
-    TaskHandle_t task;
+#if defined(INCLUDE_uxTaskGetStackHighWaterMark) && (INCLUDE_uxTaskGetStackHighWaterMark == 1)
+    TaskHandle_t task = NULL;
 
-    if (name == NULL) {
-        return AXK_ERROR;
+    if ((name != NULL) && (name[0] != '\0')) {
+        task = xTaskGetHandle(name);
     }
-    task = xTaskGetHandle(name);
     if (task == NULL) {
-        return AXK_ERROR;
+        task = xTaskGetCurrentTaskHandle();
     }
-    return (uxTaskGetStackHighWaterMark(task) < AXK_OSAL_STACK_WARN_WORDS) ? AXK_ERROR : AXK_OK;
+    if (task == NULL) {
+        return -1;
+    }
+    return (int32_t)uxTaskGetStackHighWaterMark(task);
 #else
     (void)name;
-    return AXK_OK;
+    return -1;
 #endif
 }
 
