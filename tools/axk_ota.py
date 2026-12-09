@@ -33,12 +33,17 @@ def read_until(ser, token, timeout):
 
 
 def draw_bar(done, total, t0):
-    width = 24
+    width = 28
     ratio = (done / total) if total else 1.0
     filled = int(ratio * width)
+    if done > 0 and filled == 0:
+        filled = 1
     speed = (done / 1024.0) / max(time.time() - t0, 1e-6)
-    sys.stdout.write("\r\x1b[32m" + "#" * filled + "\x1b[0m" + "-" * (width - filled)
-                     + f" {ratio * 100:5.1f}%  {done}/{total} B  {speed:6.1f} KB/s")
+    sys.stdout.write(
+        "\r\x1b[32m" + "\u2588" * filled + "\x1b[0m"
+        + "\x1b[90m" + "\u2591" * (width - filled) + "\x1b[0m"
+        + f"  \x1b[1m{ratio * 100:5.1f}%\x1b[0m  {done}/{total} B  {speed:6.1f} KB/s"
+    )
     sys.stdout.flush()
 
 
