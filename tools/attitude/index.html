@@ -32,6 +32,7 @@
       <label>轴向（绕Z）</label><select id="smap" class="s"></select>
       <label>X 反向</label><input id="invx" type="checkbox">
       <label>反向倾斜</label><input id="inv" type="checkbox">
+      <label>Z 运动预览</label><input id="zmove" type="checkbox" checked>
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
   </details>
@@ -51,6 +52,8 @@ let dirNow = 'flat';
 let qZero = null;
 let modelHolder = null;
 let baseQ = new THREE.Quaternion();
+let gRef = 1024;
+let zOffSmooth = 0;
 const MODEL_UP = new THREE.Vector3(0, 0, 1);
 let dirCnt = 0;
 
@@ -220,6 +223,16 @@ function render() {
   }
 
   /* 用相对姿态旋转“向上”向量，得到稳定的倾斜角与方位角 */
+  const zmove = document.getElementById('zmove');
+  if (zmove && zmove.checked) {
+    const mag = Math.hypot(smooth.x, smooth.y, smooth.z);
+    const zTarget = Math.max(-70, Math.min(70, (mag - gRef) * 0.6));
+    zOffSmooth += (zTarget - zOffSmooth) * 0.18;
+  } else {
+    zOffSmooth *= 0.85;
+  }
+  rig.position.z = zOffSmooth;
+
   const v = MODEL_UP.clone().applyQuaternion(rig.quaternion);
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
   const azim = Math.atan2(v.y, v.x) * 180 / Math.PI;
@@ -250,6 +263,7 @@ function render() {
   renderer.render(scene, camera);
 }
 document.getElementById('cal').onclick = () => {
+  gRef = Math.hypot(smooth.x, smooth.y, smooth.z);
   qZero = new THREE.Quaternion().setFromUnitVectors(
     MODEL_UP, new THREE.Vector3(-smooth.x, -smooth.y, -smooth.z).normalize());
 };
