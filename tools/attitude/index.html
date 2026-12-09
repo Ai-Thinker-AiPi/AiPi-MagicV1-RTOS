@@ -32,7 +32,7 @@
       <label>轴向（绕Z）</label><select id="smap" class="s"></select>
       <label>X 反向</label><input id="invx" type="checkbox">
       <label>反向倾斜</label><input id="inv" type="checkbox">
-      <label>Z 运动预览</label><input id="zmove" type="checkbox" checked>
+      <label>Z 运动预览</label><input id="zmove" type="checkbox">
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
   </details>
@@ -218,7 +218,7 @@ function render() {
 
   /* 四元数二次平滑 + 死区：静止时只有小于 0.4° 的抖动就完全不更新 */
   const dq = rig.quaternion.angleTo(qRel);
-  if (dq > 0.007) {
+  if (dq > 0.02) {
     rig.quaternion.slerp(qRel, 0.12);
   }
 
@@ -226,7 +226,8 @@ function render() {
   const zmove = document.getElementById('zmove');
   if (zmove && zmove.checked) {
     const mag = Math.hypot(smooth.x, smooth.y, smooth.z);
-    const zTarget = Math.max(-70, Math.min(70, (mag - gRef) * 0.6));
+    let zTarget = (mag - gRef) * 0.6;
+    zTarget = (Math.abs(zTarget) < 40) ? 0 : Math.max(-70, Math.min(70, zTarget));
     zOffSmooth += (zTarget - zOffSmooth) * 0.18;
   } else {
     zOffSmooth *= 0.85;
