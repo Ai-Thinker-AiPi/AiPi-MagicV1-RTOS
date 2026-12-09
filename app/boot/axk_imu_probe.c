@@ -119,3 +119,29 @@ int axk_imu_read(int16_t *x, int16_t *y, int16_t *z)
     *z = (int16_t)((int16_t)((buf[5] << 8) | buf[4]) >> 4);
     return 0;
 }
+
+/**
+ * @brief 由重力分量判断当前朝向
+ *
+ * @param[in] x X 轴原始值
+ * @param[in] y Y 轴原始值
+ * @param[in] z Z 轴原始值
+ * @return const char* 朝向字符串（+X/-X/+Y/-Y/+Z/-Z/flat）
+ */
+const char *axk_imu_direction(int16_t x, int16_t y, int16_t z)
+{
+    int ax = (x < 0) ? -x : x;
+    int ay = (y < 0) ? -y : y;
+    int az = (z < 0) ? -z : z;
+
+    if ((ax < 400) && (ay < 400) && (az < 400)) {
+        return "flat";
+    }
+    if ((az >= ax) && (az >= ay)) {
+        return (z < 0) ? "-Z" : "+Z";
+    }
+    if (ax >= ay) {
+        return (x < 0) ? "-X" : "+X";
+    }
+    return (y < 0) ? "-Y" : "+Y";
+}

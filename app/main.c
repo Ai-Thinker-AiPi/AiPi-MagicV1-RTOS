@@ -180,9 +180,9 @@ static int32_t run_os_boot_task(void *arg)
         int16_t az = 0;
 
         if ((axk_rtc_read(&tm) == 0) && (axk_imu_read(&ax, &ay, &az) == 0)) {
-            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=(%d,%d,%d)",
+            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=(%d,%d,%d) dir=%s",
                      tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second,
-                     (int)ax, (int)ay, (int)az);
+                     (int)ax, (int)ay, (int)az, axk_imu_direction(ax, ay, az));
         } else if (axk_rtc_read(&tm) == 0) {
             AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=n/a",
                      tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);

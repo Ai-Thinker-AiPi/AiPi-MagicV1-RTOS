@@ -20,4 +20,14 @@ int axk_imu_probe(void);
  */
 int axk_imu_read(int16_t *x, int16_t *y, int16_t *z);
 
+/**
+ * @brief 由重力分量判断当前朝向
+ *
+ * @param[in] x X 轴原始值
+ * @param[in] y Y 轴原始值
+ * @param[in] z Z 轴原始值
+ * @return const char* 朝向字符串（+X/-X/+Y/-Y/+Z/-Z/flat）
+ */
+const char *axk_imu_direction(int16_t x, int16_t y, int16_t z);
+
 #endif /* AXK_IMU_H */
