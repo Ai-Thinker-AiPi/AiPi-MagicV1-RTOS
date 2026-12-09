@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>AiPi-MagicV1 姿态预览（3D）</title>
 <style>
+  .s{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:2px 4px;font:inherit}
   .b{background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}
   body{margin:0;background:#0b0f14;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace;overflow:hidden}
   #cv{display:block;width:100vw;height:100vh}
@@ -21,7 +22,17 @@
   <div>加速度：<b id="acc">-</b></div>
   <div>朝向：<span id="badge">-</span></div>
   <div>倾斜 <span id="tilt">-</span>° · 方位 <span id="azim">-</span>°</div>
-  <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button id="cal" class="b">校准为 0°</button><button id="rx" class="b">X+90</button><button id="ry" class="b">Y+90</button><button id="rz" class="b">Z+90</button><button id="flip" class="b">翻转</button><button id="rst" class="b">重置方向</button></div>
+  <div style="margin-top:6px"><button id="cal" class="b">校准为 0°</button></div>
+  <details style="margin-top:8px">
+    <summary style="cursor:pointer;color:#79c0ff">模型方向设置</summary>
+    <div style="margin-top:6px;display:grid;grid-template-columns:auto auto;gap:4px 8px;align-items:center">
+      <label>绕 X</label><select id="sx" class="s"></select>
+      <label>绕 Y</label><select id="sy" class="s"></select>
+      <label>绕 Z</label><select id="sz" class="s"></select>
+      <label>反向倾斜</label><input id="inv" type="checkbox">
+    </div>
+    <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
+  </details>
 </div>
 <div id="err"></div>
 <script src="/vendor/three.min.js"></script>
@@ -175,19 +186,47 @@ document.getElementById('cal').onclick = () => {
     MODEL_UP, new THREE.Vector3(-smooth.x, -smooth.y, -smooth.z).normalize());
 };
 
-function applyBase(q) {
-  baseQ.copy(q);
-  if (modelHolder) modelHolder.quaternion.copy(baseQ);
-}
-function rotateBase(axis, deg) {
-  const q = new THREE.Quaternion().setFromAxisAngle(axis, deg * Math.PI / 180);
-  applyBase(q.multiply(baseQ));
-}
-document.getElementById('rx').onclick = () => rotateBase(new THREE.Vector3(1,0,0), 90);
-document.getElementById('ry').onclick = () => rotateBase(new THREE.Vector3(0,1,0), 90);
-document.getElementById('rz').onclick = () => rotateBase(new THREE.Vector3(0,0,1), 90);
-document.getElementById('flip').onclick = () => rotateBase(new THREE.Vector3(1,0,0), 180);
-document.getElementById('rst').onclick = () => applyBase(new THREE.Quaternion());
+(function initModelSettings() {
+  const angles = [0, 90, 180, 270];
+  for (const id of ['sx', 'sy', 'sz']) {
+    const sel = document.getElementById(id);
+    for (const a of angles) {
+      const o = document.createElement('option');
+      o.value = a; o.textContent = a + '°';
+      sel.appendChild(o);
+    }
+  }
+  const saved = JSON.parse(localStorage.getItem('att_model_rot') || '{"x":0,"y":0,"z":0,"inv":false}');
+  document.getElementById('sx').value = saved.x || 0;
+  document.getElementById('sy').value = saved.y || 0;
+  document.getElementById('sz').value = saved.z || 0;
+  document.getElementById('inv').checked = !!saved.inv;
+
+  function applyModelRot() {
+    const x = Number(document.getElementById('sx').value) * Math.PI / 180;
+    const y = Number(document.getElementById('sy').value) * Math.PI / 180;
+    const z = Number(document.getElementById('sz').value) * Math.PI / 180;
+    const inv = document.getElementById('inv').checked;
+    const e = new THREE.Euler(x, y, z, 'XYZ');
+    baseQ.setFromEuler(e);
+    if (inv) {
+      const qf = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+      baseQ.multiply(qf);
+    }
+    if (modelHolder) modelHolder.quaternion.copy(baseQ);
+    localStorage.setItem('att_model_rot', JSON.stringify({
+      x: Number(document.getElementById('sx').value),
+      y: Number(document.getElementById('sy').value),
+      z: Number(document.getElementById('sz').value),
+      inv: inv
+    }));
+  }
+
+  for (const id of ['sx', 'sy', 'sz', 'inv']) {
+    document.getElementById(id).addEventListener('change', applyModelRot);
+  }
+  applyModelRot();
+})();
 render();
 
 window.addEventListener('resize', () => {
