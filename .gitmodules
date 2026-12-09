@@ -1,3 +1,6 @@
 [submodule "os"]
 	path = os
 	url = https://github.com/bouffalolab/bouffalo_sdk.git
+[submodule "libs/axk"]
+	path = libs/axk
+	url = https://github.com/Ai-Thinker-AiPi/AiPi-OS-Dist.git

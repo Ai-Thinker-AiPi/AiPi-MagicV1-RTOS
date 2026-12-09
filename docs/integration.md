@@ -36,8 +36,11 @@ libs/axk/
 闸门 `tools/preflight.py` 只认 `MANIFEST.json`：逐文件校验 SHA256、`sdk` 与 `os/` 子仓库对账、
 `.a` 的 ELF Flags 与 SDK 自带参考库比对、`.comment` 编译器版本比对。
 
-> **注意（仓库可见性）**：本仓为公开仓，制品入库等于对外发布二进制。若要按内核许可保守处理，
-> 应先把仓库转为私有——这一步需产品线负责人拍板，转私有之前不要把新制品推进来。
+**制品怎么进来的：`libs/axk` 是一个 git submodule**，URL 指向公开分发仓
+`https://github.com/Ai-Thinker-AiPi/AiPi-OS-Dist.git`，钉在某个 tag 上（如 `aipi-os-beta-v0.0.1`）。
+
+内核源码仓 `AiPi-OS` 是私有的，它的 Release 公开仓读不到；因此制品由内核仓出包后**同步到公开分发仓**，
+消费仓只跟分发仓的 tag。这样公开仓、外部 CI、外部开发者都能 `git submodule update --init`，而内核源码仍然保密。
 
 ## 三、接线
 
@@ -105,22 +108,26 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 制品里的 `MANIFEST.json` 是闸门判据：逐文件 SHA256 + `tag` / `commit` / `sdk`。
 
-### 6.2 同步（产品侧，一条命令 + 三道检查）
+### 6.2 同步（产品侧：改一个指针 + 过闸门）
 
 ```bash
-# 内核仓 dist/ 下取到 zip，用它自带的同步工具落盘（默认 dry-run，--write 才写）
-python3 axk-sync.py --zip axk-core-0.2.0-bl618-freertos.zip --target libs/axk --write
+# 首次接入
+git submodule add https://github.com/Ai-Thinker-AiPi/AiPi-OS-Dist.git libs/axk
+git -C libs/axk checkout aipi-os-beta-v0.0.1
+
+# 升级：只换 tag，不碰任何文件
+git -C libs/axk fetch --tags && git -C libs/axk checkout aipi-os-v0.1.0
+git add libs/axk
 
 make preflight          # MANIFEST 18/18 + sdk + abi + compiler，不过就别编
 make CHIP=bl618dg BOARD=bl618dgdk
 # 上板回归：启动横幅 → 运行文件下发 → 能力调用 → 状态回读
-git commit -m "chore(axk): bump to 0.2.0"
+git commit -m "chore(axk): bump to aipi-os-v0.1.0"
 ```
 
-`axk-sync.py` 只写制品里有的文件、不删其它文件（除非 `--prune`），落盘前按 `MANIFEST.json` 校验每个文件的 SHA256；
-`--check` 供 CI 判断"目标目录是否与制品完全一致"。
+新同事与 CI 只需一条 `git submodule update --init --recursive`——分发仓是公开的，不需要任何凭据。
 
-`preflight` 在 cmake 配置期自动执行（`--allow-absent` 只对空制品放行）；制品一放入，任一项不符就直接 `FATAL_ERROR`，不留到上板。
+`preflight` 在 cmake 配置期自动执行（`--allow-absent` 只对空制品放行）；制品一挂上，任一项不符就直接 `FATAL_ERROR`，不留到上板。
 
 ### 6.3 多仓一致性
 
