@@ -32,18 +32,24 @@ def read_until(ser, token, timeout):
 
 
 def reset_board(ser):
-    ser.rts = True
-    time.sleep(0.1)
-    ser.rts = False
+    ser.dtr = True
+    time.sleep(0.15)
+    ser.dtr = False
     time.sleep(0.5)
 
-
-def one_cycle(port, baud, image):
+def one_cycle(port, baud, image, no_reset):
     payload = image
     crc = binascii.crc32(payload) & 0xFFFFFFFF
-    ser = serial.Serial(port, baud, timeout=0.2)
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 0.2
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
     try:
-        reset_board(ser)
+        if not no_reset:
+            reset_board(ser)
         # 启动阶段最多等 1.5 s；重复发 magic，直到设备回 READY
         for _ in range(30):
             ser.write(MAGIC)
@@ -54,17 +60,26 @@ def one_cycle(port, baud, image):
             return False, "no READY"
 
         ser.write(struct.pack("<II", len(payload), crc))
-        for off in range(0, len(payload), 4096):
-            ser.write(payload[off:off + 4096])
-        ser.flush()
-
-        ok, buf = read_until(ser, OK, 60)
+        ok, _ = read_until(ser, b"AXKOTA:SEND", 20)
         if not ok:
-            return False, "no OK: " + buf[-120:].decode("utf-8", "replace")
-
-        ok, buf = read_until(ser, BANNER, 10)
+            return False, "no SEND"
+        for off in range(0, len(payload), 2048):
+            ser.write(payload[off:off + 2048])
+            ser.flush()
+            if not ser.read(1) == b"K":
+                return False, "no block ACK"
+        ok, buf = read_until(ser, OK, 20)
         if not ok:
-            return False, "no banner after reboot"
+            msgs = [m for m in buf.decode("utf-8", "replace").splitlines() if "AXKOTA" in m]
+            return False, "no OK: " + (" | ".join(msgs[-3:]) if msgs else buf[:120].decode("utf-8", "replace"))
+
+        ok, buf = read_until(ser, BANNER, 20)
+        if not ok:
+            # 复位一次再等，排除偶发漏读
+            reset_board(ser)
+            ok, buf = read_until(ser, BANNER, 10)
+            if not ok:
+                return False, "no banner after reboot"
         return True, "ok"
     finally:
         ser.close()
@@ -76,6 +91,7 @@ def main():
     ap.add_argument("--baud", type=int, default=2000000)
     ap.add_argument("--image", required=True)
     ap.add_argument("--count", type=int, default=1)
+    ap.add_argument("--no-reset", action="store_true")
     args = ap.parse_args()
 
     with open(args.image, "rb") as f:
@@ -84,7 +100,7 @@ def main():
     ok_count = 0
     for i in range(1, args.count + 1):
         t0 = time.time()
-        ok, msg = one_cycle(args.port, args.baud, image)
+        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset)
         dt = time.time() - t0
         print(f"[{i:02d}/{args.count}] {'PASS' if ok else 'FAIL'} {dt:.2f}s {msg}", flush=True)
         if not ok:

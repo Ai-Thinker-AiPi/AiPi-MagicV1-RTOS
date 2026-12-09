@@ -87,6 +87,20 @@ static void axk_ota_send(struct bflb_device_s *uart, const char *text)
 }
 
 /**
+ * @brief 失败收尾：回报错误并恢复控制台 RX 中断
+ *
+ * @param[in] uart 串口设备
+ * @param[in] msg  错误文本
+ * @return int 恒为 0
+ */
+static int axk_ota_fail(struct bflb_device_s *uart, const char *msg)
+{
+    axk_ota_send(uart, msg);
+    bflb_uart_rxint_mask(uart, false);
+    return 0;
+}
+
+/**
  * @brief 启动阶段轮询 OTA 请求；命中则完成升级并复位，不返回
  *
  * @return int 0 没有 OTA 请求，继续正常启动
@@ -98,7 +112,7 @@ int axk_boot_ota_poll(void)
     char magic[sizeof(AXK_OTA_MAGIC)] = {0};
     uint32_t img_len;
     uint32_t img_crc;
-    uint32_t crc = 0U;
+    uint32_t crc = 0xFFFFFFFFU;
     uint32_t off;
     uint32_t erase_len;
     uint32_t addr;
@@ -110,8 +124,10 @@ int axk_boot_ota_poll(void)
         return 0;
     }
 
+    bflb_uart_rxint_mask(uart, true);
     ret = axk_ota_read(uart, (uint8_t *)magic, sizeof(magic) - 1U, AXK_OTA_WAIT_MS);
     if ((ret != 0) || (memcmp(magic, AXK_OTA_MAGIC, sizeof(magic) - 1U) != 0)) {
+        bflb_uart_rxint_mask(uart, false);
         return 0;
     }
 
@@ -126,23 +142,21 @@ int axk_boot_ota_poll(void)
     active = pt_table_get_active_partition_need_lock(s_axk_pt_stuff);
     if ((active == PT_TABLE_ID_INVALID) ||
         (pt_table_get_active_entries_by_name(&s_axk_pt_stuff[active], (uint8_t *)"FW", &s_axk_fw_entry) != 0)) {
-        axk_ota_send(uart, "AXKOTA:ERR-PT\r\n");
-        return 0;
+        return axk_ota_fail(uart, "AXKOTA:ERR-PT\r\n");
     }
 
     inactive = (uint8_t)(!(s_axk_fw_entry.active_index & 0x01U));
     addr = s_axk_fw_entry.start_address[inactive];
     if ((img_len == 0U) || (img_len > s_axk_fw_entry.max_len[inactive])) {
-        axk_ota_send(uart, "AXKOTA:ERR-LEN\r\n");
-        return 0;
+        return axk_ota_fail(uart, "AXKOTA:ERR-LEN\r\n");
     }
 
     erase_len = (img_len + 0xFFFU) & ~0xFFFU;
     if (bflb_flash_erase(addr, erase_len) != 0) {
-        axk_ota_send(uart, "AXKOTA:ERR-ERASE\r\n");
-        return 0;
+        return axk_ota_fail(uart, "AXKOTA:ERR-ERASE\r\n");
     }
 
+    axk_ota_send(uart, "AXKOTA:SEND\r\n");
     for (off = 0U; off < img_len; off += AXK_OTA_BUF_SIZE) {
         uint32_t chunk = img_len - off;
         uint32_t write_len;
@@ -151,8 +165,7 @@ int axk_boot_ota_poll(void)
             chunk = AXK_OTA_BUF_SIZE;
         }
         if (axk_ota_read(uart, s_axk_ota_buf, chunk, AXK_OTA_RX_TIMEOUT) != 0) {
-            axk_ota_send(uart, "AXKOTA:ERR-RX\r\n");
-            return 0;
+            return axk_ota_fail(uart, "AXKOTA:ERR-RX\r\n");
         }
         crc = axk_ota_crc32(s_axk_ota_buf, chunk, crc);
 
@@ -161,18 +174,17 @@ int axk_boot_ota_poll(void)
             (void)memset(s_axk_ota_buf + chunk, 0xFF, write_len - chunk);
         }
         if (bflb_flash_write(addr + off, s_axk_ota_buf, write_len) != 0) {
-            axk_ota_send(uart, "AXKOTA:ERR-WRITE\r\n");
-            return 0;
+            return axk_ota_fail(uart, "AXKOTA:ERR-WRITE\r\n");
         }
+        axk_ota_send(uart, "K");
     }
 
     crc ^= 0xFFFFFFFFU;
     if (crc != img_crc) {
-        axk_ota_send(uart, "AXKOTA:ERR-CRC\r\n");
-        return 0;
+        return axk_ota_fail(uart, "AXKOTA:ERR-CRC\r\n");
     }
 
-    crc = 0U;
+    crc = 0xFFFFFFFFU;
     for (off = 0U; off < img_len; off += AXK_OTA_BUF_SIZE) {
         uint32_t chunk = img_len - off;
 
@@ -180,23 +192,20 @@ int axk_boot_ota_poll(void)
             chunk = AXK_OTA_BUF_SIZE;
         }
         if (bflb_flash_read(addr + off, s_axk_ota_buf, chunk) != 0) {
-            axk_ota_send(uart, "AXKOTA:ERR-READ\r\n");
-            return 0;
+            return axk_ota_fail(uart, "AXKOTA:ERR-READ\r\n");
         }
         crc = axk_ota_crc32(s_axk_ota_buf, chunk, crc);
     }
     crc ^= 0xFFFFFFFFU;
     if (crc != img_crc) {
-        axk_ota_send(uart, "AXKOTA:ERR-VERIFY\r\n");
-        return 0;
+        return axk_ota_fail(uart, "AXKOTA:ERR-VERIFY\r\n");
     }
 
     s_axk_fw_entry.len = img_len;
     s_axk_fw_entry.active_index = inactive;
     s_axk_fw_entry.age++;
     if (pt_table_update_entry((pt_table_id_type)!active, &s_axk_pt_stuff[active], &s_axk_fw_entry) != 0) {
-        axk_ota_send(uart, "AXKOTA:ERR-PTUPDATE\r\n");
-        return 0;
+        return axk_ota_fail(uart, "AXKOTA:ERR-PTUPDATE\r\n");
     }
 
     axk_ota_send(uart, "AXKOTA:OK\r\n");
