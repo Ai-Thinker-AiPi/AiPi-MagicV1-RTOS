@@ -188,8 +188,12 @@ static void halt_forever(void)
  *
  * @return 不会返回
  */
+
+extern int axk_boot_ota_poll(void);
+
 int main(void)
 {
+    (void)axk_boot_ota_poll();
     /* ABI 守卫必须是第一条：不一致时连 banner 都不该跑（banner 会读内核版本串） */
     if (axk_sys_abi_tag() != (uint32_t)AXK_ABI_TAG) {
         LOG_E("[magicv1] abi mismatch: core=0x%08x local=0x%08x\r\n",

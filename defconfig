@@ -8,3 +8,6 @@ CONFIG_OVERRIDE_DTSFILE="board/magicv1/config/bl_factory_params_IoTKitA_auto.dts
 # 平台适配层（board/aipi-os）依赖 FreeRTOS 与栈水位统计
 CONFIG_FREERTOS=y
 CONFIG_FREERTOS_STACK_HIGH_WATER_MARK=y
+
+# UART OTA 需要读/写分区表
+CONFIG_PARTITION=y

@@ -29,3 +29,10 @@ preflight:
 		--expect-cc $(shell $(CROSS_COMPILE)gcc -dumpversion | cut -d. -f1-2) \
 		--reference-abi os/drivers/lhal/src/pka/libpka_$(CHIP)_b0.a
 .PHONY: preflight
+
+# UART OTA：不按 BOOT，直接升级当前运行中的固件
+ota:
+	$(PYTHON) tools/axk_ota.py --port $(if $(COMX),$(COMX),/dev/ttyACM0) --baud $(if $(BAUDRATE),$(BAUDRATE),2000000) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
+.PHONY: ota
+
+# UART OTA 说明：make ota 不需要 BOOT，脚本在 tools/axk_ota.py

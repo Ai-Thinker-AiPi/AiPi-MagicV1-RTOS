@@ -36,6 +36,7 @@ sdk_add_compile_definitions(-DAXK_CONFIG_LOG_LEVEL=3)
 # （项目宏会以 --whole-archive 链接 app，注册表类符号不会被裁掉）。
 #   add_subdirectory(app)             产品功能：boot / link / capability / ui / wireless
 #   add_subdirectory(board/aipi-os)    平台适配：g_axk_port（9）+ g_axk_osal（31）
+#   add_subdirectory(app/boot)         启动层：UART OTA 宿主
 #   add_subdirectory(board/drivers)    产品外设驱动（后续按需放开；板级在 board/magicv1/）
 #
 # 板级层：board/magicv1/ 是项目自有板（复制自 SDK bsp/board/bl618dgdk）。
@@ -54,3 +55,4 @@ project(AiPi-MagicV1)
 
 # 平台适配层：g_axk_port（9）+ g_axk_osal（31）
 add_subdirectory(board/aipi-os)
+add_subdirectory(app/boot)
