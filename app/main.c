@@ -37,6 +37,8 @@
 
 static volatile uint32_t s_axk_timer_hits;
 
+extern int axk_osal_selftest_run(void);
+
 /**
  * @brief 能力回调占位：内置自检程序不含能力指令
  *
@@ -164,6 +166,7 @@ static int32_t run_os_boot_task(void *arg)
     AXK_LOGI("[os] timer %s, hits=%u", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)s_axk_timer_hits);
 
     AXK_LOGI("[os] scheduler running, osal checks done");
+    (void)axk_osal_selftest_run();
     for (;;) {
         g_axk_osal->task_delay(1000U);
         AXK_LOGI("[os] alive, now_ms=%u", (unsigned)g_axk_osal->now_ms());
