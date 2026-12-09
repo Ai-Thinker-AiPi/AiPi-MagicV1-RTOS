@@ -37,10 +37,14 @@
       <label>反向倾斜</label><input id="inv" type="checkbox">
       <label>Z 运动预览</label><input id="zmove" type="checkbox">
       <label>模型 Z 高度</label><span><input id="zbase" type="range" min="-150" max="150" value="0"><input id="zbasen" class="n" type="number" min="-150" max="150" step="1" value="0"></span>
-      <label>摆放调节模式</label><input id="adjust" type="checkbox">
+      <label>手动位置校准</label><input id="adjust" type="checkbox">
       <label>X 偏移</label><span><input id="px" type="range" min="-200" max="200" step="1" value="0"><input id="pxn" class="n" type="number" min="-200" max="200" step="1" value="0"></span>
       <label>Y 偏移</label><span><input id="py" type="range" min="-200" max="200" step="1" value="0"><input id="pyn" class="n" type="number" min="-200" max="200" step="1" value="0"></span>
-      <label></label><button id="posrst" class="b">重置摆放</button>
+      <label></label><span><button id="calsave" class="b">保存校准</button>
+      <button id="posrst" class="b">恢复默认</button></span>
+    </div>
+    <div id="calhint" style="display:none;margin-top:6px;color:#d29922;font-size:12px">
+      校准模式：拖动旋转 · Shift+拖动平移 · 滚轮调高 · Alt+拖动偏航；完成后取消勾选即保存
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
   </details>
@@ -397,6 +401,15 @@ document.getElementById('cal').onclick = () => {
       document.getElementById(id + 'n').value = e.target.value;
     });
   }
+  document.getElementById('adjust').addEventListener('change', (e) => {
+    document.getElementById('calhint').style.display = e.target.checked ? 'block' : 'none';
+  });
+  document.getElementById('calsave').addEventListener('click', () => {
+    applyModelRot();
+    const h = document.getElementById('calhint');
+    h.style.display = 'block';
+    h.textContent = '已保存：模型与实物的对应关系已写入本地';
+  });
   document.getElementById('posrst').addEventListener('click', () => {
     posX = 0; posY = 0; zBase = 0;
     document.getElementById('px').value = 0;
@@ -405,6 +418,16 @@ document.getElementById('cal').onclick = () => {
     document.getElementById('pxn').value = 0;
     document.getElementById('pyn').value = 0;
     document.getElementById('zbasen').value = 0;
+    for (const id of ['sx', 'sy', 'sz']) {
+      const el = document.getElementById(id);
+      el.value = 0;
+      el.dispatchEvent(new Event('input'));
+    }
+    document.getElementById('yaw').value = 0;
+    document.getElementById('yawn').value = 0;
+    document.getElementById('smap').value = 90;
+    document.getElementById('invx').checked = true;
+    document.getElementById('inv').checked = false;
   });
 
   for (const el of [sx, sy, sz, smap, invx, inv, zmove, zbase]) {
