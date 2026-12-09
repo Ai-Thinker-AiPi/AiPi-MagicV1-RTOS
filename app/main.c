@@ -31,6 +31,7 @@
 #include "axk/common/axk_abi.h"
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
+#include "axk_imu.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
 
@@ -169,12 +170,21 @@ static int32_t run_os_boot_task(void *arg)
     AXK_LOGI("[os] scheduler running, osal checks done");
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
+    (void)axk_imu_probe();
     for (;;) {
         axk_rtc_time_t tm;
 
         g_axk_osal->task_delay(1000U);
-        if (axk_rtc_read(&tm) == 0) {
-            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d",
+        int16_t ax = 0;
+        int16_t ay = 0;
+        int16_t az = 0;
+
+        if ((axk_rtc_read(&tm) == 0) && (axk_imu_read(&ax, &ay, &az) == 0)) {
+            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=(%d,%d,%d)",
+                     tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second,
+                     (int)ax, (int)ay, (int)az);
+        } else if (axk_rtc_read(&tm) == 0) {
+            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=n/a",
                      tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);
         } else {
             AXK_LOGI("[os] alive, rtc n/a");
