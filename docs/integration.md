@@ -83,16 +83,25 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 ### 6.1 发布（内核侧，配一次）
 
 ```
-内核 PR 合并
-  → 打 tag（v0.2.0）
-  → CI 矩阵构建：每个目标一份制品（bl618dg-ap-freertos / 未来 rv1106-linux-*）
-  → 打包 axk-0.2.0-bl618dg-ap-freertos.tar.gz
-       libaxk_core.a + include/axk/** + VERSION
-  → 生成 .sha256，推到分发仓 release（或制品库对应路径）
-  → 广播：tag + 变更摘要 + 受影响的 `AXK_PROG_VERSION`
+内核 PR 合并（仓必须干净，否则 VERSION 会带 -dirty）
+  → 打 tag：beta-v0.0.1（预览）/ v0.1.0（正式）
+  → make -C sdk CHIP=bl618dg BOARD=bl618dgdk        # 用 bouffalo_sdk 编 .a
+  → python3 tools/make_release.py --tag beta-v0.0.1
+       dist/axk-core-beta-v0.0.1-bl618-freertos.zip
+       + .sha256 + SYMBOLS.md + MANIFEST.json
+  → gh release create axk-core-beta-v0.0.1 <zip> <sha256> --prerelease
+  → 广播：tag + 变更摘要 + 受影响的 AXK_PROG_VERSION
 ```
 
-`VERSION` 里的四项缺一不可：`sdk`（子仓库 tag）、`toolchain`（GCC 版本）、`abi`（ELF Flags）、`libaxk_core_sha256`。它们是闸门的判据。
+**命名规范**
+
+| 项 | 规则 | 例 |
+|---|---|---|
+| tag | `beta-vX.Y.Z` 预发布 / `vX.Y.Z` 正式 | `beta-v0.0.1` |
+| 制品名 | `axk-core-<tag>-<target>.zip` | `axk-core-beta-v0.0.1-bl618-freertos.zip` |
+| target | `<chip>-<os>`；当前只有一种 | `bl618-freertos`（将来 `rv1106-linux`、`x86_64-linux`） |
+
+制品里的 `MANIFEST.json` 是闸门判据：逐文件 SHA256 + `tag` / `commit` / `sdk`。
 
 ### 6.2 同步（产品侧，一条命令 + 三道检查）
 
