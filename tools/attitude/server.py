@@ -42,6 +42,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/model.glb" or self.path.startswith("/vendor/"):
+            fn = HERE + self.path
+            try:
+                body = open(fn, "rb").read()
+            except OSError:
+                self.send_error(404)
+                return
+            ctype = "model/gltf-binary" if self.path.endswith(".glb") else "application/javascript"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
