@@ -22,7 +22,7 @@ git submodule update --init --depth 1      # 同时拉 os/（SDK）与 libs/aipi
 ```
 
 已拉过子模块的同事改用 `git submodule update --init` 即可；`--remote` **不要用**，版本靠 commit 固定。
-`libs/aipi-os/` 指向公开分发仓 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉 tag `aipi-os-beta-v0.0.3`；升级=切 tag，不要在子模块里改文件。
+`libs/aipi-os/` 指向公开分发仓 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉 tag `aipi-os-beta-v0.0.5`；升级=切 tag，不要在子模块里改文件。
 
 ## 三、编译
 

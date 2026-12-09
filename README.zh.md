@@ -112,7 +112,7 @@ AiPi-MagicV1-RTOS/
 └─ README.md / README.zh.md
 ```
 
-目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/aipi-os/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.3`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
+目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/aipi-os/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.5`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
 
 ## 四、开发说明
 
@@ -133,7 +133,7 @@ make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5
 
 Windows 下工程路径必须是纯 ASCII：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake，会停在配置期并报 `make (e=2)`；WSL 与 Linux 不受影响。另外 `python3` 必须是真实解释器——微软商店存根会静默退出，导致烧录镜像生成失败。
 
-**内核制品。** `libs/aipi-os/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.3`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
+**内核制品。** `libs/aipi-os/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.5`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
 
 ```cmake
 sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)

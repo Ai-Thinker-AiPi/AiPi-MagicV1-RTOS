@@ -129,7 +129,7 @@ AiPi-MagicV1-RTOS/
 
 The layout and the documents are in place; no module is implemented yet, and no directory carries a trailing `*`
 (in this repository a trailing `*` marks an implemented module). `os/` and `libs/aipi-os/` are git submodules: the SDK
-(`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.3`), both filled by `git submodule update --init`.
+(`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.5`), both filled by `git submodule update --init`.
 Empty directories are tracked with `.gitkeep`.
 
 ## 4. Development
@@ -155,7 +155,7 @@ On Windows the checkout path must be plain ASCII: the SDK's bundled mingw `make`
 non-ASCII path and stops at configure time with `make (e=2)`. WSL and Linux are unaffected. `python3` must also be
 a real interpreter — the Microsoft Store stub exits silently and breaks flash-image generation.
 
-**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.3`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
+**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.5`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
 One line in `CMakeLists.txt` puts it on the link line:
 
 ```cmake

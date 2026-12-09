@@ -7,7 +7,7 @@
 | `aipi_os_port.c` | `g_axk_port`（9 函数） | 时钟（mtimer）、日志（控制台）、通道（LOG / 插件 UART2）、Flash 读写擦、软复位 |
 | `aipi_os_osal.c` | `g_axk_osal`（31 接口） | FreeRTOS 静态对象：任务 / 时间 / 互斥（递归）/ 信号量 / 队列 / 定时器 / 临界区 |
 
-依据：制品 `libs/aipi-os/port_sample/`（`aipi-os-beta-v0.0.3`）的骨架 + `axk_osal.h` 的 S1–S8 条款。
+依据：制品 `libs/aipi-os/port_sample/`（`aipi-os-beta-v0.0.5`）的骨架 + `axk_osal.h` 的 S1–S8 条款。
 
 ## 实现约束
 
