@@ -171,23 +171,24 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
-    for (;;) {
+    for (uint32_t tick = 0U; ; tick++) {
         axk_rtc_time_t tm;
-
-        g_axk_osal->task_delay(1000U);
         int16_t ax = 0;
         int16_t ay = 0;
         int16_t az = 0;
 
-        if ((axk_rtc_read(&tm) == 0) && (axk_imu_read(&ax, &ay, &az) == 0)) {
-            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=(%d,%d,%d) dir=%s",
-                     tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second,
-                     (int)ax, (int)ay, (int)az, axk_imu_direction(ax, ay, az));
-        } else if (axk_rtc_read(&tm) == 0) {
-            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d imu=n/a",
-                     tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);
-        } else {
-            AXK_LOGI("[os] alive, rtc n/a");
+        g_axk_osal->task_delay(50U);
+        if (axk_imu_read(&ax, &ay, &az) == 0) {
+            AXK_LOGI("#imu %d %d %d", (int)ax, (int)ay, (int)az);
+        }
+        if ((tick % 20U) == 0U) {
+            if (axk_rtc_read(&tm) == 0) {
+                AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d dir=%s",
+                         tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second,
+                         axk_imu_direction(ax, ay, az));
+            } else {
+                AXK_LOGI("[os] alive, rtc n/a");
+            }
         }
     }
 

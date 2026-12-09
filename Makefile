@@ -46,3 +46,8 @@ ota:
 .PHONY: ota
 
 # UART OTA 说明：make ota 不需要 BOOT，脚本在 tools/axk_ota.py
+
+# 板子姿态本地预览：浏览器打开 http://127.0.0.1:8090
+attitude:
+	$(PYTHON) tools/attitude/server.py --port $(if $(COMX),$(COMX),/dev/ttyACM0) --baud $(if $(BAUDRATE),$(BAUDRATE),2000000) --http $(if $(HTTP_PORT),$(HTTP_PORT),8090)
+.PHONY: attitude

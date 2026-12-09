@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>AiPi-MagicV1 姿态预览</title>
+<style>
+  body{margin:0;background:#0b0f14;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace}
+  #wrap{display:flex;gap:16px;padding:16px;align-items:flex-start}
+  canvas{background:#111820;border:1px solid #253040;border-radius:8px}
+  #panel{min-width:220px;font-size:13px;line-height:1.8}
+  #panel b{color:#3fb950}
+  #badge{display:inline-block;padding:2px 8px;border-radius:6px;background:#1f6feb33;color:#79c0ff}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="720" height="480"></canvas>
+  <div id="panel">
+    <div>连接：<span id="conn">等待数据…</span></div>
+    <div>加速度：<b id="acc">-</b></div>
+    <div>朝向：<span id="badge">-</span></div>
+    <div>roll：<span id="roll">-</span>°</div>
+    <div>pitch：<span id="pitch">-</span>°</div>
+    <div style="margin-top:8px;color:#8b949e">数据 20 Hz · SSE</div>
+  </div>
+</div>
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let latest = null;
+let smooth = {x:0, y:0, z:-1000};
+
+new EventSource('/events').onmessage = (e) => {
+  const d = JSON.parse(e.data);
+  latest = d;
+  document.getElementById('conn').textContent = '已连接 (#' + d.seq + ')';
+};
+
+function rot(ax, ay, az, rx, ry) {
+  // Rx then Ry
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const y1 = ay * cx - az * sx;
+  const z1 = ay * sx + az * cx;
+  const x2 = ax * cy + z1 * sy;
+  const z2 = -ax * sy + z1 * cy;
+  return [x2, y1, z2];
+}
+
+function project(p) {
+  const f = 620, cam = 620;
+  const z = cam - p[2];
+  const s = f / Math.max(z, 1);
+  return [cv.width / 2 + p[0] * s, cv.height / 2 + p[1] * s];
+}
+
+function render() {
+  requestAnimationFrame(render);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+
+  if (latest) {
+    smooth.x += (latest.x - smooth.x) * 0.25;
+    smooth.y += (latest.y - smooth.y) * 0.25;
+    smooth.z += (latest.z - smooth.z) * 0.25;
+  }
+
+  const g = Math.hypot(smooth.x, smooth.y, smooth.z) || 1;
+  const roll = Math.atan2(smooth.y, -smooth.z);
+  const pitch = Math.atan2(-smooth.x, Math.hypot(smooth.y, smooth.z));
+
+  const W = 210, H = 130, D = 16;
+  const corners = [
+    [-W/2, -H/2, -D/2], [ W/2, -H/2, -D/2], [ W/2,  H/2, -D/2], [-W/2,  H/2, -D/2],
+    [-W/2, -H/2,  D/2], [ W/2, -H/2,  D/2], [ W/2,  H/2,  D/2], [-W/2,  H/2,  D/2],
+  ];
+  const pts = corners.map(c => project(rot(c[0], c[1], c[2], roll, pitch)));
+
+  const faces = [
+    {idx:[4,5,6,7], color:'#1f6feb', alpha:0.92},  // front
+    {idx:[0,1,2,3], color:'#0d419d', alpha:0.75},  // back
+    {idx:[0,4,7,3], color:'#164b8a', alpha:0.85},  // left
+    {idx:[1,5,6,2], color:'#2a7ae2', alpha:0.85},  // right
+    {idx:[0,1,5,4], color:'#123a6b', alpha:0.9},   // top
+    {idx:[3,2,6,7], color:'#0a2d55', alpha:0.9},   // bottom
+  ];
+  faces.forEach(f => {
+    ctx.beginPath();
+    f.idx.forEach((i, k) => k ? ctx.lineTo(...pts[i]) : ctx.moveTo(...pts[i]));
+    ctx.closePath();
+    ctx.fillStyle = f.color;
+    ctx.globalAlpha = f.alpha;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#79c0ff66';
+    ctx.stroke();
+  });
+
+  // 屏幕标记（正面中心）
+  const c = project(rot(0, 0, D/2, roll, pitch));
+  ctx.fillStyle = '#d29922';
+  ctx.beginPath();
+  ctx.arc(c[0], c[1], 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const ax = Math.abs(smooth.x), ay = Math.abs(smooth.y), az = Math.abs(smooth.z);
+  let dir = 'flat';
+  if (!(ax < 400 && ay < 400 && az < 400)) {
+    if (az >= ax && az >= ay) dir = smooth.z < 0 ? '-Z' : '+Z';
+    else if (ax >= ay) dir = smooth.x < 0 ? '-X' : '+X';
+    else dir = smooth.y < 0 ? '-Y' : '+Y';
+  }
+
+  document.getElementById('acc').textContent =
+    `(${smooth.x.toFixed(0)}, ${smooth.y.toFixed(0)}, ${smooth.z.toFixed(0)})`;
+  document.getElementById('badge').textContent = dir;
+  document.getElementById('roll').textContent = (roll * 180 / Math.PI).toFixed(1);
+  document.getElementById('pitch').textContent = (pitch * 180 / Math.PI).toFixed(1);
+
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '13px monospace';
+  ctx.fillText('重心投影 · 蓝板 = 正面', 16, 460);
+}
+render();
+</script>
+</body>
+</html>
