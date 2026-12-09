@@ -165,6 +165,9 @@ sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 - 操作系统层设计：`下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_OS架构规划_v1.0.md`
 - 引脚分配表：`下一代开源硬件/06_工程资产/AiPi-MagicV1_Core_GPIO分配表_v1.0.md`
 - 内核仓库：`Ai-Thinker-AiPi/AiPi-OS`（私有，仅二进制下发）
+- **适配说明**（制品仓）：[中文](https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib/blob/main/docs/porting.zh.md) ·
+  [English](https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib/blob/main/docs/porting.md) —— 两张契约表、实现要点、
+  头文件查找与验收清单；同一份文档自 `beta-v0.0.4` 起随制品下发到 `libs/aipi-os/docs/`。
 
 ## 五、许可
 

@@ -189,6 +189,10 @@ service routines must complete within 50 microseconds and must not parse frames.
 
 - Technical baseline, OS-layer design and pin map: internal design documents (Chinese), kept outside this repository
 - Kernel repository: `Ai-Thinker-AiPi/AiPi-OS` (private, binary delivery only)
+- **Porting guide** (artifact repo): [English](https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib/blob/main/docs/porting.md) ·
+  [中文](https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib/blob/main/docs/porting.zh.md) — the two contract tables,
+  implementation rules, header lookup and the acceptance checklist. The same files ship inside the artifact
+  (`libs/aipi-os/docs/`) from `beta-v0.0.4` onwards.
 
 ## 5. Licence
 
