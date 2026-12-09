@@ -35,17 +35,32 @@ static uint64_t port_now_us(void)
     return bflb_mtimer_get_time_us();
 }
 
-/** @brief 2/9 日志输出（printf 语义：格式化与落地都在端口，内核不内置打印） */
+/**
+ * @brief 打印一行带级别颜色的日志
+ *
+ * @param[in] level 日志级别（AXK_LOG_ERROR / WARN / INFO / DBG）
+ * @param[in] fmt   printf 风格格式串，可为空（空则直接返回）
+ * @param[in] ...   格式串对应的可变参数
+ * @return void
+ * @note  只给级别标签着色，正文保持终端默认色；换行由端口补。
+ */
 static void port_log_printf(axk_log_level_t level, const char *fmt, ...)
 {
-    static const char tag[] = {'E', 'W', 'I', 'D'};
+    static const char *const s_level_tag[] = {
+        "\x1b[31m[E]\x1b[0m ",  /* 错误：红 */
+        "\x1b[33m[W]\x1b[0m ",  /* 告警：黄 */
+        "\x1b[32m[I]\x1b[0m ",  /* 信息：绿 */
+        "\x1b[36m[D]\x1b[0m ",  /* 调试：青 */
+    };
     va_list ap;
+    int idx;
 
     if (fmt == NULL) {
         return;
     }
 
-    (void)printf("[%c] ", tag[(level <= AXK_LOG_DBG) ? (int)level : 3]);
+    idx = (level <= AXK_LOG_DBG) ? (int)level : (int)AXK_LOG_DBG;
+    (void)printf("%s", s_level_tag[idx]);
     va_start(ap, fmt);
     (void)vprintf(fmt, ap);
     va_end(ap);
