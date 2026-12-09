@@ -171,6 +171,10 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
+    float fx = 0.0f;
+    float fy = 0.0f;
+    float fz = 0.0f;
+    uint8_t imu_first = 1U;
     for (uint32_t tick = 0U; ; tick++) {
         axk_rtc_time_t tm;
         int16_t ax = 0;
@@ -179,7 +183,18 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
         if (axk_imu_read(&ax, &ay, &az) == 0) {
-            AXK_LOGI("#imu %d %d %d", (int)ax, (int)ay, (int)az);
+            if (imu_first != 0U) {
+                fx = (float)ax;
+                fy = (float)ay;
+                fz = (float)az;
+                imu_first = 0U;
+            } else {
+                /* 一阶低通：alpha=0.15，抑制 20 Hz 采样抖动 */
+                fx += 0.15f * ((float)ax - fx);
+                fy += 0.15f * ((float)ay - fy);
+                fz += 0.15f * ((float)az - fz);
+            }
+            AXK_LOGI("#imu %d %d %d", (int)fx, (int)fy, (int)fz);
         }
         if ((tick % 20U) == 0U) {
             if (axk_rtc_read(&tm) == 0) {

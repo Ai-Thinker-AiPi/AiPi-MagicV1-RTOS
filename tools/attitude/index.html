@@ -31,6 +31,10 @@ let smooth = {x:0,y:0,z:-1000};
 let zero = null;
 let lastRaw = {r:0, p:0};
 let warm = 0;
+let shownRoll = 0;
+let shownPitch = 0;
+let dirNow = 'flat';
+let dirCnt = 0;
 
 new EventSource('/events').onmessage = (e) => {
   const d = JSON.parse(e.data);
@@ -94,9 +98,9 @@ new THREE.GLTFLoader().load('/model.glb', (gltf) => {
 function render() {
   requestAnimationFrame(render);
 
-  smooth.x += (state.x - smooth.x) * 0.2;
-  smooth.y += (state.y - smooth.y) * 0.2;
-  smooth.z += (state.z - smooth.z) * 0.2;
+  smooth.x += (state.x - smooth.x) * 0.12;
+  smooth.y += (state.y - smooth.y) * 0.12;
+  smooth.z += (state.z - smooth.z) * 0.12;
 
   const rawRoll = Math.atan2(smooth.y, -smooth.z);
   const rawPitch = Math.atan2(-smooth.x, Math.hypot(smooth.y, smooth.z));
@@ -114,20 +118,38 @@ function render() {
   const roll = rawRoll - (zero ? zero.r : 0);
   const pitch = rawPitch - (zero ? zero.p : 0);
 
-  rig.rotation.set(roll, 0, pitch);
+  /* 死区：小于 0.35° 的变化不更新，进一步抑制抖动 */
+  if (Math.abs(roll - shownRoll) > 0.006) {
+    shownRoll = roll;
+  }
+  if (Math.abs(pitch - shownPitch) > 0.006) {
+    shownPitch = pitch;
+  }
+
+  rig.rotation.set(shownRoll, 0, shownPitch);
 
   const ax = Math.abs(smooth.x), ay = Math.abs(smooth.y), az = Math.abs(smooth.z);
-  let dir = 'flat';
+  let cand = 'flat';
   if (!(ax < 400 && ay < 400 && az < 400)) {
-    if (az >= ax && az >= ay) dir = smooth.z < 0 ? '-Z' : '+Z';
-    else if (ax >= ay) dir = smooth.x < 0 ? '-X' : '+X';
-    else dir = smooth.y < 0 ? '-Y' : '+Y';
+    if (az >= ax && az >= ay) cand = smooth.z < 0 ? '-Z' : '+Z';
+    else if (ax >= ay) cand = smooth.x < 0 ? '-X' : '+X';
+    else cand = smooth.y < 0 ? '-Y' : '+Y';
+  }
+  /* 迟滞：新朝向连续 8 帧才切换，避免边界来回跳 */
+  if (cand !== dirNow) {
+    dirCnt++;
+    if (dirCnt >= 8) {
+      dirNow = cand;
+      dirCnt = 0;
+    }
+  } else {
+    dirCnt = 0;
   }
   document.getElementById('acc').textContent =
     `(${smooth.x.toFixed(0)}, ${smooth.y.toFixed(0)}, ${smooth.z.toFixed(0)})`;
-  document.getElementById('badge').textContent = dir;
-  document.getElementById('roll').textContent = (roll*180/Math.PI).toFixed(1);
-  document.getElementById('pitch').textContent = (pitch*180/Math.PI).toFixed(1);
+  document.getElementById('badge').textContent = dirNow;
+  document.getElementById('roll').textContent = (shownRoll*180/Math.PI).toFixed(1);
+  document.getElementById('pitch').textContent = (shownPitch*180/Math.PI).toFixed(1);
 
   renderer.render(scene, camera);
 }
