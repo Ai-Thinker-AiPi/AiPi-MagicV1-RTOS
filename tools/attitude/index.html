@@ -131,6 +131,20 @@ const rim = new THREE.DirectionalLight(0xffffff, 0.7);
 rim.position.set(0, 300, -250);
 scene.add(rim);
 
+/* 不透明地面 + 网格，作为水平参考 */
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(1400, 1400),
+  new THREE.MeshPhongMaterial({color:0x1a2533, shininess:0})
+);
+ground.position.z = -42;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(1200, 48, 0x3d8bfd, 0x2a3a4a);
+grid.rotation.x = Math.PI / 2;
+grid.position.z = -41;
+scene.add(grid);
+
 const rig = new THREE.Group();
 scene.add(rig);
 
