@@ -94,8 +94,8 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!dragging) return;
-  /* 只允许绕垂直轴旋转：俯仰角固定，地面保持水平、不会翻滚 */
   camTheta -= (e.clientX - lastX) * 0.006;
+  camPhi = Math.min(1.55, Math.max(0.15, camPhi - (e.clientY - lastY) * 0.006));
   lastX = e.clientX; lastY = e.clientY;
   updateCamera();
 });
