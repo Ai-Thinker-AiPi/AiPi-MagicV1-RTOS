@@ -10,6 +10,7 @@
 - 文档：`README.md` / `README.zh.md`、`docs/architecture.md`、`docs/modules.md`、`docs/board.md`、`docs/build.md`、`docs/integration.md`
 - 构建：根 `Makefile` + `CMakeLists.txt` 接 bouffalo_sdk 的 `project.build`；入口 `app/main.c` 打印 Hello World 横幅与每秒存活计数
 - 验证：2026-12-08 实测 `make CHIP=bl618dg BOARD=bl618dgdk` 通过（GCC 14.3.0 + SDK v2.3.40），产出 39 KB `.bin` / 616 KB `.elf`，见 `docs/build.md` §6
+- 验证：2026-12-09 FreeRTOS 调度器实机运行通过（tick 1000、mutex/queue/timer ok、任务每秒 now_ms）；SDK 提示 vTaskStartScheduler 由 SYSINIT 接管，v3 将移除
 - 验证：2026-12-09 实机启动自检通过 —— ABI core=local=`0xa262fc3e`，VM 执行 `var[0]=42`，固件 79,248 B（SHA `7d53a9db…`）
 - 平台适配：新增 `board/aipi-os/`（`aipi_os_port.c` 9 函数 + `aipi_os_osal.c` 31 接口，FreeRTOS 静态对象），`defconfig` 启用 `CONFIG_FREERTOS`，CMake 接入 `libaxk_core.a`
 - 制品升级：`libs/aipi-os` 从 `aipi-os-beta-v0.0.1` 升到 `aipi-os-beta-v0.0.3`（新增 port/osal 示例 `port_sample/`，内核库重建；API 未变）
