@@ -18,28 +18,33 @@
 ```bash
 git clone git@github.com:Ai-Thinker-AiPi/AiPi-MagicV1-RTOS.git
 cd AiPi-MagicV1-RTOS
-git submodule update --init --depth 1      # SDK 体量较大，首次建议浅拉
+git submodule update --init --depth 1      # 同时拉 os/（SDK）与 libs/axk/（AiPi-OS 制品）；首次建议浅拉
 ```
 
-已拉过 SDK 的同事改用 `git submodule update --init` 即可；`--remote` **不要用**，版本靠 commit 固定。
+已拉过子模块的同事改用 `git submodule update --init` 即可；`--remote` **不要用**，版本靠 commit 固定。
+`libs/axk/` 指向公开分发仓 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉 tag `aipi-os-beta-v0.0.1`；升级=切 tag，不要在子模块里改文件。
 
 ## 三、编译
 
 ```bash
-make CHIP=bl618dg BOARD=bl618dgdk                 # 默认 AP 核
-make -j CHIP=bl618dg BOARD=bl618dgdk              # 并行
-make ninja CHIP=bl618dg BOARD=bl618dgdk           # 用 ninja
+make CHIP=bl618dg BOARD=board/magicv1                   # 项目自有板（仓根 board/magicv1/），默认 AP 核
+make -j CHIP=bl618dg BOARD=board/magicv1                # 并行
+make ninja CHIP=bl618dg BOARD=board/magicv1             # 用 ninja
 ```
 
 | 目标 | 作用 |
 |---|---|
 | `make` / `make ninja` | 编译，产物在 `build/build_out/`（`*.elf`、`*.bin`、`*.map`） |
-| `make menuconfig CHIP=bl618dg BOARD=bl618dgdk` | 图形化改 Kconfig，结果落 `build/generated/`（**仅 Linux / macOS**：Windows 下 SDK 不提供该目标） |
+| `make menuconfig CHIP=bl618dg BOARD=board/magicv1` | 图形化改 Kconfig，结果落 `build/generated/`（**仅 Linux / macOS**：Windows 下 SDK 不提供该目标） |
 | `make flash ... COMX=COM5 BAUDRATE=2000000` | 烧录 |
 | `make size` | 段大小报告 |
 | `make clean` | 删 `build/` |
 
 `CHIP` / `BOARD` **必须显式传**：SDK 缺省是 `bl616dk`，不传不报错，只会编出别的芯片的固件。
+
+`BOARD=board/magicv1` 选中仓内的 `board/magicv1/`（项目自有板，复制自 `os/bsp/board/bl618dgdk`）。SDK 的选择顺序是：先找 `os/bsp/board/<BOARD>`，找不到再用 `<工程根>/<BOARD>`；所以 `BOARD` 写成相对工程根的路径 `board/magicv1`，不能沿用官方名 `bl618dgdk`（会被官方板挡住）。
+
+**构建目录固定为 `build/`。** 不要在验证/调试时另建 `build-xxxx`（`BUILD_DIR=build-xxx`）：多份缓存与产物会散在仓里，`make flash` 默认也只看 `build/`。需要重来就 `make clean`（或删掉 `build/`）再编。
 
 ## 四、项目配置的存放约定
 
@@ -47,8 +52,8 @@ SDK 在仓根找这两个文件，**不要放进子目录**：
 
 | 文件 | 作用 | 现状 |
 |---|---|---|
-| `defconfig` | 项目级 Kconfig 默认值 | 尚未提供，走 SDK 默认 |
-| `Kconfig` | 产品自己的配置项 | 尚未提供 |
+| `defconfig` | 项目级 Kconfig 默认值 | 已提供：PSRAM 16 MB + 板级 boot2 / 分区表 / DTS 指向 `board/magicv1/config/` |
+| `Kconfig` | 产品自己的配置项 | 尚未提供（走 SDK 默认项） |
 
 需要固定配置时，在 Linux / macOS 上 `make menuconfig` 调到满意，再把结果整理成仓根 `defconfig` 提交；
 Windows 下没有该目标，只能直接手写 `defconfig`，或 `make config-info` 看当前生效值与来源。
@@ -70,7 +75,7 @@ Windows 下没有该目标，只能直接手写 `defconfig`，或 `make config-i
 2026-12-08 实测通过（WSL + `riscv64-unknown-elf-gcc` 14.3.0 + SDK `v2.3.40`）：
 
 ```bash
-make CHIP=bl618dg BOARD=bl618dgdk PYTHON=python3
+make CHIP=bl618dg BOARD=board/magicv1 PYTHON=python3
 # ...
 # [166 个编译单元] → Built target combine
 ```
@@ -82,5 +87,7 @@ make CHIP=bl618dg BOARD=bl618dgdk PYTHON=python3
 | `build/build_out/AiPi-MagicV1_bl618dg_ap.xz.ota` | 19 KB | OTA 包（含 MD5 头） |
 
 段占用：`text 29,110 / data 4,228 / bss 12,020`。入口 `app/main.c` 打印 `Hello, AiPi-MagicV1!` 与每秒一次的存活计数。
+
+2026-12-08 追加：改用项目自有板后重新构建通过，配置期打印 `Select board: <repo>/magicv1`，分区表取自 `board/magicv1/config/partition_cfg_4M.toml`，`board.c` 编译自 `board/magicv1/`。
 
 > 同一份工程在 **Windows + 中文路径** 下停在配置期（见上表最后两条），换 ASCII 路径即可；WSL 下路径含中文不受影响。

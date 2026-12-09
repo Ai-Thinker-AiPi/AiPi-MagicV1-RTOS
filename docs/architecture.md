@@ -9,17 +9,17 @@
 |---|---|---|---|
 | ⑤ 产品功能 | `app/` | 入口 `main`、启动顺序、上位机通道、本地 compute 能力、界面页、无线栈 | 本仓 |
 | ④ 内核（二进制） | `libs/axk/` | 装载器、字节码 VM、能力注册表、DDCP、程序槽、诊断 | `AiPi-OS` 预编译 `.a` |
-| ③ OS 适配 | `osal/freertos/` | `g_axk_osal`：任务、时间、互斥、信号量、队列、定时器、临界区 | 本仓 |
-| ② 板级适配 | `board/bl618/` | `g_axk_port`、BSP、外设驱动 | 本仓 |
+| ③ 平台适配 | `platform/axk/` | `g_axk_osal` 桥梁（FreeRTOS 本体来自 `os/`） | 平台源码包 |
+| ② 板级层 | `board/magicv1/` | 项目自有板（复制自 SDK 官方板）：BSP、引脚、Flash/PSRAM；外设驱动后续 `board/drivers/` | 本仓 |
 | ① SDK | `os/` | FreeRTOS、LHAL 外设库、BL618DG SoC 驱动、板级初始化 | `bouffalo_sdk` 子仓库 |
 
 ```mermaid
 flowchart TB
   app["app/ · 入口、启动、上位机通道、能力、界面"] --> axk
   axk["libs/axk · AiPi-OS（预编译 .a）"] --> contract
-  contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> osal
-  osal["osal/freertos · FreeRTOS 适配"] --> board
-  board["board/bl618 · port、BSP、驱动"] --> sdk
+  contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> platform
+  platform["platform/axk · 平台适配（源码包）"] --> board
+  board["board/magicv1 · 项目板（BSP、引脚、Flash/PSRAM）"] --> sdk
   sdk["os/ · bouffalo_sdk：FreeRTOS、LHAL、SoC"] --> hw
   hw["实机 · BL618DG、MIPI 屏、插件总线"]
 ```
@@ -30,8 +30,8 @@ flowchart TB
 
 | 接口 | 头文件 | 数量 | 覆盖 | 本仓实现位置 |
 |---|---|---|---|---|
-| 平台 | `axk/platform/axk_port.h` | 9 个函数 | 时钟读取、复位控制、日志输出、通道收发、Flash 读写 | `board/bl618/port/` |
-| OS | `axk/kernel/axk_osal.h` | 31 个接口 | 任务与时间、互斥量与信号量、队列、定时器、临界区与诊断 | `osal/freertos/` |
+| 平台 | `axk/platform/axk_port.h` | 9 个函数 | 时钟读取、复位控制、日志输出、通道收发、Flash 读写 | `platform/axk/port/bl618/` |
+| OS | `axk/kernel/axk_osal.h` | 31 个接口 | 任务与时间、互斥量与信号量、队列、定时器、临界区与诊断 | `platform/axk/osal/freertos/` |
 
 ## 三、启动顺序（唯一版本）
 
@@ -57,7 +57,7 @@ SDK 板级初始化（时钟、堆、控制台）
 ## 五、红线
 
 1. 内核库不含 `main`；入口由本仓 `app/main.c` 提供。
-2. `app/` 只调 `axk_*` 接口，不直接调 `bflb_*`；`bflb_*` 只允许出现在 `board/bl618/`。
+2. `app/` 只调 `axk_*` 接口，不直接调 `bflb_*`；`bflb_*` 只允许出现在 `board/magicv1/`（及后续 `board/drivers/`）。
 3. 不得在本仓修改内核行为（改 `.a` 等于分叉），需要新能力提回 `AiPi-OS` 发版。
 4. 中断里只填环形缓冲，单次不超过 50 微秒；重活交给任务。
 5. 轻档禁止动态内存分配，所有对象静态分配、上限确定。
@@ -68,7 +68,7 @@ SDK 板级初始化（时钟、堆、控制台）
 
 | 口径层 | 本仓 / 依赖 |
 |---|---|
-| L1 芯片 / BSP | `os/`（SoC 驱动）+ `board/bl618/bsp`、`board/bl618/drivers` |
-| L2 平台 + OS 抽象 | `board/bl618/port`（BSP 宏落地）+ `osal/freertos`（OSAL） |
+| L1 芯片 / BSP | `os/`（SoC 驱动）+ `board/magicv1/`（板级 BSP、引脚、Flash/PSRAM） |
+| L2 平台 + OS 抽象 | `platform/axk/port/bl618`（BSP 宏落地）+ `platform/axk/osal/freertos`（OSAL） |
 | L3 能力 / 接口层 | `libs/axk`（能力注册表、DDCP 帧） |
 | L4 运行时层 | `libs/axk`（VM、算法执行器）+ `app/`（触发与产品编排） |

@@ -21,3 +21,15 @@ compile_commands.json
 *.log
 *.swp
 tmp/
+
+# 本地缓存（clangd 索引、Python 缓存等），不入库
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 板级镜像属于源资产，不是构建产物（例外于上面的 *.bin）
+!board/magicv1/config/boot2_*.bin
+!board/magicv1/builtin_imgs/boot2_*.bin

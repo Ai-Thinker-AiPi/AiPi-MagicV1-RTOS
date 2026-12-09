@@ -32,9 +32,9 @@ AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：
 | 事项 | 责任方 |
 |---|---|
 | 字节码格式、虚拟机、能力模型、运行文件解码 | AiPi-OS（预编译 `libaxk_core.a`） |
-| 平台接口 `g_axk_port` —— 9 个函数 | 本仓，`board/bl618/port/` |
-| OS 接口 `g_axk_osal` —— 31 个接口 | 本仓，`osal/freertos/` |
-| 外设驱动：UART、USB CDC、MIPI DSI、触摸、I2C、SPI、WS2812 | 本仓，`board/bl618/drivers/` |
+| 平台接口 `g_axk_port` —— 9 个函数 | 平台适配源码包 `platform/axk/`（由 AiPi-OS 释放） |
+| OS 接口 `g_axk_osal` —— 31 个接口 | 平台适配源码包 `platform/axk/`（由 AiPi-OS 释放）；FreeRTOS 本体来自 `os/` |
+| 外设驱动：UART、USB CDC、MIPI DSI、触摸、I2C、SPI、WS2812 | 本仓，`board/drivers/`（待建） |
 | 入口 `main`、启动顺序、上位机通道、本地能力、界面页 | 本仓，`app/` |
 
 ## 二、架构
@@ -43,9 +43,9 @@ AiPi-MagicV1-RTOS 是运行于 AiPi-MagicV1 的程序代码，属于产品层：
 flowchart TB
   app["app/ · 入口、启动、上位机通道、能力、界面"] --> axk
   axk["libs/axk · AiPi-OS（预编译 .a）"] --> contract
-  contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> osal
-  osal["osal/freertos · FreeRTOS 适配"] --> board
-  board["board/bl618 · port、BSP、驱动"] --> sdk
+  contract["g_axk_osal（31 接口）· g_axk_port（9 函数）"] --> platform
+  platform["platform/axk · 平台适配（源码包）"] --> board
+  board["board/magicv1 · 项目板（BSP、引脚、Flash/PSRAM）"] --> sdk
   sdk["os/ · bouffalo_sdk：FreeRTOS、LHAL、BL618DG SoC"] --> hw
   hw["实机 · BL618DG、MIPI 屏、插件总线"]
 ```
@@ -56,11 +56,11 @@ flowchart TB
 |---|---|---|---|
 | ⑤ 产品功能 | `app/` | `main`、启动、上位机通道、本地能力、界面页、无线栈拉起 | 本仓 |
 | ④ 内核（二进制） | `libs/axk/` | 装载器、字节码 VM、能力注册表、协议帧、诊断 | 预编译 `.a` |
-| ③ OS 适配 | `osal/freertos/` | `g_axk_osal`：任务、时间、互斥、信号量、队列、定时器、临界区 | 本仓 |
-| ② 板级适配 | `board/bl618/` | `g_axk_port`、BSP、外设驱动 | 本仓 |
+| ③ 平台适配 | `platform/axk/` | `g_axk_osal` 桥梁（FreeRTOS 本体由 `os/` 提供） | 平台源码包（AiPi-OS） |
+| ② 板级层 | `board/magicv1/` | 项目自有板（BSP、引脚、Flash/PSRAM）；外设驱动后续放 `board/drivers/` | 本仓 |
 | ① SDK | `os/` | FreeRTOS、LHAL、BL618DG SoC 驱动、板级初始化 | `bouffalo_sdk` 子仓库 |
 
-**平台抽象。** 内核通过两张接口表与平台交互，从不引用芯片厂商 SDK 头文件。两张表都由本仓实现：
+**平台抽象。** 内核通过两张接口表与平台交互，从不引用芯片厂商 SDK 头文件。两张表由平台适配层实现（`g_axk_osal` 桥梁随平台源码包释放）：
 
 - `axk/platform/axk_port.h` 定义 9 个函数，覆盖时钟读取与复位控制、日志输出、通道收发以及 Flash 读写；
 - `axk/kernel/axk_osal.h` 定义 31 个接口，覆盖任务与时间管理、互斥量与信号量、队列、定时器、临界区以及栈与看门狗检查。
@@ -71,7 +71,7 @@ flowchart TB
 
 | 芯片 | 核 | OS | 目录 | 状态 |
 |---|---|---|---|---|
-| bl618dg | `ap` | FreeRTOS | `os/` `board/bl618/` `osal/freertos/` | 规划中 |
+| bl618dg | `ap` | FreeRTOS | `os/` `board/magicv1/` `platform/axk/` | 规划中 |
 | bl618dg | `np` | FreeRTOS | 仅 `os/`，无线栈，无产品代码 | 不在范围 |
 
 **启动顺序。**
@@ -95,12 +95,8 @@ AiPi-MagicV1-RTOS/
 ├─ libs/
 │  └─ axk/                AiPi-OS 制品（专有）：include/ lib/ VERSION
 ├─ board/
-│  └─ bl618/              BL618DG 板级适配
-│     ├─ port/            g_axk_port：时钟 复位 日志 通道 Flash
-│     ├─ bsp/             引脚复用、电源轨、屏上电时序
-│     └─ drivers/         uart usb_cdc dsi touch i2c spi ws2812
-├─ osal/
-│  └─ freertos/           g_axk_osal（FreeRTOS 实现）
+│  └─ magicv1/            项目自有板级层（复制自 SDK bsp/board/bl618dgdk）
+├─ platform/axk/          平台适配源码包（g_axk_osal 桥梁）
 ├─ app/
 │  ├─ main.c              固件入口
 │  ├─ boot/               启动顺序、日志后端、开机自检
@@ -112,10 +108,11 @@ AiPi-MagicV1-RTOS/
 ├─ tools/                 烧录、体积报告、发布脚本
 ├─ CMakeLists.txt
 ├─ Makefile
+├─ defconfig              项目级 Kconfig 默认值（板级镜像、PSRAM）
 └─ README.md / README.zh.md
 ```
 
-目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。有两个路径在当前状态下是空的：`os/` 是 SDK 子仓库，`git submodule update --init` 之后才有内容；`libs/axk/{include,lib}` 等首个内核制品落地。空目录用 `.gitkeep` 占位。
+目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/axk/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.1`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
 
 ## 四、开发说明
 
@@ -126,17 +123,17 @@ AiPi-MagicV1-RTOS/
 ```bash
 git clone git@github.com:Ai-Thinker-AiPi/AiPi-MagicV1-RTOS.git
 cd AiPi-MagicV1-RTOS
-git submodule update --init --depth 1        # SDK 体量大，首次浅拉
+git submodule update --init --depth 1        # 同时拉 SDK 与 AiPi-OS 制品子模块；首次可浅拉
 
-make CHIP=bl618dg BOARD=bl618dgdk            # AP 核，CPU_ID 默认 ap
-make flash CHIP=bl618dg BOARD=bl618dgdk COMX=COM5
+make CHIP=bl618dg BOARD=board/magicv1              # 选中本仓 board/magicv1/，CPU_ID 默认 ap
+make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5
 ```
 
 `CHIP` 与 `BOARD` 必须显式传入：SDK 默认值是 `bl616dk`，不传不会告警。产物在 `build/build_out/`，`make size` 出段大小报告。
 
 Windows 下工程路径必须是纯 ASCII：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake，会停在配置期并报 `make (e=2)`；WSL 与 Linux 不受影响。另外 `python3` 必须是真实解释器——微软商店存根会静默退出，导致烧录镜像生成失败。
 
-**内核制品。** `libs/axk/` 随仓带静态库、公共头文件与 `VERSION`，三者同一次提交。再由 `CMakeLists.txt` 里一行接入链接：
+**内核制品。** `libs/axk/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.1`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
 
 ```cmake
 sdk_add_static_library(libs/axk/lib/libaxk_core.a)
@@ -150,7 +147,7 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| V1a | SDK 子仓库、板级 `g_axk_port`、FreeRTOS `g_axk_osal`、插件总线 UART、开机横幅 | 构建已验证、横幅已通；移植层与驱动未开始 |
+| V1a | SDK 子仓库、板级 `g_axk_port`、平台适配 `g_axk_osal`（源码包）、插件总线 UART、开机横幅 | 构建已验证、横幅已通；平台包与驱动未开始 |
 | V1b | MIPI DSI 屏与触摸、USB CDC 上位机通道、WS2812 灯环、I2C 加速度计、运行文件端到端执行 | 未开始 |
 | V2 | Wi-Fi 与 BLE、OTA、多插件编排 | 未开始 |
 
@@ -168,12 +165,12 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 - 操作系统层设计：`下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_OS架构规划_v1.0.md`
 - 引脚分配表：`下一代开源硬件/06_工程资产/AiPi-MagicV1_Core_GPIO分配表_v1.0.md`
 - 内核仓库：`Ai-Thinker-AiPi/AiPi-OS`（私有，仅二进制下发）
-- 开发计划：[docs/dev-plan.md](docs/dev-plan.md) —— 核心 `.a` 交付 + 平台适配源码释放；基线：[docs/baseline.md](docs/baseline.md)；验收模板：[docs/acceptance.md](docs/acceptance.md)
 
 ## 五、许可
 
 | 范围 | 许可 |
 |---|---|
-| 本仓（`app/`、`board/`、`osal/`、`docs/`、构建文件） | MIT，见 [LICENSE](LICENSE) |
+| 本仓（`app/`、`board/`、`docs/`、构建文件） | MIT，见 [LICENSE](LICENSE) |
 | `os/` —— Bouffalo SDK | Apache License 2.0，随上游 |
+| `platform/axk/` —— 平台适配源码 | 专有源码，仅内部使用 |
 | `libs/axk/` —— AiPi-OS | 专有，保留所有权利；仅提供二进制与头文件，不含源码 |

@@ -30,8 +30,15 @@ sdk_add_system_include_directories(libs/axk/include)
 # 产品各层：目录补齐源码后逐个放开，源码统一挂在 SDK 预置的 app 静态库上
 # （项目宏会以 --whole-archive 链接 app，注册表类符号不会被裁掉）。
 #   add_subdirectory(app)             产品功能：boot / link / capability / ui / wireless
-#   add_subdirectory(board/bl618)     g_axk_port、BSP、外设驱动
-#   add_subdirectory(osal/freertos)   g_axk_osal
+#   add_subdirectory(board/drivers)    产品外设驱动（后续按需放开；板级在 board/magicv1/）
+#   add_subdirectory(platform/axk)    平台适配源码包（g_axk_port / g_axk_osal）
+#
+# 板级层：board/magicv1/ 是项目自有板（复制自 SDK bsp/board/bl618dgdk）。
+# SDK 的选择顺序是先 os/bsp/board/<BOARD>、后 <SDK_DEMO_PATH>/<BOARD>，
+# 所以用独立板名 BOARD=board/magicv1 才能选中本仓目录，官方板保持不动。
+#
+# FreeRTOS 本体在 os/components/os/freertos（SDK 自带）；g_axk_osal 桥梁随
+# 平台适配源码包释放到 platform/axk/，不在此处单独实现。
 #
 # AiPi-OS 静态库接线（拿到 libaxk_core.a 之后放开）：
 #   sdk_add_static_library(libs/axk/lib/libaxk_core.a)

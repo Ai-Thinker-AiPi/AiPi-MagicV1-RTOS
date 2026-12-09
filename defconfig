@@ -1,0 +1,6 @@
+# 本项目板级默认值（Kconfig 只从 bsp/board/<BOARD>/Kconfig.defconfig 读取官板默认，
+# 项目自有板用 CONFIG_OVERRIDE_* 指向 board/magicv1/config 下的文件）。
+CONFIG_PSRAM_LENGTH=0x1000000
+CONFIG_OVERRIDE_BOOT2FILE="board/magicv1/config/boot2_bl618dg_isp_release_v8.2.5.bin"
+CONFIG_OVERRIDE_PTFILE="board/magicv1/config/partition_cfg_4M.toml"
+CONFIG_OVERRIDE_DTSFILE="board/magicv1/config/bl_factory_params_IoTKitA_auto.dts"

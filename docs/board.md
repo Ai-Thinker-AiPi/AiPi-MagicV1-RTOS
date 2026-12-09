@@ -42,6 +42,6 @@
 
 | 项 | 值 |
 |---|---|
-| `CHIP` / `BOARD` | `bl618dg` / `bl618dgdk` |
+| `CHIP` / `BOARD` | `bl618dg` / `magicv1`（项目自有板，位于仓根 `board/magicv1/`） |
 | `CPU_ID` | `ap`（默认，无线栈在 `np`） |
-| 烧录 | `make flash CHIP=bl618dg BOARD=bl618dgdk COMX=COM5`，波特率上限取决于 USB 转串口芯片 |
+| 烧录 | `make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5`，波特率上限取决于 USB 转串口芯片 |
