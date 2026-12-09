@@ -37,6 +37,10 @@
       <label>反向倾斜</label><input id="inv" type="checkbox">
       <label>Z 运动预览</label><input id="zmove" type="checkbox">
       <label>模型 Z 高度</label><span><input id="zbase" type="range" min="-150" max="150" value="0"><input id="zbasen" class="n" type="number" min="-150" max="150" step="1" value="0"></span>
+      <label>摆放调节模式</label><input id="adjust" type="checkbox">
+      <label>X 偏移</label><span><input id="px" type="range" min="-200" max="200" step="1" value="0"><input id="pxn" class="n" type="number" min="-200" max="200" step="1" value="0"></span>
+      <label>Y 偏移</label><span><input id="py" type="range" min="-200" max="200" step="1" value="0"><input id="pyn" class="n" type="number" min="-200" max="200" step="1" value="0"></span>
+      <label></label><button id="posrst" class="b">重置摆放</button>
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
   </details>
@@ -59,6 +63,8 @@ let baseQ = new THREE.Quaternion();
 let gRef = 1024;
 let zOffSmooth = 0;
 let zBase = 0;
+let posX = 0;
+let posY = 0;
 const MODEL_UP = new THREE.Vector3(0, 0, 1);
 let dirCnt = 0;
 
@@ -104,9 +110,21 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!dragging) return;
-  camTheta -= (e.clientX - lastX) * 0.006;
-  camPhi = Math.min(1.55, Math.max(0.15, camPhi - (e.clientY - lastY) * 0.006));
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
   lastX = e.clientX; lastY = e.clientY;
+  const adjust = document.getElementById('adjust');
+  if (adjust && adjust.checked) {
+    posX = Math.max(-200, Math.min(200, posX + dx * 0.8));
+    posY = Math.max(-200, Math.min(200, posY - dy * 0.8));
+    document.getElementById('px').value = posX;
+    document.getElementById('py').value = posY;
+    document.getElementById('pxn').value = Math.round(posX);
+    document.getElementById('pyn').value = Math.round(posY);
+    return;
+  }
+  camTheta -= dx * 0.006;
+  camPhi = Math.min(1.55, Math.max(0.15, camPhi - dy * 0.006));
   updateCamera();
 });
 canvas.addEventListener('pointerup', (e) => {
@@ -116,6 +134,13 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('pointercancel', () => { dragging = false; });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  const adjust = document.getElementById('adjust');
+  if (adjust && adjust.checked) {
+    zBase = Math.max(-150, Math.min(150, zBase - e.deltaY * 0.05));
+    document.getElementById('zbase').value = zBase;
+    document.getElementById('zbasen').value = Math.round(zBase);
+    return;
+  }
   camRadius = Math.min(1500, Math.max(120, camRadius * (1 + e.deltaY * 0.001)));
   updateCamera();
 }, {passive: false});
@@ -241,7 +266,7 @@ function render() {
   }
   const yawDeg = Number(document.getElementById('yaw').value) * Math.PI / 180;
   yawGroup.rotation.z = yawDeg;
-  rig.position.z = zBase + zOffSmooth;
+  rig.position.set(posX, posY, zBase + zOffSmooth);
 
   const v = MODEL_UP.clone().applyQuaternion(rig.quaternion);
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
@@ -304,6 +329,12 @@ document.getElementById('cal').onclick = () => {
   zmove.checked = !!saved.zmove;
   zBase = saved.zbase || 0;
   zbase.value = zBase;
+  posX = saved.px || 0;
+  posY = saved.py || 0;
+  document.getElementById('px').value = posX;
+  document.getElementById('py').value = posY;
+  document.getElementById('pxn').value = Math.round(posX);
+  document.getElementById('pyn').value = Math.round(posY);
 
   function applyModelRot() {
     const x = Number(sx.value) * Math.PI / 180;
@@ -321,7 +352,8 @@ document.getElementById('cal').onclick = () => {
     localStorage.setItem('att_model_rot', JSON.stringify({
       x: Number(sx.value), y: Number(sy.value), z: Number(sz.value),
       map: Number(smap.value), invx: invx.checked, inv: inv.checked,
-      zmove: zmove.checked, zbase: zBase
+      zmove: zmove.checked, zbase: zBase,
+      px: posX, py: posY
     }));
   }
 
@@ -340,6 +372,23 @@ document.getElementById('cal').onclick = () => {
   bindNumber('syn', sy);
   bindNumber('szn', sz);
   bindNumber('zbasen', zbase, () => { zBase = Number(zbase.value); });
+  bindNumber('pxn', document.getElementById('px'), () => { posX = Number(document.getElementById('px').value); });
+  bindNumber('pyn', document.getElementById('py'), () => { posY = Number(document.getElementById('py').value); });
+  for (const [id, set] of [['px', v => posX = v], ['py', v => posY = v]]) {
+    document.getElementById(id).addEventListener('input', (e) => {
+      set(Number(e.target.value));
+      document.getElementById(id + 'n').value = e.target.value;
+    });
+  }
+  document.getElementById('posrst').addEventListener('click', () => {
+    posX = 0; posY = 0; zBase = 0;
+    document.getElementById('px').value = 0;
+    document.getElementById('py').value = 0;
+    document.getElementById('zbase').value = 0;
+    document.getElementById('pxn').value = 0;
+    document.getElementById('pyn').value = 0;
+    document.getElementById('zbasen').value = 0;
+  });
 
   for (const el of [sx, sy, sz, smap, invx, inv, zmove, zbase]) {
     el.addEventListener('input', applyModelRot);
