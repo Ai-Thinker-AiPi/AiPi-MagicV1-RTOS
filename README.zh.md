@@ -112,7 +112,7 @@ AiPi-MagicV1-RTOS/
 └─ README.md / README.zh.md
 ```
 
-目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/aipi-os/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.5`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
+目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/aipi-os/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.8`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
 
 ## 四、开发说明
 
@@ -126,14 +126,36 @@ cd AiPi-MagicV1-RTOS
 git submodule update --init --depth 1        # 同时拉 SDK 与 AiPi-OS 制品子模块；首次可浅拉
 
 make CHIP=bl618dg BOARD=board/magicv1              # 选中本仓 board/magicv1/，CPU_ID 默认 ap
-make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5
 ```
 
 `CHIP` 与 `BOARD` 必须显式传入：SDK 默认值是 `bl616dk`，不传不会告警。产物在 `build/build_out/`，`make size` 出段大小报告。
 
 Windows 下工程路径必须是纯 ASCII：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake，会停在配置期并报 `make (e=2)`；WSL 与 Linux 不受影响。另外 `python3` 必须是真实解释器——微软商店存根会静默退出，导致烧录镜像生成失败。
 
-**内核制品。** `libs/aipi-os/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.5`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
+
+**烧录。**
+
+*首次烧录（把 OTA 宿主装进板子）—— 需要进 ISP 下载模式：*
+
+1. **按住 BOOT**，点一下 **RST**（或拔插 USB 重新上电），再松开 BOOT；
+2. 通过串口烧录：
+
+```bash
+make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=2000000
+```
+
+*后续升级 —— 不需要 BOOT，也不需要进 ISP：*
+
+```bash
+make ota COMX=/dev/ttyACM0          # 自动编译默认板，然后走串口升级
+make ota COMX=/dev/ttyACM0 COUNT=50 # 压测：连续升级 50 次
+```
+
+`make ota` 会用 DTR 复位板子、下发镜像、写入**非活动** FW bank、回读校验 CRC32，再翻分区表并重启进入新
+bank。前提：当前固件带 OTA 宿主（`app/boot/axk_boot_ota.c`）、串口独占（先停 Seahi Serial 监控）、
+已装 `python3` + `pyserial`。升级过程显示绿色进度条（百分比 / 字节 / 速率）。
+
+**内核制品。** `libs/aipi-os/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.8`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
 
 ```cmake
 sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)

@@ -129,7 +129,7 @@ AiPi-MagicV1-RTOS/
 
 The layout and the documents are in place; no module is implemented yet, and no directory carries a trailing `*`
 (in this repository a trailing `*` marks an implemented module). `os/` and `libs/aipi-os/` are git submodules: the SDK
-(`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.5`), both filled by `git submodule update --init`.
+(`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.8`), both filled by `git submodule update --init`.
 Empty directories are tracked with `.gitkeep`.
 
 ## 4. Development
@@ -145,7 +145,6 @@ cd AiPi-MagicV1-RTOS
 git submodule update --init --depth 1        # SDK + AiPi-OS artifact submodules; shallow first
 
 make CHIP=bl618dg BOARD=board/magicv1              # project board in board/magicv1/, CPU_ID defaults to ap
-make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5
 ```
 
 `CHIP` and `BOARD` must always be passed: the SDK defaults to `bl616dk` and does not warn. Output lands in
@@ -155,7 +154,31 @@ On Windows the checkout path must be plain ASCII: the SDK's bundled mingw `make`
 non-ASCII path and stops at configure time with `make (e=2)`. WSL and Linux are unaffected. `python3` must also be
 a real interpreter — the Microsoft Store stub exits silently and breaks flash-image generation.
 
-**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.5`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
+
+**Flashing.**
+
+*First install (put the OTA host on the board) — requires ISP mode:*
+
+1. Hold **BOOT**, tap **RST** (or replug USB), then release BOOT.
+2. Flash over the console UART:
+
+```bash
+make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=2000000
+```
+
+*Subsequent updates — no BOOT, no ISP:*
+
+```bash
+make ota COMX=/dev/ttyACM0          # builds the default board, then upgrades over UART
+make ota COMX=/dev/ttyACM0 COUNT=50 # soak: 50 consecutive upgrades
+```
+
+`make ota` resets the board over DTR, sends the image, writes the **inactive** FW bank, verifies CRC32 by
+read-back, flips the partition table and reboots into the new bank. Requirements: the running firmware
+contains the OTA host (`app/boot/axk_boot_ota.c`), the serial port is exclusive (stop Seahi Serial monitoring
+first), and `python3` + `pyserial` are installed. The green progress bar shows percentage, bytes and throughput.
+
+**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.8`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
 One line in `CMakeLists.txt` puts it on the link line:
 
 ```cmake
