@@ -29,7 +29,8 @@ sdk_add_system_include_directories(libs/aipi-os/include)
 sdk_add_system_include_directories(libs/aipi-os/config)
 
 # 内核日志级别：3 = 信息（release 可改 0，只留启动横幅）
-sdk_add_compile_definitions(-DAXK_LOG_LEVEL=3)
+# 日志级别是外部构建配置：产品侧默认 info(3)；release 出货可改 0（只留启动横幅）
+sdk_add_compile_definitions(-DAXK_CONFIG_LOG_LEVEL=3)
 
 # 产品各层：目录补齐源码后逐个放开，源码统一挂在 SDK 预置的 app 静态库上
 # （项目宏会以 --whole-archive 链接 app，注册表类符号不会被裁掉）。

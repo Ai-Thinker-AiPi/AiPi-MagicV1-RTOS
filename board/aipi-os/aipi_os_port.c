@@ -8,6 +8,7 @@
  *   - LOG 通道走调试串口（SDK 控制台），PLUGIN 通道走 UART2，
  *     HOST（USB CDC）在 V1b 接入前返回 AXK_ERROR。
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -34,13 +35,21 @@ static uint64_t port_now_us(void)
     return bflb_mtimer_get_time_us();
 }
 
-/** @brief 2/9 日志输出，实现方补换行 */
-static void port_log_write(axk_log_level_t level, const char *text)
+/** @brief 2/9 日志输出（printf 语义：格式化与落地都在端口，内核不内置打印） */
+static void port_log_printf(axk_log_level_t level, const char *fmt, ...)
 {
-    if (text == NULL) {
+    static const char tag[] = {'E', 'W', 'I', 'D'};
+    va_list ap;
+
+    if (fmt == NULL) {
         return;
     }
-    (void)printf("[%d] %s\r\n", (int)level, text);
+
+    (void)printf("[%c] ", tag[(level <= AXK_LOG_DBG) ? (int)level : 3]);
+    va_start(ap, fmt);
+    (void)vprintf(fmt, ap);
+    va_end(ap);
+    (void)printf("\r\n");
 }
 
 /** @brief 3/9 打开通道 */
@@ -156,7 +165,7 @@ static void port_reset(void)
 /** @brief 全局平台表 */
 const axk_port_t *g_axk_port = &(const axk_port_t){
     .now_us = port_now_us,
-    .log_write = port_log_write,
+    .log_printf = port_log_printf,
     .chan_open = port_chan_open,
     .chan_send = port_chan_send,
     .chan_recv = port_chan_recv,
