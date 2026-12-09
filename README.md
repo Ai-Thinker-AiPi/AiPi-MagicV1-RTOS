@@ -1,5 +1,5 @@
 <p align="left">
-  <a href="README.zh.md"><img src="https://img.shields.io/badge/lang-%E4%B8%AD%E6%96%87-d73a4a?style=flat-square" alt="中文"></a>
+  <a href="README.zh.md"><img src="https://img.shields.io/badge/lang-%E4%B8%AD%E6%96%87-d73a4a?style=flat-square" alt="Chinese"></a>
 </p>
 
 <p align="center">
@@ -187,9 +187,7 @@ service routines must complete within 50 microseconds and must not parse frames.
 
 **Related documents.**
 
-- Technical baseline: `下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_技术架构_统一定稿_v1.0.md`
-- OS layer design: `下一代开源硬件/03_技术架构/03-1_定稿/逻辑执行器_OS架构规划_v1.0.md`
-- Pin map: `下一代开源硬件/06_工程资产/AiPi-MagicV1_Core_GPIO分配表_v1.0.md`
+- Technical baseline, OS-layer design and pin map: internal design documents (Chinese), kept outside this repository
 - Kernel repository: `Ai-Thinker-AiPi/AiPi-OS` (private, binary delivery only)
 
 ## 5. Licence
