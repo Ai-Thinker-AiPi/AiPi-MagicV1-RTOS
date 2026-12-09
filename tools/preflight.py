@@ -127,7 +127,18 @@ def main():
 
     # 2) 逐文件 SHA256：防止手改 .a、混版本头文件、漏拷 config
     files = man.get("files") or {}
+    REQUIRED = (
+        "VERSION", "SYMBOLS.md", "LICENSE", "config/axk_config.h",
+        "lib/libaxk_core.a", "include/axk/kernel/axk_osal.h",
+        "include/axk/platform/axk_port.h",
+    )
     bad = []
+    if not files:
+        # 空清单会让下面的循环零次执行、整份校验"通过"——必须显式拦住
+        bad.append("MANIFEST.files 为空")
+    for rel in REQUIRED:
+        if rel not in files:
+            bad.append(rel + " 未列入 MANIFEST")
     for rel, digest in sorted(files.items()):
         path = os.path.join(axk_dir, rel)
         if not os.path.isfile(path):
@@ -142,7 +153,7 @@ def main():
     tag = sdk_tag(root)
     want = man.get("sdk", "")
     if not tag:
-        report(True, "sdk", "取不到 SDK tag（跳过）；制品记 %s" % (want or "未填"))
+        report(False, "sdk", "取不到 SDK tag（os/ 未初始化？）；制品记 %s" % (want or "未填"))
     else:
         ok = bool(want) and tag.lstrip("v").split("-")[0] == want.lstrip("v").split("-")[0]
         report(ok, "sdk", "制品 %s / 子仓库 %s" % (want or "未填", tag))

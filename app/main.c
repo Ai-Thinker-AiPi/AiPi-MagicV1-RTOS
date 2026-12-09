@@ -173,12 +173,30 @@ static int32_t os_boot_task(void *arg)
 }
 
 /**
+ * @brief  停住：关中断后原地循环（不依赖调度器，也不忙等延时）
+ */
+static void os_halt(void)
+{
+    portDISABLE_INTERRUPTS();
+    for (;;) {
+        __asm__ volatile("nop");
+    }
+}
+
+/**
  * @brief  固件入口
  *
  * @return 不会返回
  */
 int main(void)
 {
+    /* ABI 守卫必须是第一条：不一致时连 banner 都不该跑（banner 会读内核版本串） */
+    if (axk_sys_abi_tag() != (uint32_t)AXK_ABI_TAG) {
+        LOG_E("[magicv1] abi mismatch: core=0x%08x local=0x%08x\r\n",
+              (unsigned)axk_sys_abi_tag(), (unsigned)AXK_ABI_TAG);
+        os_halt();
+    }
+
     LOG_I("\r\n");
     LOG_I("Hello, AiPi-MagicV1!\r\n");
     LOG_I("board : %s\r\n", MAGICV1_BOARD);
@@ -186,24 +204,18 @@ int main(void)
 
     if (aipi_os_selftest() != AXK_OK) {
         LOG_E("[magicv1] boot selftest failed, halted\r\n");
-        while (1) {
-            bflb_mtimer_delay_ms(1000);
-        }
+        os_halt();
     }
 
     LOG_I("[os] starting FreeRTOS scheduler...\r\n");
     if (g_axk_osal->task_create(os_boot_task, NULL, "osboot",
                                 AXK_TASK_STACK_BYTES, AXK_PRIO_NORM) != AXK_OK) {
         LOG_E("[os] task_create failed, halted\r\n");
-        while (1) {
-            bflb_mtimer_delay_ms(1000);
-        }
+        os_halt();
     }
 
-    vTaskStartScheduler();
-
-    LOG_E("[os] scheduler returned unexpectedly, halted\r\n");
-    while (1) {
-        bflb_mtimer_delay_ms(1000);
-    }
+    /* 调度器由 SDK 的 sysinit 拉起（main 本身已跑在 sysinit 任务里）；
+     * 这里再调 vTaskStartScheduler() 会命中 FreeRTOS 断言，SDK v3 也会删掉兼容垫片。 */
+    LOG_I("[os] hand over to scheduler\r\n");
+    return 0;
 }

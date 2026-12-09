@@ -39,6 +39,13 @@ typedef struct {
     void *arg;
 } os_task_arg_t;
 
+/* 配置漂移保护：槽位放不下原生对象 / 优先级越界，都在编译期炸，而不是上板随机崩 */
+typedef char os_assert_mutex_opq[(sizeof(StaticSemaphore_t) + 1U <= AXK_MUTEX_OPQ) ? 1 : -1];
+typedef char os_assert_sem_opq[(sizeof(StaticSemaphore_t) + 1U <= AXK_SEM_OPQ) ? 1 : -1];
+typedef char os_assert_queue_opq[(sizeof(StaticQueue_t) + 3U <= AXK_QUEUE_OPQ) ? 1 : -1];
+typedef char os_assert_timer_opq[(sizeof(StaticTimer_t) + 3U <= AXK_TIMER_OPQ) ? 1 : -1];
+typedef char os_assert_prio[(2 + 4 * 5 < configMAX_PRIORITIES) ? 1 : -1];
+
 static StaticTask_t s_tcb[AXK_MAX_TASKS];
 static StackType_t s_stack[AXK_MAX_TASKS][AXK_TASK_STACK_BYTES / sizeof(StackType_t)];
 static os_task_arg_t s_task_arg[AXK_MAX_TASKS];
@@ -85,15 +92,18 @@ static int32_t os_task_create(axk_task_fn fn, void *arg, const char *name,
     (void)strncpy(s_task_name[slot], (name != NULL) ? name : "aipi-os",
                   sizeof(s_task_name[slot]) - 1U);
 
+    /* 先占槽再创建：xTaskCreateStatic 内就可能抢占，创建后才置位会漏占/双占 */
+    s_task_used[slot] = 1U;
+
     if (xTaskCreateStatic(os_task_entry, s_task_name[slot],
                           stack_bytes / (uint32_t)sizeof(StackType_t),
                           (void *)(uintptr_t)slot, OS_PRIO(prio),
                           s_stack[slot], &s_tcb[slot]) == NULL) {
         s_task_arg[slot].fn = NULL;
+        s_task_used[slot] = 0U;
         return AXK_ERROR;
     }
 
-    s_task_used[slot] = 1U;
     return AXK_OK;
 }
 
@@ -356,9 +366,11 @@ static int32_t os_queue_destroy(axk_queue_t *queue)
         return AXK_ERROR; /* 前置条件：不得有等待者 */
     }
     idx = (uint32_t)queue->u.opq[0];
+    /* 代际必须跨 destroy 递增：整槽清零会把 gen 抹回 0，旧句柄立刻重新命中（S4b） */
+    uint16_t next_gen = (uint16_t)(slot->gen + 1U);
     slot->used = 0U;
-    slot->gen++;
     (void)memset(slot, 0, sizeof(*slot));
+    slot->gen = next_gen;
     (void)memset(queue, 0, sizeof(*queue));
     queue->u.opq[0] = OS_SLOT_NONE;
     (void)idx;
@@ -491,10 +503,14 @@ static int32_t os_timer_delete(axk_timer_t *timer)
     if (s_active_timer == (int32_t)idx) {
         return AXK_ERROR; /* S5c：回调内不得删自身 */
     }
-    (void)xTimerDelete((TimerHandle_t)&slot->st, 0);
+    if (xTimerDelete((TimerHandle_t)&slot->st, 0) != pdPASS) {
+        return AXK_ERROR; /* 命令队列满：槽位不得回收，否则删旧命令会打到新定时器 */
+    }
+    /* 同 queue：代际跨 destroy 递增，杜绝"旧句柄销毁新对象" */
+    uint16_t next_gen = (uint16_t)(slot->gen + 1U);
     slot->used = 0U;
-    slot->gen++;
     (void)memset(slot, 0, sizeof(*slot));
+    slot->gen = next_gen;
     (void)memset(timer, 0, sizeof(*timer));
     timer->u.opq[0] = OS_SLOT_NONE;
     return AXK_OK;

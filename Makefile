@@ -24,5 +24,8 @@ include $(BL_SDK_BASE)/project.build
 
 # 单独跑内核制品自检（cmake 配置期会自动跑同一份脚本）
 preflight:
-	$(PYTHON) tools/preflight.py --repo-root . --allow-absent
+	$(PYTHON) tools/preflight.py --repo-root . \
+		--cc $(CROSS_COMPILE)gcc \
+		--expect-cc $(shell $(CROSS_COMPILE)gcc -dumpversion | cut -d. -f1-2) \
+		--reference-abi os/drivers/lhal/src/pka/libpka_$(CHIP)_b0.a
 .PHONY: preflight
