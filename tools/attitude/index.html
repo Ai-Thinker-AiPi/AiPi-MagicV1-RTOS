@@ -37,7 +37,6 @@
 <div id="err"></div>
 <script src="/vendor/three.min.js"></script>
 <script src="/vendor/GLTFLoader.js"></script>
-<script src="/vendor/OrbitControls.js"></script>
 <script>
 const state = {x:0,y:0,z:-1000,seq:0};
 let smooth = {x:0,y:0,z:-1000};
@@ -76,12 +75,41 @@ const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHei
 camera.position.set(0, -260, 320);
 camera.lookAt(0, 0, 0);
 
-const controls = new THREE.OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-controls.minDistance = 80;
-controls.maxDistance = 1500;
-controls.target.set(0, 0, 0);
+/* 自实现轨道控制：左键拖动旋转视角，滚轮缩放（不依赖 OrbitControls） */
+let camTheta = 0.55, camPhi = 1.15, camRadius = 460;
+let dragging = false, lastX = 0, lastY = 0;
+
+function updateCamera() {
+  const sp = Math.sin(camPhi), cp = Math.cos(camPhi);
+  camera.position.set(camRadius * sp * Math.sin(camTheta),
+                      -camRadius * sp * Math.cos(camTheta),
+                      camRadius * cp);
+  camera.lookAt(0, 0, 0);
+}
+updateCamera();
+
+canvas.addEventListener('pointerdown', (e) => {
+  dragging = true; lastX = e.clientX; lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  camTheta -= (e.clientX - lastX) * 0.006;
+  camPhi = Math.min(1.55, Math.max(0.15, camPhi - (e.clientY - lastY) * 0.006));
+  lastX = e.clientX; lastY = e.clientY;
+  updateCamera();
+});
+canvas.addEventListener('pointerup', (e) => {
+  dragging = false;
+  try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+});
+canvas.addEventListener('pointercancel', () => { dragging = false; });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  camRadius = Math.min(1500, Math.max(120, camRadius * (1 + e.deltaY * 0.001)));
+  updateCamera();
+}, {passive: false});
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 scene.add(new THREE.AmbientLight(0xffffff, 1.05));
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x3a4a5a, 1.15));
@@ -199,7 +227,6 @@ function render() {
   document.getElementById('tilt').textContent = tilt.toFixed(1);
   document.getElementById('azim').textContent = azim.toFixed(1);
 
-  controls.update();
   renderer.render(scene, camera);
 }
 document.getElementById('cal').onclick = () => {
