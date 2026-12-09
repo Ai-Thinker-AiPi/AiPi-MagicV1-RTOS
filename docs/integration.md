@@ -37,7 +37,7 @@ libs/axk/
 `.a` 的 ELF Flags 与 SDK 自带参考库比对、`.comment` 编译器版本比对。
 
 **制品怎么进来的：`libs/axk` 是一个 git submodule**，URL 指向公开分发仓
-`https://github.com/Ai-Thinker-AiPi/AiPi-OS-Dist.git`，钉在某个 tag 上（如 `aipi-os-beta-v0.0.1`）。
+`https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉在某个 tag 上（如 `aipi-os-beta-v0.0.1`）。
 
 内核源码仓 `AiPi-OS` 是私有的，它的 Release 公开仓读不到；因此制品由内核仓出包后**同步到公开分发仓**，
 消费仓只跟分发仓的 tag。这样公开仓、外部 CI、外部开发者都能 `git submodule update --init`，而内核源码仍然保密。
@@ -112,7 +112,7 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 ```bash
 # 首次接入
-git submodule add https://github.com/Ai-Thinker-AiPi/AiPi-OS-Dist.git libs/axk
+git submodule add https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git libs/axk
 git -C libs/axk checkout aipi-os-beta-v0.0.1
 
 # 升级：只换 tag，不碰任何文件
