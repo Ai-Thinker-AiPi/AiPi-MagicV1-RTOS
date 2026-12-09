@@ -56,6 +56,7 @@
     <div id="caltitle" style="font-size:16px;color:#79c0ff;margin-bottom:8px"></div>
     <div id="caltext" style="font-size:13px;line-height:1.9;white-space:pre-line"></div>
     <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
+      <button id="calcap" class="b">记录当前姿态</button>
       <button id="calprev" class="b">上一步</button>
       <button id="calnext" class="b">下一步</button>
       <button id="calskip" class="b" style="background:#30363d">跳过</button>
@@ -77,6 +78,8 @@ let qZero = null;
 let modelHolder = null;
 let baseQ = new THREE.Quaternion();
 let gRef = 1024;
+let qCal = new THREE.Quaternion();
+try { const a = JSON.parse(localStorage.getItem('att_cal_q') || 'null'); if (a) qCal.fromArray(a); } catch (_) {}
 let zOffSmooth = 0;
 let zBase = 0;
 let posX = 0;
@@ -463,45 +466,64 @@ document.getElementById('cal').onclick = () => {
 
   applyModelRot();
 })();
-const CAL_STEPS = [
-  { t: '1/6 准备', x: '把板子平放在桌面，屏幕朝上，保持不动。' },
-  { t: '2/6 定零点', x: '点击「校准为 0°」，把当前姿态记为 0°。' },
-  { t: '3/6 模型正面', x: `看 3D 模型：如果看到背面或侧边，
-用「轴向（绕Z）」「绕 X/Y/Z」把模型调成“屏幕朝向你、板卡平躺”。` },
-  { t: '4/6 X 方向', x: `把板子左侧抬高一点，看模型是否同侧抬起。
-方向相反就勾选「X 反向」。` },
-  { t: '5/6 Y 方向', x: `把板子远端抬高一点，看模型是否同向。
-相反就调整「绕 X/Y/Z」或勾「反向倾斜」。` },
-  { t: '6/6 完成', x: `点「完成」，当前方向映射会保存到本地。
-之后打开页面不再自动引导（可在设置里点「重新引导」）。` }
+const POSES = [
+  { t: '1/4 屏幕朝上', x: '把设备平放桌面，屏幕朝上，保持不动，然后点「记录当前姿态」。', m: [0, 0, -1] },
+  { t: '2/4 顶部朝上', x: '把设备竖起来，顶部（接口/摄像头端）朝上，保持不动，再记录。', m: [0, -1, 0] },
+  { t: '3/4 右侧朝上', x: '把设备横放，右侧朝上，保持不动，再记录。', m: [-1, 0, 0] },
+  { t: '4/4 完成', x: '三步数据用于计算传感器与模型的坐标映射；点「完成」保存。', m: null }
 ];
-let calIdx = 0;
+let poseIdx = 0;
+let captured = [];
 
 function renderCal() {
-  const st = CAL_STEPS[calIdx];
+  const st = POSES[poseIdx];
   document.getElementById('caltitle').textContent = st.t;
   document.getElementById('caltext').textContent = st.x;
-  document.getElementById('calprev').style.visibility = calIdx === 0 ? 'hidden' : 'visible';
-  document.getElementById('calnext').textContent = (calIdx === CAL_STEPS.length - 1) ? '完成' : '下一步';
+  document.getElementById('calcap').style.visibility = st.m ? 'visible' : 'hidden';
+  document.getElementById('calprev').style.visibility = poseIdx === 0 ? 'hidden' : 'visible';
+  document.getElementById('calnext').textContent = (poseIdx === POSES.length - 1) ? '完成' : '下一步';
 }
 function openCal() {
-  calIdx = 0;
+  poseIdx = 0; captured = [];
   renderCal();
   document.getElementById('calmask').style.display = 'block';
 }
 function closeCal(done) {
   if (done) {
     localStorage.setItem('att_cal_done', '1');
-    const btn = document.getElementById('calsave');
-    if (btn) btn.click();
+    document.getElementById('calsave').click();
   }
   document.getElementById('calmask').style.display = 'none';
 }
-document.getElementById('calnext').onclick = () => {
-  if (calIdx === 1) { document.getElementById('cal').click(); }
-  if (calIdx < CAL_STEPS.length - 1) { calIdx++; renderCal(); } else { closeCal(true); }
+document.getElementById('calcap').onclick = () => {
+  const g = new THREE.Vector3(smooth.x, smooth.y, smooth.z);
+  if (g.length() < 800 || g.length() > 1300) {
+    document.getElementById('caltext').textContent = '读数不稳定或移动了，请放稳后再记录。';
+    return;
+  }
+  captured.push(g.clone().normalize().toArray());
+  document.getElementById('caltext').textContent = '已记录第 ' + captured.length + '/3 个姿态。点「下一步」继续。';
+  if (captured.length === 3) {
+    const s0 = new THREE.Vector3().fromArray(captured[0]);
+    const s1 = new THREE.Vector3().fromArray(captured[1]);
+    const s2 = new THREE.Vector3().fromArray(captured[2]);
+    const m0 = new THREE.Vector3(0, 0, -1);
+    const m1 = new THREE.Vector3(0, -1, 0);
+    const m2 = new THREE.Vector3(-1, 0, 0);
+    const S = new THREE.Matrix4().makeBasis(s0, s1, s2);
+    const M = new THREE.Matrix4().makeBasis(m0, m1, m2);
+    const R = M.clone().multiply(S.clone().transpose());
+    qCal.setFromRotationMatrix(R);
+    localStorage.setItem('att_cal_q', JSON.stringify(qCal.toArray()));
+    const check = s1.clone().applyQuaternion(qCal);
+    document.getElementById('caltext').textContent =
+      '映射已计算（校验 dot=' + check.dot(m1).toFixed(2) + '）。点「完成」保存。';
+  }
 };
-document.getElementById('calprev').onclick = () => { if (calIdx > 0) { calIdx--; renderCal(); } };
+document.getElementById('calnext').onclick = () => {
+  if (poseIdx < POSES.length - 1) { poseIdx++; renderCal(); } else { closeCal(true); }
+};
+document.getElementById('calprev').onclick = () => { if (poseIdx > 0) { poseIdx--; renderCal(); } };
 document.getElementById('calskip').onclick = () => closeCal(false);
 document.getElementById('calguide').onclick = () => openCal();
 if (!localStorage.getItem('att_cal_done')) { openCal(); }
