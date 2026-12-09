@@ -26,9 +26,9 @@
   <details style="margin-top:8px">
     <summary style="cursor:pointer;color:#79c0ff">模型方向设置</summary>
     <div style="margin-top:6px;display:grid;grid-template-columns:auto auto;gap:4px 8px;align-items:center">
-      <label>绕 X</label><select id="sx" class="s"></select>
-      <label>绕 Y</label><select id="sy" class="s"></select>
-      <label>绕 Z</label><select id="sz" class="s"></select>
+      <label>绕 X</label><span><input id="sx" type="range" min="-180" max="180" step="1" value="0"><span id="sxv">0°</span></span>
+      <label>绕 Y</label><span><input id="sy" type="range" min="-180" max="180" step="1" value="0"><span id="syv">0°</span></span>
+      <label>绕 Z</label><span><input id="sz" type="range" min="-180" max="180" step="1" value="0"><span id="szv">0°</span></span>
       <label>轴向（绕Z）</label><select id="smap" class="s"></select>
       <label>X 反向</label><input id="invx" type="checkbox">
       <label>反向倾斜</label><input id="inv" type="checkbox">
@@ -272,57 +272,56 @@ document.getElementById('cal').onclick = () => {
 };
 
 (function initModelSettings() {
-  const angles = [0, 90, 180, 270];
-  for (const id of ['sx', 'sy', 'sz', 'smap']) {
-    const sel = document.getElementById(id);
-    for (const a of angles) {
-      if (id === 'smap' && a === 0) { /* 允许 0 */ }
-      const o = document.createElement('option');
-      o.value = a; o.textContent = a + '°';
-      sel.appendChild(o);
-    }
+  const smap = document.getElementById('smap');
+  for (const a of [0, 90, 180, 270]) {
+    const o = document.createElement('option');
+    o.value = a; o.textContent = a + '°';
+    smap.appendChild(o);
   }
-  const saved = JSON.parse(localStorage.getItem('att_model_rot') || '{"x":0,"y":0,"z":0,"inv":false}');
-  document.getElementById('sx').value = saved.x || 0;
-  document.getElementById('sy').value = saved.y || 0;
-  document.getElementById('sz').value = saved.z || 0;
-  document.getElementById('smap').value = (saved.map === undefined ? 90 : saved.map);
-  document.getElementById('inv').checked = !!saved.inv;
-  document.getElementById('invx').checked = (saved.invx === undefined ? true : !!saved.invx);
+
+  const saved = JSON.parse(localStorage.getItem('att_model_rot') || '{}');
+  const sx = document.getElementById('sx');
+  const sy = document.getElementById('sy');
+  const sz = document.getElementById('sz');
+  const invx = document.getElementById('invx');
+  const inv = document.getElementById('inv');
+  const zmove = document.getElementById('zmove');
+  const zbase = document.getElementById('zbase');
+
+  sx.value = (saved.x === undefined) ? 0 : saved.x;
+  sy.value = (saved.y === undefined) ? 0 : saved.y;
+  sz.value = (saved.z === undefined) ? 0 : saved.z;
+  smap.value = (saved.map === undefined) ? 90 : saved.map;
+  invx.checked = (saved.invx === undefined) ? true : !!saved.invx;
+  inv.checked = !!saved.inv;
+  zmove.checked = !!saved.zmove;
   zBase = saved.zbase || 0;
-  document.getElementById('zbase').value = zBase;
+  zbase.value = zBase;
 
   function applyModelRot() {
-    const x = Number(document.getElementById('sx').value) * Math.PI / 180;
-    const y = Number(document.getElementById('sy').value) * Math.PI / 180;
-    const z = Number(document.getElementById('sz').value) * Math.PI / 180;
-    const inv = document.getElementById('inv').checked;
-    const e = new THREE.Euler(x, y, z, 'XYZ');
-    baseQ.setFromEuler(e);
-    if (inv) {
-      const qf = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
-      baseQ.multiply(qf);
+    const x = Number(sx.value) * Math.PI / 180;
+    const y = Number(sy.value) * Math.PI / 180;
+    const z = Number(sz.value) * Math.PI / 180;
+    baseQ.setFromEuler(new THREE.Euler(x, y, z, 'XYZ'));
+    if (inv.checked) {
+      baseQ.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
     }
     if (modelHolder) modelHolder.quaternion.copy(baseQ);
+    document.getElementById('sxv').textContent = sx.value + '°';
+    document.getElementById('syv').textContent = sy.value + '°';
+    document.getElementById('szv').textContent = sz.value + '°';
     localStorage.setItem('att_model_rot', JSON.stringify({
-      x: Number(document.getElementById('sx').value),
-      y: Number(document.getElementById('sy').value),
-      z: Number(document.getElementById('sz').value),
-      map: Number(document.getElementById('smap').value),
-      invx: document.getElementById("invx").checked,
-      zbase: zBase,
-      inv: inv
+      x: Number(sx.value), y: Number(sy.value), z: Number(sz.value),
+      map: Number(smap.value), invx: invx.checked, inv: inv.checked,
+      zmove: zmove.checked, zbase: zBase
     }));
   }
 
-  document.getElementById('zbase').addEventListener('input', () => {
-  zBase = Number(document.getElementById('zbase').value);
-  localStorage.setItem('att_model_rot', JSON.stringify(Object.assign(
-    JSON.parse(localStorage.getItem('att_model_rot') || '{}'), {zbase: zBase})));
-});
-for (const id of ['sx', 'sy', 'sz', 'smap', 'invx', 'inv']) {
-    document.getElementById(id).addEventListener('change', applyModelRot);
+  for (const el of [sx, sy, sz, smap, invx, inv, zmove, zbase]) {
+    el.addEventListener('input', applyModelRot);
+    el.addEventListener('change', applyModelRot);
   }
+  zbase.addEventListener('input', () => { zBase = Number(zbase.value); });
   applyModelRot();
 })();
 render();
@@ -331,8 +330,6 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight, false);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 });
 </script>
 </body>
