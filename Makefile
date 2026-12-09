@@ -31,7 +31,9 @@ preflight:
 .PHONY: preflight
 
 # UART OTA：不按 BOOT，直接升级当前运行中的固件
+# 先按默认板编译再升级，避免下发旧镜像
 ota:
+	$(MAKE) CHIP=bl618dg BOARD=board/magicv1 build
 	$(PYTHON) tools/axk_ota.py --port $(if $(COMX),$(COMX),/dev/ttyACM0) --baud $(if $(BAUDRATE),$(BAUDRATE),2000000) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
 .PHONY: ota
 
