@@ -84,12 +84,12 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 ```
 内核 PR 合并（仓必须干净，否则 VERSION 会带 -dirty）
-  → 打 tag：beta-v0.0.1（预览）/ v0.1.0（正式）
+  → 定版本号：beta-v0.0.1（预览）/ v0.1.0（正式）
   → make -C sdk CHIP=bl618dg BOARD=bl618dgdk        # 用 bouffalo_sdk 编 .a
   → python3 tools/make_release.py --tag beta-v0.0.1
-       dist/axk-core-beta-v0.0.1-bl618-freertos.zip
+       dist/aipi-os-core-beta-v0.0.1-bl618-freertos.zip
        + .sha256 + SYMBOLS.md + MANIFEST.json
-  → gh release create axk-core-beta-v0.0.1 <zip> <sha256> --prerelease
+  → gh release create aipi-os-beta-v0.0.1 <zip> <sha256> --prerelease
   → 广播：tag + 变更摘要 + 受影响的 AXK_PROG_VERSION
 ```
 
@@ -97,9 +97,11 @@ sdk_add_static_library(libs/axk/lib/libaxk_core.a)
 
 | 项 | 规则 | 例 |
 |---|---|---|
-| tag | `beta-vX.Y.Z` 预发布 / `vX.Y.Z` 正式 | `beta-v0.0.1` |
-| 制品名 | `axk-core-<tag>-<target>.zip` | `axk-core-beta-v0.0.1-bl618-freertos.zip` |
+| 发布 tag | `<prefix>-<version>`；`beta-` 前缀即预发布 | `aipi-os-beta-v0.0.1` |
+| 制品名 | `<prefix>-core-<version>-<target>.zip` | `aipi-os-core-beta-v0.0.1-bl618-freertos.zip` |
 | target | `<chip>-<os>`；当前只有一种 | `bl618-freertos`（将来 `rv1106-linux`、`x86_64-linux`） |
+
+`prefix` 默认 `aipi-os`（`tools/make_release.py --prefix`）；仓库内代码前缀仍是 `axk`（接口命名，与产品名无关）。
 
 制品里的 `MANIFEST.json` 是闸门判据：逐文件 SHA256 + `tag` / `commit` / `sdk`。
 
