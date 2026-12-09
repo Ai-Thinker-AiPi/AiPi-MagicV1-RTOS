@@ -63,6 +63,8 @@ const canvas = document.getElementById('cv');
 const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
 renderer.setPixelRatio(window.devicePixelRatio || 1);
 renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x141d28);
@@ -85,6 +87,14 @@ scene.add(new THREE.AmbientLight(0xffffff, 1.05));
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x3a4a5a, 1.15));
 const key = new THREE.DirectionalLight(0xffffff, 2.1);
 key.position.set(200, -300, 400);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.left = -400;
+key.shadow.camera.right = 400;
+key.shadow.camera.top = 400;
+key.shadow.camera.bottom = -400;
+key.shadow.camera.near = 50;
+key.shadow.camera.far = 1200;
 scene.add(key);
 const fill = new THREE.DirectionalLight(0x9fc8ff, 1.0);
 fill.position.set(-300, 200, 220);
@@ -124,6 +134,8 @@ new THREE.GLTFLoader().load('/model.glb', (gltf) => {
   root.traverse(o => {
     if (o.isMesh && o.material) {
       o.material.side = THREE.DoubleSide;
+      o.castShadow = true;
+      o.receiveShadow = true;
     }
   });
   fitObject(root);
@@ -242,6 +254,8 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 });
 </script>
 </body>
