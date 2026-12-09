@@ -23,8 +23,15 @@
 #define AXK_OTA_WAIT_MS     1500U
 #define AXK_OTA_RX_TIMEOUT  10000U
 
-static uint8_t s_axk_ota_buf[AXK_OTA_BUF_SIZE];
-static pt_table_stuff_config s_axk_pt_stuff[2];
+/* 收包缓冲与分区表复用同一块 RAM：分区表只在传输前后访问，传输期间可被数据覆盖 */
+static union {
+    uint8_t buf[AXK_OTA_BUF_SIZE];
+    pt_table_stuff_config pt[2];
+} s_axk_ota_mem;
+
+#define s_axk_ota_buf    (s_axk_ota_mem.buf)
+#define s_axk_pt_stuff   (s_axk_ota_mem.pt)
+
 static pt_table_entry_config s_axk_fw_entry;
 
 /**
@@ -199,6 +206,13 @@ int axk_boot_ota_poll(void)
     crc ^= 0xFFFFFFFFU;
     if (crc != img_crc) {
         return axk_ota_fail(uart, "AXKOTA:ERR-VERIFY\r\n");
+    }
+
+    /* 缓冲区在传输期间被覆盖，提交前重新读取分区表 */
+    active = pt_table_get_active_partition_need_lock(s_axk_pt_stuff);
+    if ((active == PT_TABLE_ID_INVALID) ||
+        (pt_table_get_active_entries_by_name(&s_axk_pt_stuff[active], (uint8_t *)"FW", &s_axk_fw_entry) != 0)) {
+        return axk_ota_fail(uart, "AXKOTA:ERR-PT\r\n");
     }
 
     s_axk_fw_entry.len = img_len;
