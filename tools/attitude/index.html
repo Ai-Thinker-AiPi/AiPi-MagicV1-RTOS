@@ -30,6 +30,7 @@
       <label>绕 Y</label><select id="sy" class="s"></select>
       <label>绕 Z</label><select id="sz" class="s"></select>
       <label>轴向（绕Z）</label><select id="smap" class="s"></select>
+      <label>X 反向</label><input id="invx" type="checkbox">
       <label>反向倾斜</label><input id="inv" type="checkbox">
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
@@ -196,7 +197,8 @@ function render() {
 
   /* 重力方向 → 屏幕法线在世界坐标中的朝向（取反为“向上”） */
   const mapDeg = Number(document.getElementById('smap').value) * Math.PI / 180;
-  const gv = new THREE.Vector3(smooth.x, smooth.y, smooth.z)
+  const invx = document.getElementById('invx').checked;
+  const gv = new THREE.Vector3(invx ? -smooth.x : smooth.x, smooth.y, smooth.z)
     .applyAxisAngle(new THREE.Vector3(0, 0, 1), mapDeg);
   const up = gv.clone().negate().normalize();
   const qNow = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, up);
@@ -222,12 +224,12 @@ function render() {
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
   const azim = Math.atan2(v.y, v.x) * 180 / Math.PI;
 
-  const ax = Math.abs(smooth.x), ay = Math.abs(smooth.y), az = Math.abs(smooth.z);
+  const ax = Math.abs(gv.x), ay = Math.abs(gv.y), az = Math.abs(gv.z);
   let cand = 'flat';
   if (!(ax < 400 && ay < 400 && az < 400)) {
-    if (az >= ax && az >= ay) cand = smooth.z < 0 ? '-Z' : '+Z';
-    else if (ax >= ay) cand = smooth.x < 0 ? '-X' : '+X';
-    else cand = smooth.y < 0 ? '-Y' : '+Y';
+    if (az >= ax && az >= ay) cand = gv.z < 0 ? '-Z' : '+Z';
+    else if (ax >= ay) cand = gv.x < 0 ? '-X' : '+X';
+    else cand = gv.y < 0 ? '-Y' : '+Y';
   }
   /* 迟滞：新朝向连续 8 帧才切换，避免边界来回跳 */
   if (cand !== dirNow) {
@@ -269,6 +271,7 @@ document.getElementById('cal').onclick = () => {
   document.getElementById('sz').value = saved.z || 0;
   document.getElementById('smap').value = (saved.map === undefined ? 90 : saved.map);
   document.getElementById('inv').checked = !!saved.inv;
+  document.getElementById('invx').checked = (saved.invx === undefined ? true : !!saved.invx);
 
   function applyModelRot() {
     const x = Number(document.getElementById('sx').value) * Math.PI / 180;
@@ -287,11 +290,12 @@ document.getElementById('cal').onclick = () => {
       y: Number(document.getElementById('sy').value),
       z: Number(document.getElementById('sz').value),
       map: Number(document.getElementById('smap').value),
+      invx: document.getElementById("invx").checked,
       inv: inv
     }));
   }
 
-  for (const id of ['sx', 'sy', 'sz', 'smap', 'inv']) {
+  for (const id of ['sx', 'sy', 'sz', 'smap', 'invx', 'inv']) {
     document.getElementById(id).addEventListener('change', applyModelRot);
   }
   applyModelRot();
