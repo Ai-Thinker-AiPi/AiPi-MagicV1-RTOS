@@ -37,7 +37,7 @@ libs/aipi-os/
 `.a` 的 ELF Flags 与 SDK 自带参考库比对、`.comment` 编译器版本比对。
 
 **制品怎么进来的：`libs/aipi-os` 是一个 git submodule**，URL 指向公开分发仓
-`https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉在某个 tag 上（如 `aipi-os-beta-v0.0.1`）。
+`https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`，钉在某个 tag 上（如 `aipi-os-beta-v0.0.3`）。
 
 内核源码仓 `AiPi-OS` 是私有的，它的 Release 公开仓读不到；因此制品由内核仓出包后**同步到公开分发仓**，
 消费仓只跟分发仓的 tag。这样公开仓、外部 CI、外部开发者都能 `git submodule update --init`，而内核源码仍然保密。
@@ -92,7 +92,7 @@ sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
   → python3 tools/make_release.py --tag beta-v0.0.1
        dist/aipi-os-core-beta-v0.0.1-bl618-freertos.zip
        + .sha256 + SYMBOLS.md + MANIFEST.json
-  → gh release create aipi-os-beta-v0.0.1 <zip> <sha256> --prerelease
+  → gh release create aipi-os-beta-v0.0.3 <zip> <sha256> --prerelease
   → 广播：tag + 变更摘要 + 受影响的 AXK_PROG_VERSION
 ```
 
@@ -100,7 +100,7 @@ sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 
 | 项 | 规则 | 例 |
 |---|---|---|
-| 发布 tag | `<prefix>-<version>`；`beta-` 前缀即预发布 | `aipi-os-beta-v0.0.1` |
+| 发布 tag | `<prefix>-<version>`；`beta-` 前缀即预发布 | `aipi-os-beta-v0.0.3` |
 | 制品名 | `<prefix>-core-<version>-<target>.zip` | `aipi-os-core-beta-v0.0.1-bl618-freertos.zip` |
 | target | `<chip>-<os>`；当前只有一种 | `bl618-freertos`（将来 `rv1106-linux`、`x86_64-linux`） |
 
@@ -113,7 +113,7 @@ sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)
 ```bash
 # 首次接入
 git submodule add https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git libs/aipi-os
-git -C libs/aipi-os checkout aipi-os-beta-v0.0.1
+git -C libs/aipi-os checkout aipi-os-beta-v0.0.3
 
 # 升级：只换 tag，不碰任何文件
 git -C libs/aipi-os fetch --tags && git -C libs/aipi-os checkout aipi-os-v0.1.0

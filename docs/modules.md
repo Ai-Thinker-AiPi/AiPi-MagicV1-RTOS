@@ -53,7 +53,7 @@
 | 静态库 | `libs/aipi-os/lib/libaxk_core.a` | submodule | BL618DG · FreeRTOS · AP 核 |
 | 版本行 / MANIFEST | `libs/aipi-os/VERSION`、`MANIFEST.json` | submodule | 与 tag 一起发布 |
 
-> `libs/aipi-os` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.1`）。
+> `libs/aipi-os` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.3`）。
 > 升级 = 切 tag（`git -C libs/aipi-os checkout <tag>` 后提交 gitlink），不在子模块内改文件。
 
 ## 附：根目录配置文件

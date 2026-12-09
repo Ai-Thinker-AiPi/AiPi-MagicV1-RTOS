@@ -10,7 +10,8 @@
 - 文档：`README.md` / `README.zh.md`、`docs/architecture.md`、`docs/modules.md`、`docs/board.md`、`docs/build.md`、`docs/integration.md`
 - 构建：根 `Makefile` + `CMakeLists.txt` 接 bouffalo_sdk 的 `project.build`；入口 `app/main.c` 打印 Hello World 横幅与每秒存活计数
 - 验证：2026-12-08 实测 `make CHIP=bl618dg BOARD=bl618dgdk` 通过（GCC 14.3.0 + SDK v2.3.40），产出 39 KB `.bin` / 616 KB `.elf`，见 `docs/build.md` §6
-- 制品路径：`libs/axk` 改为 `libs/aipi-os`（submodule 迁移，仍钉 `aipi-os-beta-v0.0.1`）；CMake / preflight / 文档同步
+- 制品升级：`libs/aipi-os` 从 `aipi-os-beta-v0.0.1` 升到 `aipi-os-beta-v0.0.3`（新增 port/osal 示例 `port_sample/`，内核库重建；API 未变）
+- 制品路径：`libs/axk` 改为 `libs/aipi-os`（submodule 迁移，仍钉 `aipi-os-beta-v0.0.3`）；CMake / preflight / 文档同步
 - 板级：新增 `board/magicv1/`（复制自 SDK `bsp/board/bl618dgdk`）与根 `defconfig`；`BOARD=board/magicv1` 选中项目自有板，分区表/DTS/boot2 取自 `board/magicv1/config/`，官方板保持不动
 - 目录调整：删除 `osal/` —— FreeRTOS 本体由 `os/` 子模块自带；`g_axk_osal` 桥梁随平台适配源码包释放
 - 验证：2026-12-09 `make CHIP=bl618dg BOARD=board/magicv1` 通过，配置期打印 `Select board: …/board/magicv1`，产物 39,296 B
@@ -21,7 +22,7 @@
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐
 - `board/bl618/` 已删除：其 `port/` 由 `platform/aipi-os/port/bl618/` 接管，`bsp/` 与 `board/magicv1/` 重复；产品外设驱动后续放 `board/drivers/`
 - `board/magicv1/` 为 SDK 官方板的完整副本，后续板级改动都落在这里，不再改 `os/`
-- `libs/aipi-os/` 是 AiPi-OS-Lib 的 submodule（钉 `aipi-os-beta-v0.0.1`）：`git submodule update --init` 后才有内容，升级=切 tag
+- `libs/aipi-os/` 是 AiPi-OS-Lib 的 submodule（钉 `aipi-os-beta-v0.0.3`）：`git submodule update --init` 后才有内容，升级=切 tag
 - `platform/aipi-os/`（平台适配源码）尚未释放：`g_axk_port` 9 函数与 `g_axk_osal` 31 接口由内核仓实现后以源码下发，本仓不自行重写
 - `os/` 钉在 SDK `v2.3.40`（`a1ff6ad`），首次拉取需 `git submodule update --init --depth 1`
 - **Windows 下工程路径不能含中文**：SDK 自带的 mingw `make` 无法在非 ASCII 路径启动 cmake，表现为配置期 `make (e=2)`；WSL / Linux 不受影响
