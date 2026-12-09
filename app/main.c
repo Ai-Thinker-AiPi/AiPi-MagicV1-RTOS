@@ -30,6 +30,7 @@
 
 #include "axk/common/axk_abi.h"
 #include "axk/common/axk_log.h"
+#include "axk_rtc.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
 
@@ -38,7 +39,6 @@
 static volatile uint32_t s_axk_timer_hits;
 
 extern int axk_osal_selftest_run(void);
-extern int axk_rtc_probe(void);
 
 /**
  * @brief 能力回调占位：内置自检程序不含能力指令
@@ -170,8 +170,15 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
     for (;;) {
+        axk_rtc_time_t tm;
+
         g_axk_osal->task_delay(1000U);
-        AXK_LOGI("[os] alive, now_ms=%u", (unsigned)g_axk_osal->now_ms());
+        if (axk_rtc_read(&tm) == 0) {
+            AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d",
+                     tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);
+        } else {
+            AXK_LOGI("[os] alive, rtc n/a");
+        }
     }
 
     return AXK_OK;
