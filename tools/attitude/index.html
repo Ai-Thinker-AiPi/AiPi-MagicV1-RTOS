@@ -34,6 +34,8 @@ let warm = 0;
 let shownRoll = 0;
 let shownPitch = 0;
 let dirNow = 'flat';
+let qZero = null;
+const MODEL_UP = new THREE.Vector3(0, 0, 1);
 let dirCnt = 0;
 
 new EventSource('/events').onmessage = (e) => {
@@ -113,31 +115,24 @@ function render() {
   smooth.y += (state.y - smooth.y) * 0.12;
   smooth.z += (state.z - smooth.z) * 0.12;
 
-  const rawRoll = Math.atan2(smooth.y, -smooth.z);
-  const rawPitch = Math.atan2(-smooth.x, Math.hypot(smooth.y, smooth.z));
-  lastRaw.r = rawRoll;
-  lastRaw.p = rawPitch;
+  /* 重力方向 → 屏幕法线在世界坐标中的朝向（取反为“向上”） */
+  const up = new THREE.Vector3(-smooth.x, -smooth.y, -smooth.z).normalize();
+  const qNow = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, up);
 
-  if (zero === null) {
+  if (qZero === null) {
     warm++;
     if (warm > 25) {
-      zero = {r: rawRoll, p: rawPitch};
+      qZero = qNow.clone();
       document.getElementById('cal').textContent = '重新校准为 0°';
     }
   }
 
-  const roll = rawRoll - (zero ? zero.r : 0);
-  const pitch = rawPitch - (zero ? zero.p : 0);
+  const qRel = qNow.clone().multiply(qZero ? qZero.clone().invert() : new THREE.Quaternion());
+  rig.quaternion.copy(qRel);
 
-  /* 死区：小于 0.35° 的变化不更新，进一步抑制抖动 */
-  if (Math.abs(roll - shownRoll) > 0.006) {
-    shownRoll = roll;
-  }
-  if (Math.abs(pitch - shownPitch) > 0.006) {
-    shownPitch = pitch;
-  }
-
-  rig.rotation.set(shownRoll, 0, shownPitch);
+  const e = new THREE.Euler().setFromQuaternion(qRel, 'XYZ');
+  shownRoll = e.z * 180 / Math.PI;
+  shownPitch = e.x * 180 / Math.PI;
 
   const ax = Math.abs(smooth.x), ay = Math.abs(smooth.y), az = Math.abs(smooth.z);
   let cand = 'flat';
@@ -159,12 +154,12 @@ function render() {
   document.getElementById('acc').textContent =
     `(${smooth.x.toFixed(0)}, ${smooth.y.toFixed(0)}, ${smooth.z.toFixed(0)})`;
   document.getElementById('badge').textContent = dirNow;
-  document.getElementById('roll').textContent = (shownRoll*180/Math.PI).toFixed(1);
-  document.getElementById('pitch').textContent = (shownPitch*180/Math.PI).toFixed(1);
+  document.getElementById('roll').textContent = shownRoll.toFixed(1);
+  document.getElementById('pitch').textContent = shownPitch.toFixed(1);
 
   renderer.render(scene, camera);
 }
-document.getElementById('cal').onclick = () => { zero = {r: lastRaw.r, p: lastRaw.p}; };
+document.getElementById('cal').onclick = () => { qZero = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, new THREE.Vector3(-smooth.x, -smooth.y, -smooth.z).normalize()); };
 render();
 
 window.addEventListener('resize', () => {
