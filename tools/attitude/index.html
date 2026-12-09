@@ -136,7 +136,7 @@ function render() {
   }
 
   /* 用相对姿态旋转“向上”向量，得到稳定的倾斜角与方位角 */
-  const v = MODEL_UP.clone().applyQuaternion(qRel);
+  const v = MODEL_UP.clone().applyQuaternion(rig.quaternion);
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
   const azim = Math.atan2(v.y, v.x) * 180 / Math.PI;
 
