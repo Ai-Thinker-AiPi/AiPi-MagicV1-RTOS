@@ -10,6 +10,7 @@
 - 文档：`README.md` / `README.zh.md`、`docs/architecture.md`、`docs/modules.md`、`docs/board.md`、`docs/build.md`、`docs/integration.md`
 - 构建：根 `Makefile` + `CMakeLists.txt` 接 bouffalo_sdk 的 `project.build`；入口 `app/main.c` 打印 Hello World 横幅与每秒存活计数
 - 验证：2026-12-08 实测 `make CHIP=bl618dg BOARD=bl618dgdk` 通过（GCC 14.3.0 + SDK v2.3.40），产出 39 KB `.bin` / 616 KB `.elf`，见 `docs/build.md` §6
+- 验证：2026-12-09 AiPi-OS 目标端 S1–S8 契约自测 **全部 PASS**（OTA 升级到 83,392 B 固件后运行）
 - 验证：2026-12-09 `make ota` 连续 50 次免 BOOT 升级 **50/50 通过**（平均 3.32 s，含复位与启动横幅校验）
 - 验证：2026-12-09 FreeRTOS 调度器实机运行通过（tick 1000、mutex/queue/timer ok、任务每秒 now_ms）；SDK 提示 vTaskStartScheduler 由 SYSINIT 接管，v3 将移除
 - 验证：2026-12-09 实机启动自检通过 —— ABI core=local=`0xa262fc3e`，VM 执行 `var[0]=42`，固件 79,248 B（SHA `7d53a9db…`）
