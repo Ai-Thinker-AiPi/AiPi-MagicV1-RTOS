@@ -10,7 +10,7 @@
  *   4. 建一个 OSAL 启动任务，验证 FreeRTOS 调度器与两张平台表；
  *   5. vTaskStartScheduler() 之后由任务接管。
  *
- * 内核侧日志统一走 AXK_LOGx（g_axk_port->log_write）；板级日志仍用 SDK 的 LOG_I。
+ * 内核侧日志统一走 AXK_LOGx（g_axk_port->log_printf）；板级日志仍用 SDK 的 LOG_I。
  * 平台适配（g_axk_port / g_axk_osal）在 board/aipi-os/。
  *
  * @note
@@ -33,16 +33,16 @@
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
 
-#define MAGICV1_BOARD "AiPi-MagicV1 (BL618DG)"
+#define AXK_BOARD_NAME "AiPi-MagicV1 (BL618DG)"
 
-static volatile uint32_t s_timer_hits;
+static volatile uint32_t s_axk_timer_hits;
 
 /**
  * @brief 能力回调占位：内置自检程序不含能力指令
  *
  * @return 恒为 AXK_ERROR，被调用即说明程序里出现了能力指令
  */
-static int32_t axk_cap_stub(void *ctx, uint8_t plugin_id, uint8_t cap_id,
+static int32_t handle_cap_stub(void *ctx, uint8_t plugin_id, uint8_t cap_id,
                             int16_t in, int16_t *out)
 {
     (void)ctx;
@@ -58,7 +58,7 @@ static int32_t axk_cap_stub(void *ctx, uint8_t plugin_id, uint8_t cap_id,
  *
  * @return AXK_OK 通过；其它值失败，调用方应停止启动
  */
-static int32_t aipi_os_selftest(void)
+static int32_t run_selftest(void)
 {
     axk_prog_t prog;
     axk_vm_t vm;
@@ -90,7 +90,7 @@ static int32_t aipi_os_selftest(void)
         AXK_LOGE("[aipi-os] vm_init failed");
         return AXK_ERROR;
     }
-    if (axk_vm_run(&vm, axk_cap_stub, NULL, &diag) != AXK_OK) {
+    if (axk_vm_run(&vm, handle_cap_stub, NULL, &diag) != AXK_OK) {
         AXK_LOGE("[aipi-os] vm_run failed, diag=%d", (int)diag);
         return AXK_ERROR;
     }
@@ -102,10 +102,10 @@ static int32_t aipi_os_selftest(void)
 /**
  * @brief 定时器回调：只计数，不在回调里做重活
  */
-static void os_timer_cb(void *arg)
+static void on_timer_tick(void *arg)
 {
     (void)arg;
-    s_timer_hits++;
+    s_axk_timer_hits++;
 }
 
 /**
@@ -113,7 +113,7 @@ static void os_timer_cb(void *arg)
  *
  * @return 不会返回
  */
-static int32_t os_boot_task(void *arg)
+static int32_t run_os_boot_task(void *arg)
 {
     axk_mutex_t mutex;
     axk_queue_t queue;
@@ -149,8 +149,8 @@ static int32_t os_boot_task(void *arg)
     }
     AXK_LOGI("[os] queue %s, value=0x%08x", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)got);
 
-    s_timer_hits = 0U;
-    ret = g_axk_osal->timer_create(&timer, 100U, os_timer_cb, NULL);
+    s_axk_timer_hits = 0U;
+    ret = g_axk_osal->timer_create(&timer, 100U, on_timer_tick, NULL);
     if (ret == AXK_OK) {
         ret = g_axk_osal->timer_start(&timer);
     }
@@ -161,7 +161,7 @@ static int32_t os_boot_task(void *arg)
     if (ret == AXK_OK) {
         ret = g_axk_osal->timer_delete(&timer);
     }
-    AXK_LOGI("[os] timer %s, hits=%u", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)s_timer_hits);
+    AXK_LOGI("[os] timer %s, hits=%u", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)s_axk_timer_hits);
 
     AXK_LOGI("[os] scheduler running, osal checks done");
     for (;;) {
@@ -175,7 +175,7 @@ static int32_t os_boot_task(void *arg)
 /**
  * @brief  停住：关中断后原地循环（不依赖调度器，也不忙等延时）
  */
-static void os_halt(void)
+static void halt_forever(void)
 {
     portDISABLE_INTERRUPTS();
     for (;;) {
@@ -194,24 +194,24 @@ int main(void)
     if (axk_sys_abi_tag() != (uint32_t)AXK_ABI_TAG) {
         LOG_E("[magicv1] abi mismatch: core=0x%08x local=0x%08x\r\n",
               (unsigned)axk_sys_abi_tag(), (unsigned)AXK_ABI_TAG);
-        os_halt();
+        halt_forever();
     }
 
     LOG_I("\r\n");
     LOG_I("Hello, AiPi-MagicV1!\r\n");
-    LOG_I("board : %s\r\n", MAGICV1_BOARD);
+    LOG_I("board : %s\r\n", AXK_BOARD_NAME);
     axk_boot_banner();
 
-    if (aipi_os_selftest() != AXK_OK) {
+    if (run_selftest() != AXK_OK) {
         LOG_E("[magicv1] boot selftest failed, halted\r\n");
-        os_halt();
+        halt_forever();
     }
 
     LOG_I("[os] starting FreeRTOS scheduler...\r\n");
-    if (g_axk_osal->task_create(os_boot_task, NULL, "osboot",
+    if (g_axk_osal->task_create(run_os_boot_task, NULL, "osboot",
                                 AXK_TASK_STACK_BYTES, AXK_PRIO_NORM) != AXK_OK) {
         LOG_E("[os] task_create failed, halted\r\n");
-        os_halt();
+        halt_forever();
     }
 
     /* 调度器由 SDK 的 sysinit 拉起（main 本身已跑在 sysinit 任务里）；

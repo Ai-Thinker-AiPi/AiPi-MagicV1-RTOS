@@ -2,7 +2,7 @@
  * @file    aipi_os_port.c
  * @brief   AiPi-OS 平台契约 g_axk_port 的 BL618DG 适配（9 个函数）
  *
- * 来源：以制品 `port_sample/aipi_os_port_sample.c` 为骨架，按本板实现。
+ * 来源：以制品 `axk_port_sample/aipi_os_port_sample.c` 为骨架，按本板实现。
  * 约束：
  *   - 只在本文件使用 bflb_* 头文件，内核侧看不到 SDK；
  *   - LOG 通道走调试串口（SDK 控制台），PLUGIN 通道走 UART2，
@@ -12,25 +12,25 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "axk/platform/axk_port.h"
-
 #include "bflb_core.h"
 #include "bflb_flash.h"
 #include "bflb_gpio.h"
 #include "bflb_mtimer.h"
-#include "bl618dg_glb.h"
 #include "bflb_uart.h"
+#include "bl618dg_glb.h"
+
+#include "axk/platform/axk_port.h"
 
 /** 插件总线 UART2 引脚（见 docs/board.md） */
-#define PORT_PLUGIN_TX_PIN 13U
-#define PORT_PLUGIN_RX_PIN 14U
+#define AXK_PORT_PLUGIN_TX_PIN 13U
+#define AXK_PORT_PLUGIN_RX_PIN 14U
 /** 插件总线默认波特率 */
-#define PORT_PLUGIN_BAUD   115200U
+#define AXK_PORT_PLUGIN_BAUD   115200U
 
-static struct bflb_device_s *s_plugin_uart;
+static struct bflb_device_s *s_axk_plugin_uart;
 
 /** @brief 1/9 单调时钟，单位微秒 */
-static uint64_t port_now_us(void)
+static uint64_t axk_port_now_us(void)
 {
     return bflb_mtimer_get_time_us();
 }
@@ -44,9 +44,9 @@ static uint64_t port_now_us(void)
  * @return void
  * @note  只给级别标签着色，正文保持终端默认色；换行由端口补。
  */
-static void port_log_printf(axk_log_level_t level, const char *fmt, ...)
+static void axk_port_log_printf(axk_log_level_t level, const char *fmt, ...)
 {
-    static const char *const s_level_tag[] = {
+    static const char *const s_axk_level_tag[] = {
         "\x1b[31m[E]\x1b[0m ",  /* 错误：红 */
         "\x1b[33m[W]\x1b[0m ",  /* 告警：黄 */
         "\x1b[32m[I]\x1b[0m ",  /* 信息：绿 */
@@ -60,7 +60,7 @@ static void port_log_printf(axk_log_level_t level, const char *fmt, ...)
     }
 
     idx = (level <= AXK_LOG_DBG) ? (int)level : (int)AXK_LOG_DBG;
-    (void)printf("%s", s_level_tag[idx]);
+    (void)printf("%s", s_axk_level_tag[idx]);
     va_start(ap, fmt);
     (void)vprintf(fmt, ap);
     va_end(ap);
@@ -68,7 +68,7 @@ static void port_log_printf(axk_log_level_t level, const char *fmt, ...)
 }
 
 /** @brief 3/9 打开通道 */
-static int32_t port_chan_open(uint8_t chan, uint32_t baud)
+static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
 {
     if (chan == (uint8_t)AXK_CHAN_LOG) {
         return AXK_OK;
@@ -80,34 +80,34 @@ static int32_t port_chan_open(uint8_t chan, uint32_t baud)
         return AXK_ERROR;
     }
 
-    if (s_plugin_uart == NULL) {
+    if (s_axk_plugin_uart == NULL) {
         struct bflb_device_s *gpio = bflb_device_get_by_name("gpio");
         struct bflb_uart_config_s cfg;
 
-        s_plugin_uart = bflb_device_get_by_name("uart2");
-        if ((gpio == NULL) || (s_plugin_uart == NULL)) {
-            s_plugin_uart = NULL;
+        s_axk_plugin_uart = bflb_device_get_by_name("uart2");
+        if ((gpio == NULL) || (s_axk_plugin_uart == NULL)) {
+            s_axk_plugin_uart = NULL;
             return AXK_ERROR;
         }
 
-        bflb_gpio_uart_init(gpio, PORT_PLUGIN_TX_PIN, GPIO_UART_FUNC_UART2_TX);
-        bflb_gpio_uart_init(gpio, PORT_PLUGIN_RX_PIN, GPIO_UART_FUNC_UART2_RX);
+        bflb_gpio_uart_init(gpio, AXK_PORT_PLUGIN_TX_PIN, GPIO_UART_FUNC_UART2_TX);
+        bflb_gpio_uart_init(gpio, AXK_PORT_PLUGIN_RX_PIN, GPIO_UART_FUNC_UART2_RX);
 
         (void)memset(&cfg, 0, sizeof(cfg));
-        cfg.baudrate = (baud == 0U) ? PORT_PLUGIN_BAUD : baud;
+        cfg.baudrate = (baud == 0U) ? AXK_PORT_PLUGIN_BAUD : baud;
         cfg.direction = UART_DIRECTION_TXRX;
         cfg.data_bits = UART_DATA_BITS_8;
         cfg.stop_bits = UART_STOP_BITS_1;
         cfg.parity = UART_PARITY_NONE;
         cfg.bit_order = UART_LSB_FIRST;
-        bflb_uart_init(s_plugin_uart, &cfg);
+        bflb_uart_init(s_axk_plugin_uart, &cfg);
     }
 
     return AXK_OK;
 }
 
 /** @brief 4/9 通道发送 */
-static int32_t port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len)
+static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len)
 {
     if ((buf == NULL) || (len == 0U)) {
         return AXK_ERROR;
@@ -118,15 +118,15 @@ static int32_t port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len)
         return AXK_OK;
     }
 
-    if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && (s_plugin_uart != NULL)) {
-        return (bflb_uart_put_block(s_plugin_uart, (uint8_t *)buf, len) >= 0) ? AXK_OK : AXK_ERROR;
+    if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && (s_axk_plugin_uart != NULL)) {
+        return (bflb_uart_put_block(s_axk_plugin_uart, (uint8_t *)buf, len) >= 0) ? AXK_OK : AXK_ERROR;
     }
 
     return AXK_ERROR;
 }
 
 /** @brief 5/9 通道接收，非阻塞 */
-static int32_t port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
+static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
 {
     int ret;
 
@@ -136,16 +136,16 @@ static int32_t port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
     if (chan == (uint8_t)AXK_CHAN_LOG) {
         return 0;
     }
-    if ((chan != (uint8_t)AXK_CHAN_PLUGIN) || (s_plugin_uart == NULL)) {
+    if ((chan != (uint8_t)AXK_CHAN_PLUGIN) || (s_axk_plugin_uart == NULL)) {
         return AXK_ERROR;
     }
 
-    ret = bflb_uart_get(s_plugin_uart, buf, len);
+    ret = bflb_uart_get(s_axk_plugin_uart, buf, len);
     return (ret < 0) ? AXK_ERROR : ret;
 }
 
 /** @brief 6/9 Flash 读 */
-static int32_t port_flash_read(uint32_t addr, void *buf, uint32_t len)
+static int32_t axk_port_flash_read(uint32_t addr, void *buf, uint32_t len)
 {
     if ((buf == NULL) || (len == 0U)) {
         return AXK_ERROR;
@@ -154,7 +154,7 @@ static int32_t port_flash_read(uint32_t addr, void *buf, uint32_t len)
 }
 
 /** @brief 7/9 Flash 写，返回值反映真实落盘结果 */
-static int32_t port_flash_write(uint32_t addr, const void *buf, uint32_t len)
+static int32_t axk_port_flash_write(uint32_t addr, const void *buf, uint32_t len)
 {
     if ((buf == NULL) || (len == 0U)) {
         return AXK_ERROR;
@@ -163,7 +163,7 @@ static int32_t port_flash_write(uint32_t addr, const void *buf, uint32_t len)
 }
 
 /** @brief 8/9 Flash 擦除 */
-static int32_t port_flash_erase(uint32_t addr, uint32_t len)
+static int32_t axk_port_flash_erase(uint32_t addr, uint32_t len)
 {
     if (len == 0U) {
         return AXK_ERROR;
@@ -172,20 +172,20 @@ static int32_t port_flash_erase(uint32_t addr, uint32_t len)
 }
 
 /** @brief 9/9 软复位 */
-static void port_reset(void)
+static void axk_port_reset(void)
 {
     (void)GLB_SW_System_Reset();
 }
 
 /** @brief 全局平台表 */
 const axk_port_t *g_axk_port = &(const axk_port_t){
-    .now_us = port_now_us,
-    .log_printf = port_log_printf,
-    .chan_open = port_chan_open,
-    .chan_send = port_chan_send,
-    .chan_recv = port_chan_recv,
-    .flash_read = port_flash_read,
-    .flash_write = port_flash_write,
-    .flash_erase = port_flash_erase,
-    .reset = port_reset,
+    .now_us = axk_port_now_us,
+    .log_printf = axk_port_log_printf,
+    .chan_open = axk_port_chan_open,
+    .chan_send = axk_port_chan_send,
+    .chan_recv = axk_port_chan_recv,
+    .flash_read = axk_port_flash_read,
+    .flash_write = axk_port_flash_write,
+    .flash_erase = axk_port_flash_erase,
+    .reset = axk_port_reset,
 };
