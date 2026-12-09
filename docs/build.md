@@ -40,6 +40,8 @@ make ninja CHIP=bl618dg BOARD=board/magicv1             # 用 ninja
 | `make size` | 段大小报告 |
 | `make clean` | 删 `build/` |
 
+> **烧录前先停串口监控**：Seahi Serial 的 WSL 分栏会占住 `/dev/ttyACM0`，`BLFlashCommand` 打不开端口；先 `serial_close` 再 `make flash`。烧录后若板子重新上电导致 CH343 重新枚举，需关闭并重新打开分栏，否则旧连接“假在线”收不到日志。
+
 `CHIP` / `BOARD` **必须显式传**：SDK 缺省是 `bl616dk`，不传不报错，只会编出别的芯片的固件。
 
 `BOARD=board/magicv1` 选中仓内的 `board/magicv1/`（项目自有板，复制自 `os/bsp/board/bl618dgdk`）。SDK 的选择顺序是：先找 `os/bsp/board/<BOARD>`，找不到再用 `<工程根>/<BOARD>`；所以 `BOARD` 写成相对工程根的路径 `board/magicv1`，不能沿用官方名 `bl618dgdk`（会被官方板挡住）。
