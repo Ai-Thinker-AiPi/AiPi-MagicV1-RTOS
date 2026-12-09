@@ -291,7 +291,7 @@ static void bflb_check_anti_rollback(void)
     if (app_ver.anti_rollback > efuse_version) {
         bflb_set_app_version_to_efuse(
             app_ver
-                .anti_rollback); //be attention! app version in efuse is incremental(from 0 to 128), and cannot be reduced forever
+                .anti_rollback); /* 注意：efuse 中的应用版本号只增不减（0–128），不可回退 */
         printf("update app version in efuse to %d\r\n", app_ver.anti_rollback);
 
         /* check app version in efuse */

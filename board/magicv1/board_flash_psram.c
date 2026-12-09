@@ -669,7 +669,8 @@ static uint32_t psram_winbond_default_init(uint8_t psram_info)
     } else {
         printf("\r\n!!!!!!PSRAM INIT WITHOUT PSRAM TRIM!!!!!!!!!!!!!!!!!!\r\nDo PSRAM Trim\r\n");
         for (uint32_t dqs_index = 0; dqs_index < 16; dqs_index++) {
-            psram_id_value = psram_winbond_init_dqs(PSRAM_WINBOND_BURST_LENGTH_64_BYTES, 0, PSRAM_WINBOND_6_CLOCKS_LATENCY, dqs_val[dqs_index]);
+            psram_id_value = psram_winbond_init_dqs(PSRAM_WINBOND_BURST_LENGTH_64_BYTES, 0,
+                                                    PSRAM_WINBOND_6_CLOCKS_LATENCY, dqs_val[dqs_index]);
             if ((psram_id_value == PSRAM_ID_WINBOND_4MB) || (psram_id_value == PSRAM_ID_WINBOND_8MB) ||
                 (psram_id_value == PSRAM_ID_WINBOND_16MB) || (psram_id_value == PSRAM_ID_WINBOND_32MB)) {
                 if (psram_rw_check() == SUCCESS) {
@@ -696,13 +697,15 @@ static uint32_t psram_winbond_default_init(uint8_t psram_info)
         left_flag = dqs_win_min;
         right_flag = dqs_win_max;
         c_val = ((left_flag + right_flag) >> 1);
-        printf("\r\nwindow: 0x%02x ~ 0x%02x; c_val: 0x%02x; dqs:0x%04x; code num:%d\r\n", left_flag, right_flag, c_val, dqs_val[c_val], (right_flag - left_flag));
+        printf("\r\nwindow: 0x%02x ~ 0x%02x; c_val: 0x%02x; dqs:0x%04x; code num:%d\r\n",
+               left_flag, right_flag, c_val, dqs_val[c_val], (right_flag - left_flag));
         if (((right_flag - left_flag) <= 1) || ((right_flag - left_flag) > 0xf)) {
             return ERROR;
         }
     }
 
-    psram_id_value = psram_winbond_init_dqs(PSRAM_WINBOND_BURST_LENGTH_64_BYTES, 0, PSRAM_WINBOND_6_CLOCKS_LATENCY, dqs_val[c_val]);
+    psram_id_value = psram_winbond_init_dqs(PSRAM_WINBOND_BURST_LENGTH_64_BYTES, 0,
+                                                PSRAM_WINBOND_6_CLOCKS_LATENCY, dqs_val[c_val]);
     printf("psram id:0x%x\r\n", psram_id_value);
     if ((psram_id_value != PSRAM_ID_WINBOND_4MB) && (psram_id_value != PSRAM_ID_WINBOND_8MB) &&
         (psram_id_value != PSRAM_ID_WINBOND_16MB) && (psram_id_value != PSRAM_ID_WINBOND_32MB)) {

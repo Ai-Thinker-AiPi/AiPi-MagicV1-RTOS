@@ -11,16 +11,16 @@ __attribute__((section(".fw_header"))) struct bootheader_t fw_header = {
     /*flash config */
     .flash_cfg.magiccode = 0x47464346,
 #ifdef CONFIG_FLASH_4BYTE_ADDR_MODE_ENABLE
-    .flash_cfg.cfg.ioMode = 0x31,               /*!< Serail flash interface mode,bit0-3:IF mode,bit4:unwrap,bit5:4-byte addr mode support */
+    .flash_cfg.cfg.ioMode = 0x31,  /* 串行 Flash 接口：bit0-3 类型，bit4 unwrap，bit5 4 字节地址 */
 #else
-    .flash_cfg.cfg.ioMode = 0x11,               /*!< Serail flash interface mode,bit0-3:IF mode,bit4:unwrap,bit5:4-byte addr mode support */
+    .flash_cfg.cfg.ioMode = 0x11,  /* 串行 Flash 接口：bit0-3 类型，bit4 unwrap，bit5 4 字节地址 */
 #endif
-    .flash_cfg.cfg.cReadSupport = 0x00,         /*!< Support continuous read mode,bit0:continuous read mode support,bit1:read mode cfg */
-	//0.5T Delay clkDelay=0x00,clkInvert=0x3;
-	//1T Delay clkDelay=0x01,clkInvert=0x01;
-	//1.5T Delay clkDelay=0x01,clkInvert=0x03;
+    .flash_cfg.cfg.cReadSupport = 0x00,  /* 连续读：bit0 支持连续读，bit1 读模式配置 */
+    //0.5T Delay clkDelay=0x00,clkInvert=0x3;
+    //1T Delay clkDelay=0x01,clkInvert=0x01;
+    //1.5T Delay clkDelay=0x01,clkInvert=0x03;
     .flash_cfg.cfg.clkDelay = 0x01,             /*!< SPI clock delay,bit0-3:delay,bit4-6:pad delay */
-    .flash_cfg.cfg.clkInvert = 0x01,            /*!< SPI clock phase invert,bit0:clck invert,bit1:rx invert,bit2-4:pad delay,bit5-7:pad delay */
+    .flash_cfg.cfg.clkInvert = 0x01,  /* SPI 时钟相位反转：bit0 时钟，bit1 接收，bit2-4/5-7 焊盘延时 */
     .flash_cfg.cfg.resetEnCmd = 0x66,           /*!< Flash enable reset command */
     .flash_cfg.cfg.resetCmd = 0x99,             /*!< Flash reset command */
     .flash_cfg.cfg.resetCreadCmd = 0xff,        /*!< Flash reset continuous read command */
@@ -99,7 +99,8 @@ __attribute__((section(".fw_header"))) struct bootheader_t fw_header = {
     /* clock cfg */
     .clk_cfg.magiccode = 0x47464350,
     .clk_cfg.cfg.xtal_type = 0x04,      /*!< 0:None,1:24M,2:32M,3:38.4M,4:40M,5:26M,6:RC32M  */
-    .clk_cfg.cfg.mcu_clk = 0x02,        /*!< mcu_clk 0:RC32M;1:XTAL;2:cpupll_div1(640m);3:cpupll_div3(213.3m);4:wifipll_480M;5:wifipll_320M */
+    .clk_cfg.cfg.mcu_clk = 0x02,        /* mcu_clk：0 RC32M，1 XTAL，2 cpupll_div1(640M)，
+                                          3 cpupll_div3(213.3M)，4 wifipll_480M，5 wifipll_320M */
     .clk_cfg.cfg.mcu_clk_div = 0x00,    /*!< mcu_clk divider */
     .clk_cfg.cfg.rsvd0 = 0x00,   /*!< mcu_bclk divider */
     .clk_cfg.cfg.mcu_pbclk_div = 0x03,  /*!< mcu_pclk divider */

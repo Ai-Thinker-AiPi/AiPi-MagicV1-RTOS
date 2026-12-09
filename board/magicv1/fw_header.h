@@ -10,9 +10,9 @@
 
 struct __attribute__((packed, aligned(4))) spi_flash_cfg_t {
     uint8_t ioMode;               /*!< Serail flash interface mode,bit0-3:IF mode,bit4:unwrap */
-    uint8_t cReadSupport;         /*!< Support continuous read mode,bit0:continuous read mode support,bit1:read mode cfg */
+    uint8_t cReadSupport;         /* 连续读：bit0 支持连续读，bit1 读模式配置 */
     uint8_t clkDelay;             /*!< SPI clock delay,bit0-3:delay,bit4-6:pad delay */
-    uint8_t clkInvert;            /*!< SPI clock phase invert,bit0:clck invert,bit1:rx invert,bit2-4:pad delay,bit5-7:pad delay */
+    uint8_t clkInvert;            /* SPI 时钟相位反转：bit0 时钟，bit1 接收，bit2-4/5-7 焊盘延时 */
     uint8_t resetEnCmd;           /*!< Flash enable reset command */
     uint8_t resetCmd;             /*!< Flash reset command */
     uint8_t resetCreadCmd;        /*!< Flash reset continuous read command */

@@ -38,3 +38,12 @@ make CHIP=bl618dg BOARD=board/magicv1
   项目板不会被读取；板级默认值写在根 `defconfig`（`CONFIG_PSRAM_LENGTH`、`CONFIG_OVERRIDE_*`）。
 - 修改本目录后不需要动 `os/`；升级 SDK 时用 `cp -a os/bsp/board/bl618dgdk/. board/magicv1/`
   做三方对比，再把项目改动合进去。
+
+## 编码规范
+
+本目录是 SDK 派生代码，按 AXK 编码规范整改时遵循两条边界：
+
+- **SDK 契约符号保留原名**：`board_init`、`bl_show_log`、`bflb_show_chipinfo`、weak 的 libc 钩子等
+  被 SDK 直接调用或链接，改名会断链接；
+- 其余内部符号、格式与本仓新增注释按 AXK 规范（`axk`/`AXK` 前缀、4 空格、中文注释）；
+  厂商原始英文注释保留，便于与上游做三方对比。

@@ -578,7 +578,7 @@ static const struct reg_power_limits_nb_t nb_ncc_cpl_rules[] = {
 static const struct reg_power_limits_nb_t nb_154_ncc_cpl_rules[] = {
     /* Example rules */
     /*
-	DEFINE_NARROWBAND_CHANNEL_POWER(2400, 2476-1, 19),
+    DEFINE_NARROWBAND_CHANNEL_POWER(2400, 2476-1, 19),
     DEFINE_NARROWBAND_CHANNEL_POWER(2476, 2485-1, 9),
     */
 };
