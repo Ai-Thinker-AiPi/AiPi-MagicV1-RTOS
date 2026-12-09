@@ -5,6 +5,7 @@
 <title>AiPi-MagicV1 姿态预览（3D）</title>
 <style>
   .s{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:2px 4px;font:inherit}
+  .n{width:58px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:1px 4px;font:inherit}
   .b{background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}
   body{margin:0;background:#0b0f14;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace;overflow:hidden}
   #cv{display:block;width:100vw;height:100vh}
@@ -26,14 +27,14 @@
   <details style="margin-top:8px">
     <summary style="cursor:pointer;color:#79c0ff">模型方向设置</summary>
     <div style="margin-top:6px;display:grid;grid-template-columns:auto auto;gap:4px 8px;align-items:center">
-      <label>绕 X</label><span><input id="sx" type="range" min="-180" max="180" step="1" value="0"><span id="sxv">0°</span></span>
-      <label>绕 Y</label><span><input id="sy" type="range" min="-180" max="180" step="1" value="0"><span id="syv">0°</span></span>
-      <label>绕 Z</label><span><input id="sz" type="range" min="-180" max="180" step="1" value="0"><span id="szv">0°</span></span>
+      <label>绕 X</label><span><input id="sx" type="range" min="-180" max="180" step="1" value="0"><input id="sxn" class="n" type="number" min="-180" max="180" step="1" value="0"></span>
+      <label>绕 Y</label><span><input id="sy" type="range" min="-180" max="180" step="1" value="0"><input id="syn" class="n" type="number" min="-180" max="180" step="1" value="0"></span>
+      <label>绕 Z</label><span><input id="sz" type="range" min="-180" max="180" step="1" value="0"><input id="szn" class="n" type="number" min="-180" max="180" step="1" value="0"></span>
       <label>轴向（绕Z）</label><select id="smap" class="s"></select>
       <label>X 反向</label><input id="invx" type="checkbox">
       <label>反向倾斜</label><input id="inv" type="checkbox">
       <label>Z 运动预览</label><input id="zmove" type="checkbox">
-      <label>模型 Z 高度</label><input id="zbase" type="range" min="-150" max="150" value="0">
+      <label>模型 Z 高度</label><span><input id="zbase" type="range" min="-150" max="150" value="0"><input id="zbasen" class="n" type="number" min="-150" max="150" step="1" value="0"></span>
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
   </details>
@@ -307,15 +308,32 @@ document.getElementById('cal').onclick = () => {
       baseQ.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
     }
     if (modelHolder) modelHolder.quaternion.copy(baseQ);
-    document.getElementById('sxv').textContent = sx.value + '°';
-    document.getElementById('syv').textContent = sy.value + '°';
-    document.getElementById('szv').textContent = sz.value + '°';
+    document.getElementById('sxn').value = sx.value;
+    document.getElementById('syn').value = sy.value;
+    document.getElementById('szn').value = sz.value;
+    document.getElementById('zbasen').value = zBase;
     localStorage.setItem('att_model_rot', JSON.stringify({
       x: Number(sx.value), y: Number(sy.value), z: Number(sz.value),
       map: Number(smap.value), invx: invx.checked, inv: inv.checked,
       zmove: zmove.checked, zbase: zBase
     }));
   }
+
+  function bindNumber(numId, rangeEl, after) {
+    const num = document.getElementById(numId);
+    num.addEventListener('input', () => {
+      let v = Number(num.value);
+      if (Number.isNaN(v)) return;
+      v = Math.max(Number(rangeEl.min), Math.min(Number(rangeEl.max), v));
+      rangeEl.value = v;
+      if (after) after();
+      applyModelRot();
+    });
+  }
+  bindNumber('sxn', sx);
+  bindNumber('syn', sy);
+  bindNumber('szn', sz);
+  bindNumber('zbasen', zbase, () => { zBase = Number(zbase.value); });
 
   for (const el of [sx, sy, sz, smap, invx, inv, zmove, zbase]) {
     el.addEventListener('input', applyModelRot);
