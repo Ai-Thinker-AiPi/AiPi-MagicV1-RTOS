@@ -33,6 +33,7 @@
       <label>X 反向</label><input id="invx" type="checkbox">
       <label>反向倾斜</label><input id="inv" type="checkbox">
       <label>Z 运动预览</label><input id="zmove" type="checkbox">
+      <label>模型 Z 高度</label><input id="zbase" type="range" min="-150" max="150" value="0">
     </div>
     <div style="margin-top:6px;color:#8b949e;font-size:12px">屏幕法线默认取模型 +Z；平放后逐项调到“屏幕朝你且倾斜同向”。</div>
   </details>
@@ -54,6 +55,7 @@ let modelHolder = null;
 let baseQ = new THREE.Quaternion();
 let gRef = 1024;
 let zOffSmooth = 0;
+let zBase = 0;
 const MODEL_UP = new THREE.Vector3(0, 0, 1);
 let dirCnt = 0;
 
@@ -232,7 +234,7 @@ function render() {
   } else {
     zOffSmooth *= 0.85;
   }
-  rig.position.z = zOffSmooth;
+  rig.position.z = zBase + zOffSmooth;
 
   const v = MODEL_UP.clone().applyQuaternion(rig.quaternion);
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
@@ -287,6 +289,8 @@ document.getElementById('cal').onclick = () => {
   document.getElementById('smap').value = (saved.map === undefined ? 90 : saved.map);
   document.getElementById('inv').checked = !!saved.inv;
   document.getElementById('invx').checked = (saved.invx === undefined ? true : !!saved.invx);
+  zBase = saved.zbase || 0;
+  document.getElementById('zbase').value = zBase;
 
   function applyModelRot() {
     const x = Number(document.getElementById('sx').value) * Math.PI / 180;
@@ -306,11 +310,17 @@ document.getElementById('cal').onclick = () => {
       z: Number(document.getElementById('sz').value),
       map: Number(document.getElementById('smap').value),
       invx: document.getElementById("invx").checked,
+      zbase: zBase,
       inv: inv
     }));
   }
 
-  for (const id of ['sx', 'sy', 'sz', 'smap', 'invx', 'inv']) {
+  document.getElementById('zbase').addEventListener('input', () => {
+  zBase = Number(document.getElementById('zbase').value);
+  localStorage.setItem('att_model_rot', JSON.stringify(Object.assign(
+    JSON.parse(localStorage.getItem('att_model_rot') || '{}'), {zbase: zBase})));
+});
+for (const id of ['sx', 'sy', 'sz', 'smap', 'invx', 'inv']) {
     document.getElementById(id).addEventListener('change', applyModelRot);
   }
   applyModelRot();
