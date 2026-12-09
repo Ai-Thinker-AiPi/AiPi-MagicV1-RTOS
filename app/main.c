@@ -4,14 +4,14 @@
  *
  * @details
  * SDK 完成板级初始化（时钟、堆、控制台）后进入 main：
- *   1. 打印横幅；
+ *   1. 打印板级信息，调 axk_boot_banner() 打印内核横幅；
  *   2. ABI 守卫（核心库 vs 本地编译参数），不一致立即停；
  *   3. 跑一段内置小程序，验证装载器 / VM / 链接是否真的可用；
  *   4. 建一个 OSAL 启动任务，验证 FreeRTOS 调度器与两张平台表；
  *   5. vTaskStartScheduler() 之后由任务接管。
  *
- * 平台适配（g_axk_port / g_axk_osal）在 board/aipi-os/；
- * 运行文件下发、能力注册与多任务编排在 V1b 接入。
+ * 内核侧日志统一走 AXK_LOGx（g_axk_port->log_write）；板级日志仍用 SDK 的 LOG_I。
+ * 平台适配（g_axk_port / g_axk_osal）在 board/aipi-os/。
  *
  * @note
  * 入口函数由产品仓提供，内核库不含 main。
@@ -29,6 +29,7 @@
 #include "task.h"
 
 #include "axk/common/axk_abi.h"
+#include "axk/common/axk_log.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
 
@@ -64,10 +65,9 @@ static int32_t aipi_os_selftest(void)
     axk_diag_t diag = AXK_DIAG_NONE;
     uint32_t core_tag = axk_sys_abi_tag();
 
-    LOG_I("[aipi-os] %s\r\n", axk_sys_version());
-    LOG_I("[aipi-os] abi core=0x%08x local=0x%08x\r\n", core_tag, (uint32_t)AXK_ABI_TAG);
+    AXK_LOGI("[aipi-os] abi core=0x%08x local=0x%08x", core_tag, (uint32_t)AXK_ABI_TAG);
     if (core_tag != (uint32_t)AXK_ABI_TAG) {
-        LOG_E("[aipi-os] ABI mismatch, refuse to run\r\n");
+        AXK_LOGE("[aipi-os] ABI mismatch, refuse to run");
         return AXK_ERROR;
     }
 
@@ -83,19 +83,19 @@ static int32_t aipi_os_selftest(void)
     prog.instr[2].op = AXK_OP_HALT;
 
     if (axk_prog_validate(&prog, &diag) != AXK_OK) {
-        LOG_E("[aipi-os] prog_validate failed, diag=%d\r\n", (int)diag);
+        AXK_LOGE("[aipi-os] prog_validate failed, diag=%d", (int)diag);
         return AXK_ERROR;
     }
     if (axk_vm_init(&vm, &prog) != AXK_OK) {
-        LOG_E("[aipi-os] vm_init failed\r\n");
+        AXK_LOGE("[aipi-os] vm_init failed");
         return AXK_ERROR;
     }
     if (axk_vm_run(&vm, axk_cap_stub, NULL, &diag) != AXK_OK) {
-        LOG_E("[aipi-os] vm_run failed, diag=%d\r\n", (int)diag);
+        AXK_LOGE("[aipi-os] vm_run failed, diag=%d", (int)diag);
         return AXK_ERROR;
     }
 
-    LOG_I("[aipi-os] vm ok, var[0]=%d\r\n", (int)vm.var[0]);
+    AXK_LOGI("[aipi-os] vm ok, var[0]=%d", (int)vm.var[0]);
     return AXK_OK;
 }
 
@@ -123,7 +123,7 @@ static int32_t os_boot_task(void *arg)
     int32_t ret;
 
     (void)arg;
-    LOG_I("[os] tick_hz=%u\r\n", (unsigned)g_axk_osal->tick_hz());
+    AXK_LOGI("[os] tick_hz=%u", (unsigned)g_axk_osal->tick_hz());
 
     ret = g_axk_osal->mutex_create(&mutex, "boot");
     if (ret == AXK_OK) {
@@ -135,7 +135,7 @@ static int32_t os_boot_task(void *arg)
     if (ret == AXK_OK) {
         ret = g_axk_osal->mutex_destroy(&mutex);
     }
-    LOG_I("[os] mutex %s\r\n", (ret == AXK_OK) ? "ok" : "FAIL");
+    AXK_LOGI("[os] mutex %s", (ret == AXK_OK) ? "ok" : "FAIL");
 
     ret = g_axk_osal->queue_create(&queue, 4U, (uint32_t)sizeof(value));
     if (ret == AXK_OK) {
@@ -147,7 +147,7 @@ static int32_t os_boot_task(void *arg)
     if (ret == AXK_OK) {
         ret = g_axk_osal->queue_destroy(&queue);
     }
-    LOG_I("[os] queue %s, value=0x%08x\r\n", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)got);
+    AXK_LOGI("[os] queue %s, value=0x%08x", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)got);
 
     s_timer_hits = 0U;
     ret = g_axk_osal->timer_create(&timer, 100U, os_timer_cb, NULL);
@@ -161,12 +161,12 @@ static int32_t os_boot_task(void *arg)
     if (ret == AXK_OK) {
         ret = g_axk_osal->timer_delete(&timer);
     }
-    LOG_I("[os] timer %s, hits=%u\r\n", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)s_timer_hits);
+    AXK_LOGI("[os] timer %s, hits=%u", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)s_timer_hits);
 
-    LOG_I("[os] scheduler running, osal checks done\r\n");
+    AXK_LOGI("[os] scheduler running, osal checks done");
     for (;;) {
         g_axk_osal->task_delay(1000U);
-        LOG_I("[os] alive, now_ms=%u\r\n", (unsigned)g_axk_osal->now_ms());
+        AXK_LOGI("[os] alive, now_ms=%u", (unsigned)g_axk_osal->now_ms());
     }
 
     return AXK_OK;
@@ -182,7 +182,7 @@ int main(void)
     LOG_I("\r\n");
     LOG_I("Hello, AiPi-MagicV1!\r\n");
     LOG_I("board : %s\r\n", MAGICV1_BOARD);
-    LOG_I("build : %s %s\r\n", __DATE__, __TIME__);
+    axk_boot_banner();
 
     if (aipi_os_selftest() != AXK_OK) {
         LOG_E("[magicv1] boot selftest failed, halted\r\n");
