@@ -20,6 +20,7 @@
   <div>加速度：<b id="acc">-</b></div>
   <div>朝向：<span id="badge">-</span></div>
   <div>roll <span id="roll">-</span>° · pitch <span id="pitch">-</span>°</div>
+  <div style="margin-top:6px"><button id="cal" style="background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer">校准为 0°</button></div>
 </div>
 <div id="err"></div>
 <script src="/vendor/three.min.js"></script>
@@ -27,6 +28,9 @@
 <script>
 const state = {x:0,y:0,z:-1000,seq:0};
 let smooth = {x:0,y:0,z:-1000};
+let zero = null;
+let lastRaw = {r:0, p:0};
+let warm = 0;
 
 new EventSource('/events').onmessage = (e) => {
   const d = JSON.parse(e.data);
@@ -94,8 +98,21 @@ function render() {
   smooth.y += (state.y - smooth.y) * 0.2;
   smooth.z += (state.z - smooth.z) * 0.2;
 
-  const roll = Math.atan2(smooth.y, -smooth.z);
-  const pitch = Math.atan2(-smooth.x, Math.hypot(smooth.y, smooth.z));
+  const rawRoll = Math.atan2(smooth.y, -smooth.z);
+  const rawPitch = Math.atan2(-smooth.x, Math.hypot(smooth.y, smooth.z));
+  lastRaw.r = rawRoll;
+  lastRaw.p = rawPitch;
+
+  if (zero === null) {
+    warm++;
+    if (warm > 25) {
+      zero = {r: rawRoll, p: rawPitch};
+      document.getElementById('cal').textContent = '重新校准为 0°';
+    }
+  }
+
+  const roll = rawRoll - (zero ? zero.r : 0);
+  const pitch = rawPitch - (zero ? zero.p : 0);
 
   rig.rotation.set(roll, 0, pitch);
 
@@ -114,6 +131,7 @@ function render() {
 
   renderer.render(scene, camera);
 }
+document.getElementById('cal').onclick = () => { zero = {r: lastRaw.r, p: lastRaw.p}; };
 render();
 
 window.addEventListener('resize', () => {
