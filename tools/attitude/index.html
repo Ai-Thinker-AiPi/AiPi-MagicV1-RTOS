@@ -37,6 +37,7 @@
 <div id="err"></div>
 <script src="/vendor/three.min.js"></script>
 <script src="/vendor/GLTFLoader.js"></script>
+<script src="/vendor/OrbitControls.js"></script>
 <script>
 const state = {x:0,y:0,z:-1000,seq:0};
 let smooth = {x:0,y:0,z:-1000};
@@ -72,6 +73,13 @@ renderer.toneMappingExposure = 1.45;
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 20000);
 camera.position.set(0, -260, 320);
 camera.lookAt(0, 0, 0);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 80;
+controls.maxDistance = 1500;
+controls.target.set(0, 0, 0);
 
 scene.add(new THREE.AmbientLight(0xffffff, 1.05));
 scene.add(new THREE.HemisphereLight(0xdfefff, 0x3a4a5a, 1.15));
@@ -179,6 +187,7 @@ function render() {
   document.getElementById('tilt').textContent = tilt.toFixed(1);
   document.getElementById('azim').textContent = azim.toFixed(1);
 
+  controls.update();
   renderer.render(scene, camera);
 }
 document.getElementById('cal').onclick = () => {
