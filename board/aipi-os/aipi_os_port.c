@@ -46,12 +46,13 @@ static uint64_t axk_port_now_us(void)
  */
 static void axk_port_log_printf(axk_log_level_t level, const char *fmt, ...)
 {
-    static const char *const s_axk_level_tag[] = {
-        "\x1b[31m[E]\x1b[0m ",  /* 错误：红 */
-        "\x1b[33m[W]\x1b[0m ",  /* 告警：黄 */
-        "\x1b[32m[I]\x1b[0m ",  /* 信息：绿 */
-        "\x1b[36m[D]\x1b[0m ",  /* 调试：青 */
+    static const char *const s_axk_level_color[] = {
+        "\x1b[31m",  /* 错误：红 */
+        "\x1b[33m",  /* 告警：黄 */
+        "\x1b[32m",  /* 信息：绿 */
+        "\x1b[36m",  /* 调试：青 */
     };
+    static const char s_axk_level_tag[] = {'E', 'W', 'I', 'D'};
     va_list ap;
     int idx;
 
@@ -60,11 +61,11 @@ static void axk_port_log_printf(axk_log_level_t level, const char *fmt, ...)
     }
 
     idx = (level <= AXK_LOG_DBG) ? (int)level : (int)AXK_LOG_DBG;
-    (void)printf("%s", s_axk_level_tag[idx]);
+    (void)printf("%s[%c] ", s_axk_level_color[idx], s_axk_level_tag[idx]);
     va_start(ap, fmt);
     (void)vprintf(fmt, ap);
     va_end(ap);
-    (void)printf("\r\n");
+    (void)printf("\x1b[0m\r\n");
 }
 
 /** @brief 3/9 打开通道 */
