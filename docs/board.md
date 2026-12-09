@@ -45,3 +45,26 @@
 | `CHIP` / `BOARD` | `bl618dg` / `magicv1`（项目自有板，位于仓根 `board/magicv1/`） |
 | `CPU_ID` | `ap`（默认，无线栈在 `np`） |
 | 烧录 | `make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5`，波特率上限取决于 USB 转串口芯片 |
+
+## RTC（BM8563，U9）
+
+| 信号 | 连接 |
+|---|---|
+| SCL | U9.6 → R15(100Ω) → `CS7A_SCL` → **IO47**（I2C1） |
+| SDA | U9.5 → R16(100Ω) → `CS7A_SDA` → **IO46**（I2C1） |
+| INT | U9.3 → **IO5** |
+| VDD | 纽扣 ML621（U8）+ R14 充电支路 |
+| 上拉 | R5/R6 4.7k → **DSI_3V3** |
+| 电源使能 | `DSI_POWER_EN` → **IO32**（拉高使能 DSI_3V3） |
+
+注意：`AiPi-MagicV1_Core_GPIO分配表_v1.0.md` 把 `DSI_POWER_EN` 写成 IO45，与实际网表（IO32）不符；I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会切到外设。
+
+实机读取（2026-12-09）：
+
+```text
+[rtc] IO32=1 SCL=0 SDA=0
+[rtc] i2c1 found 0x19
+[rtc] i2c1 found 0x51
+[rtc] BM8563 2026-12-09 17:35:01 wday=1 vl=0
+```
+
