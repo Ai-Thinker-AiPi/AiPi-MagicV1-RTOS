@@ -23,6 +23,7 @@
   <div>加速度：<b id="acc">-</b></div>
   <div>朝向：<span id="badge">-</span></div>
   <div>倾斜 <span id="tilt">-</span>° · 方位 <span id="azim">-</span>°</div>
+  <div>映射校准：<span id="calstat">未校准（手动映射）</span></div>
   <div>手动方位 <input id="yaw" type="range" min="-180" max="180" step="1" value="0">
     <input id="yawn" class="n" type="number" min="-180" max="180" step="1" value="0"></div>
   <div style="margin-top:6px"><button id="cal" class="b">校准为 0°</button></div>
@@ -86,11 +87,13 @@ let posX = 0;
 let posY = 0;
 const MODEL_UP = new THREE.Vector3(0, 0, 1);
 let dirCnt = 0;
+let lastUp = MODEL_UP.clone();
+let lastSeq = -1;
+let lastSeqAt = 0;
 
 new EventSource('/events').onmessage = (e) => {
   const d = JSON.parse(e.data);
   Object.assign(state, d);
-  document.getElementById('conn').textContent = '已连接 (#' + d.seq + ')';
 };
 
 const canvas = document.getElementById('cv');
@@ -266,12 +269,15 @@ function render() {
   smooth.y += (state.y - smooth.y) * 0.12;
   smooth.z += (state.z - smooth.z) * 0.12;
 
-  /* 重力方向 → 屏幕法线在世界坐标中的朝向（取反为“向上”） */
+  /* ① 三姿态映射：传感器三轴 → 模型三轴（未校准时 qCal 为单位四元数，等于直通） */
+  const gCal = new THREE.Vector3(smooth.x, smooth.y, smooth.z).applyQuaternion(qCal);
+  /* ② 手动微调：轴向旋转 + X 反向（与三姿态映射叠加，不归零） */
   const mapDeg = Number(document.getElementById('smap').value) * Math.PI / 180;
   const invx = document.getElementById('invx').checked;
-  const gv = new THREE.Vector3(invx ? -smooth.x : smooth.x, smooth.y, smooth.z)
+  const gv = new THREE.Vector3(invx ? -gCal.x : gCal.x, gCal.y, gCal.z)
     .applyAxisAngle(new THREE.Vector3(0, 0, 1), mapDeg);
   const up = gv.clone().negate().normalize();
+  lastUp = up.clone();
   const qNow = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, up);
 
   if (qZero === null) {
@@ -308,6 +314,23 @@ function render() {
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
   const azim = Math.atan2(v.y, v.x) * 180 / Math.PI;
 
+  if (state.seq !== lastSeq) {
+    lastSeq = state.seq;
+    lastSeqAt = performance.now();
+  }
+  const nowMs = performance.now();
+  const conn = document.getElementById('conn');
+  if (lastSeq <= 0) {
+    conn.textContent = '等待数据…（固件需输出 #imu）';
+    conn.style.color = '#d29922';
+  } else if (nowMs - lastSeqAt > 2000) {
+    conn.textContent = '数据已中断 ' + ((nowMs - lastSeqAt) / 1000).toFixed(0) + ' s（检查串口）';
+    conn.style.color = '#f85149';
+  } else {
+    conn.textContent = '已连接 (#' + lastSeq + ')';
+    conn.style.color = '#c9d1d9';
+  }
+
   const ax = Math.abs(gv.x), ay = Math.abs(gv.y), az = Math.abs(gv.z);
   let cand = 'flat';
   if (!(ax < 400 && ay < 400 && az < 400)) {
@@ -335,8 +358,8 @@ function render() {
 }
 document.getElementById('cal').onclick = () => {
   gRef = Math.hypot(smooth.x, smooth.y, smooth.z);
-  qZero = new THREE.Quaternion().setFromUnitVectors(
-    MODEL_UP, new THREE.Vector3(-smooth.x, -smooth.y, -smooth.z).normalize());
+  /* 直接用渲染里算出的 up，保证零点与显示同源 */
+  qZero = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, lastUp.clone());
 };
 
 (function initModelSettings() {
@@ -449,6 +472,7 @@ document.getElementById('cal').onclick = () => {
     el.addEventListener('input', applyModelRot);
     el.addEventListener('change', applyModelRot);
   }
+  window.applyModelRot = applyModelRot;
   zbase.addEventListener('input', () => { zBase = Number(zbase.value); });
   const yaw = document.getElementById('yaw');
   const yawn = document.getElementById('yawn');
@@ -492,6 +516,7 @@ function closeCal(done) {
   if (done) {
     localStorage.setItem('att_cal_done', '1');
     document.getElementById('calsave').click();
+    updateCalStat();
   }
   document.getElementById('calmask').style.display = 'none';
 }
@@ -515,9 +540,19 @@ document.getElementById('calcap').onclick = () => {
     const R = M.clone().multiply(S.clone().transpose());
     qCal.setFromRotationMatrix(R);
     localStorage.setItem('att_cal_q', JSON.stringify(qCal.toArray()));
+    updateCalStat();
     const check = s1.clone().applyQuaternion(qCal);
+    /* 三个姿态应互相垂直，偏离大说明摆得不够正 */
+    const ortho = Math.max(Math.abs(s0.dot(s1)), Math.abs(s0.dot(s2)), Math.abs(s1.dot(s2)));
+    /* 直接进入「4/4 完成」页，按钮从「下一步」变成「完成」，与下面的文案一致 */
+    poseIdx = POSES.length - 1;
+    renderCal();
+    const warn = ortho > 0.15 ? '\n注意：两姿态夹角偏离 90°（|cos|=' + ortho.toFixed(2) + '），建议摆正后重做。' : '';
+    const manual = (Number(document.getElementById('smap').value) !== 0
+                    || document.getElementById('invx').checked)
+      ? '\n「轴向 / X 反向」仍会叠加在映射之上；若模型方向偏了，先把它们归零再看。' : '';
     document.getElementById('caltext').textContent =
-      '映射已计算（校验 dot=' + check.dot(m1).toFixed(2) + '）。点「完成」保存。';
+      '映射已计算（校验 dot=' + check.dot(m1).toFixed(2) + '，正交偏差 ' + ortho.toFixed(2) + '）。点「完成」保存。' + warn + manual;
   }
 };
 document.getElementById('calnext').onclick = () => {
@@ -526,7 +561,21 @@ document.getElementById('calnext').onclick = () => {
 document.getElementById('calprev').onclick = () => { if (poseIdx > 0) { poseIdx--; renderCal(); } };
 document.getElementById('calskip').onclick = () => closeCal(false);
 document.getElementById('calguide').onclick = () => openCal();
+function updateCalStat() {
+  const el = document.getElementById('calstat');
+  const hasMap = qCal.angleTo(new THREE.Quaternion()) > 1e-3;
+  const done = localStorage.getItem('att_cal_done') === '1';
+  if (!done && !hasMap) {
+    el.textContent = '未校准（手动映射：轴向/X 反向）';
+  } else if (!done) {
+    el.textContent = '已解算映射，尚未点「完成」';
+  } else {
+    el.textContent = hasMap ? '已校准（三姿态映射）' : '已校准（三姿态；映射≈单位阵）';
+  }
+  el.style.color = (done || hasMap) ? '#3fb950' : '#8b949e';
+}
 if (!localStorage.getItem('att_cal_done')) { openCal(); }
+updateCalStat();
 
 render();
 
