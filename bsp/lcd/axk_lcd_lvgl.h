@@ -3,6 +3,9 @@
  * @brief   LVGL v9 显示端口（视频面板 DIRECT 双帧）
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-10
+ *
+ * 本文件只做「显示 <-> LVGL」的胶水：像素格式、帧缓冲、flush 提交与帧所有权。
+ * 界面内容放在 app/ui，不在这里。
  */
 #ifndef AXK_LCD_LVGL_H
 #define AXK_LCD_LVGL_H
@@ -14,16 +17,22 @@ extern "C" {
 #endif
 
 /**
- * @brief 初始化 LVGL 并接管屏（内部创建渲染任务）
+ * @brief 初始化 LVGL 与显示端口（不创建渲染任务）
  *
- * @return int32_t 0 成功；负数为失败原因
- *              - -1: 屏对象不可用
- *              - -2: 帧缓冲尺寸与 LVGL 行对齐不一致
- *              - -3: LVGL 显示创建失败
- *              - -4: 渲染任务创建失败
- * @note 必须先调用 axk_lcd_display_init()；本函数返回后 LVGL 在独立任务里跑 lv_task_handler。
+ * @return int32_t 0 成功
+ *              - -1: 屏对象不可用或未就绪
+ *              - -2: LVGL 行对齐与紧密排布不一致
+ *              - -3: 信号量 / LVGL 显示创建失败
+ * @note 调用顺序：axk_lcd_display_init -> axk_lcd_lvgl_init -> axk_ui_init -> axk_lcd_lvgl_task_start
  */
-int32_t axk_lcd_lvgl_start(void);
+int32_t axk_lcd_lvgl_init(void);
+
+/**
+ * @brief 启动 LVGL 渲染任务
+ *
+ * @return int32_t 0 成功；-4 任务创建失败
+ */
+int32_t axk_lcd_lvgl_task_start(void);
 
 #ifdef __cplusplus
 }

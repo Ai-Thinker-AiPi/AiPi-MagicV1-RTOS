@@ -4,11 +4,11 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-10
  *
- * 结构照 SDK 的 lv_port_disp_default_video.c（本项目屏是自有模块，不走 CONFIG_DISPLAY_DEFAULT）：
+ * 结构照 SDK 的 lv_port_disp_default_video.c（本项目屏是自有 CO5300 模块，不接 CONFIG_DISPLAY_DEFAULT）：
  *   - LVGL 以 LV_DISPLAY_RENDER_MODE_DIRECT 直接渲染进整帧缓冲
- *   - 只有一次刷新的「最后一个 flush」提交整帧，其余 flush 直接 ready
- *   - 提交前把 s_outstanding 置位；FIRST / RETIRED 事件才算完成（VSYNC 不算）
- *   - flush_wait 里等完成再让 LVGL 复用旧帧，避免写正在扫描的缓冲
+ *   - 一次刷新里只有最后一个 flush 提交整帧，其余 flush 直接 ready
+ *   - 提交前置 outstanding；FIRST / RETIRED 才代表帧完成（VSYNC 不算）
+ *   - flush_wait 里等完成，避免 LVGL 复用正在扫描的帧
  */
 #include "bflb_core.h"
 #include "bflb_mtimer.h"
@@ -23,13 +23,13 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 
-/** @brief LVGL 渲染任务栈与周期 */
-#define AXK_LVGL_TASK_STACK   (8U * 1024U)
-#define AXK_LVGL_PERIOD_MS    5U
-#define AXK_LVGL_WAIT_MS      500U
+/** @brief 渲染任务栈与周期 */
+#define AXK_LVGL_TASK_STACK  (8U * 1024U)
+#define AXK_LVGL_PERIOD_MS   5U
+#define AXK_LVGL_WAIT_MS     500U
 
 /** @brief 每帧字节数（460*460*2，向上取到 64 字节整数倍：DPU 要求帧地址 64 字节对齐） */
-#define AXK_LVGL_FRAME_BYTES  ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
+#define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
 
 __attribute__((section(".psram_noinit"), aligned(64)))
 static uint8_t s_lvgl_frames[2][AXK_LVGL_FRAME_BYTES];
@@ -38,10 +38,6 @@ static display_t *s_lvgl_disp;
 static lv_display_t *s_lvgl_display;
 static volatile bool s_lvgl_outstanding;
 static SemaphoreHandle_t s_lvgl_flip_sem;
-static uint32_t s_lvgl_tick;
-
-static lv_obj_t *s_lvgl_counter_label;
-static lv_obj_t *s_lvgl_bar;
 
 /**
  * @brief LVGL tick 回调
@@ -60,7 +56,6 @@ static uint32_t axk_lvgl_tick_cb(void)
  * @param[in] event   事件
  * @param[in] ctx     未使用
  * @return void
- * @note 只有 FIRST / RETIRED 表示帧完成；VSYNC 只是帧边界。
  */
 static void axk_lvgl_disp_event_cb(display_t *display, const display_event_t *event, void *ctx)
 {
@@ -96,7 +91,7 @@ static void axk_lvgl_wait_flip(void)
 }
 
 /**
- * @brief LVGL flush：DIRECT 模式下只有最后一个区段提交整帧
+ * @brief LVGL flush：DIRECT 模式只有最后一个区段提交整帧
  *
  * @param[in] disp    LVGL 显示
  * @param[in] area    脏区（DIRECT 模式忽略）
@@ -145,53 +140,6 @@ static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 }
 
 /**
- * @brief 定时器回调：刷新界面上的计数与进度条
- *
- * @param[in] timer LVGL 定时器
- * @return void
- */
-static void axk_lvgl_ui_timer_cb(lv_timer_t *timer)
-{
-    char text[32];
-
-    (void)timer;
-
-    s_lvgl_tick++;
-    lv_snprintf(text, sizeof(text), "tick: %u", (unsigned)s_lvgl_tick);
-    lv_label_set_text(s_lvgl_counter_label, text);
-    lv_bar_set_value(s_lvgl_bar, (int32_t)(s_lvgl_tick % 101U), LV_ANIM_OFF);
-}
-
-/**
- * @brief 建一个最小可验证界面（标题 + 计数 + 进度条）
- *
- * @return void
- */
-static void axk_lvgl_build_ui(void)
-{
-    lv_obj_t *screen = lv_screen_active();
-    lv_obj_t *title;
-
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101010U), LV_PART_MAIN);
-
-    title = lv_label_create(screen);
-    lv_label_set_text(title, "AiPi-MagicV1  AMOLED 460x460");
-    lv_obj_set_style_text_color(title, lv_color_hex(0x00FF88U), LV_PART_MAIN);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
-
-    s_lvgl_counter_label = lv_label_create(screen);
-    lv_label_set_text(s_lvgl_counter_label, "tick: 0");
-    lv_obj_set_style_text_color(s_lvgl_counter_label, lv_color_white(), LV_PART_MAIN);
-    lv_obj_align(s_lvgl_counter_label, LV_ALIGN_CENTER, 0, -30);
-
-    s_lvgl_bar = lv_bar_create(screen);
-    lv_obj_set_size(s_lvgl_bar, 360, 24);
-    lv_obj_align(s_lvgl_bar, LV_ALIGN_CENTER, 0, 40);
-    lv_bar_set_range(s_lvgl_bar, 0, 100);
-    lv_bar_set_value(s_lvgl_bar, 0, LV_ANIM_OFF);
-}
-
-/**
  * @brief LVGL 渲染任务
  *
  * @param[in] param 未使用
@@ -207,7 +155,7 @@ static void axk_lvgl_task(void *param)
     }
 }
 
-int32_t axk_lcd_lvgl_start(void)
+int32_t axk_lcd_lvgl_init(void)
 {
     display_info_t info;
     uint32_t stride;
@@ -216,8 +164,11 @@ int32_t axk_lcd_lvgl_start(void)
     if (s_lvgl_disp == NULL) {
         return -1;
     }
-
     if (display_get_info(s_lvgl_disp, &info) != 0) {
+        return -1;
+    }
+    if ((info.state != DISPLAY_STATE_READY) || (info.kind != DISPLAY_KIND_FB)) {
+        AXK_LOGE("[lvgl] display not ready: state=%d kind=%d", (int)info.state, (int)info.kind);
         return -1;
     }
 
@@ -252,14 +203,19 @@ int32_t axk_lcd_lvgl_start(void)
                            LV_DISPLAY_RENDER_MODE_DIRECT);
     (void)display_set_callback(s_lvgl_disp, axk_lvgl_disp_event_cb, NULL);
 
-    axk_lvgl_build_ui();
-    (void)lv_timer_create(axk_lvgl_ui_timer_cb, 200U, NULL);
+    AXK_LOGI("[lvgl] v%d.%d.%d port ready, %dx%d, frames %u B", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
+             LVGL_VERSION_PATCH, (int)info.width, (int)info.height, (unsigned)AXK_LVGL_FRAME_BYTES);
+    return 0;
+}
 
+int32_t axk_lcd_lvgl_task_start(void)
+{
+    if (s_lvgl_display == NULL) {
+        return -4;
+    }
     if (xTaskCreate(axk_lvgl_task, "axk_lvgl", AXK_LVGL_TASK_STACK, NULL, configMAX_PRIORITIES - 2U, NULL) != pdPASS) {
         return -4;
     }
 
-    AXK_LOGI("[lvgl] v%d.%d.%d on %dx%d, 2 frames of %u bytes", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
-             LVGL_VERSION_PATCH, (int)info.width, (int)info.height, (unsigned)AXK_LVGL_FRAME_BYTES);
     return 0;
 }

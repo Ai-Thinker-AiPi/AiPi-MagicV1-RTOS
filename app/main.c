@@ -34,6 +34,7 @@
 #include "axk_imu.h"
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
+#include "axk_ui.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -181,9 +182,15 @@ static int32_t run_os_boot_task(void *arg)
 
         AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
         if (lcd_ret == 0) {
-            int32_t lv_ret = axk_lcd_lvgl_start();
+            int32_t lv_ret = axk_lcd_lvgl_init();
 
-            AXK_LOGI("[lvgl] start %s (ret=%d)", (lv_ret == 0) ? "ok" : "FAIL", (int)lv_ret);
+            AXK_LOGI("[lvgl] port init %s (ret=%d)", (lv_ret == 0) ? "ok" : "FAIL", (int)lv_ret);
+            if (lv_ret == 0) {
+                int32_t ui_ret = axk_ui_init();
+
+                AXK_LOGI("[ui] init %s (ret=%d)", (ui_ret == 0) ? "ok" : "FAIL", (int)ui_ret);
+                (void)axk_lcd_lvgl_task_start();
+            }
         }
     }
 

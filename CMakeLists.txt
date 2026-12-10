@@ -63,3 +63,7 @@ add_subdirectory(app/boot)
 sdk_add_include_directories(${BL_SDK_BASE}/bsp/common/display)
 add_subdirectory(bsp/lcd)
 add_subdirectory(bsp/touch)
+
+# 界面层（LVGL 控件），只依赖 lvgl.h
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui)
+target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c)
