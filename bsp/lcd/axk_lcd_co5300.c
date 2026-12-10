@@ -15,6 +15,7 @@
 
 #include "panel/dcs/display_panel_dcs.h"
 
+#include "axk/common/axk_log.h"
 #include "axk_lcd_co5300.h"
 
 static struct bflb_device_s *s_axk_lcd_gpio;
@@ -35,9 +36,10 @@ static int32_t axk_lcd_gpio_init(void)
         return -1;
     }
 
-    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
-    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
-    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN, GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN, GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    /* IO44 在 Core 板网表里没有对应使能网络（VCI_EN 这个网不存在），保持不驱动 */
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_0);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_TE, GPIO_INPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
 
@@ -60,10 +62,15 @@ int32_t axk_lcd_power_on(void)
     bflb_mtimer_delay_ms(AXK_LCD_VBAT_DELAY_MS);
     bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
     bflb_mtimer_delay_ms(AXK_LCD_PWR_DELAY_MS);
-    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN);
     bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
 
     axk_lcd_reset();
+
+
+    AXK_LOGI("[lcd] pins vbat_en=%d power_en=%d rst=%d",
+             (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN),
+             (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN),
+             (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_RST));
 
     return 0;
 }
@@ -74,9 +81,13 @@ void axk_lcd_reset(void)
         return;
     }
 
+    /* 开漏模拟：GPIO48 同其他 >=32 的脚一样拉不高（写高位寄存器组不生效），
+     * 所以「驱动低」用输出模式，「放开为高」靠上拉 —— 输入+上拉实测能读到 1。 */
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_3);
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
     bflb_mtimer_delay_ms(AXK_LCD_RST_LOW_MS);
-    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
+
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
     bflb_mtimer_delay_ms(AXK_LCD_RST_WAIT_MS);
 }
 
@@ -100,12 +111,13 @@ void axk_lcd_power_off(void)
 static const display_dcs_cmd_t s_axk_lcd_co5300_init[] = {
     DISPLAY_DCS(0xFE, 0, 0x00),                         /* 选页 0 */
     DISPLAY_DCS(0x53, 0, 0x20),                         /* 亮度控制块使能 */
-    DISPLAY_DCS(0x51, 0, 0x00),                         /* 亮度 0，点亮后再调 */
+    DISPLAY_DCS(0x51, 0, 0xFF),                         /* 亮度拉满：AMOLED 无背光，0x00 就是全黑 */
     DISPLAY_DCS(0x63, 0, 0xFF),
     DISPLAY_DCS(0x2A, 0, 0x00, 0x0A, 0x01, 0xD5),       /* 列 10..469 */
     DISPLAY_DCS(0x2B, 0, 0x00, 0x00, 0x01, 0xCB),       /* 行 0..459 */
     DISPLAY_DCS0(0x11, 120),                            /* Sleep Out，等 120 ms */
     DISPLAY_DCS0(0x29, 0),                              /* Display On */
+    DISPLAY_DCS(0x51, 20, 0xFF),                        /* 点亮后再写一次亮度，避免被 0x29 复位 */
 };
 
 /* 只支持 MIPI-DSI 低功耗命令通道；colmod 依次为 RGB565(0x55)、RGB888(0x77) */
