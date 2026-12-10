@@ -17,6 +17,16 @@
 #include "axk/common/axk_log.h"
 #include "axk_lvgl_dma2d.h"
 
+/** @brief 小于该像素数的位图交给软件渲染（SW 侧是逐行 memcpy，更快） */
+#ifndef AXK_DMA2D_MIN_AREA_PX
+#define AXK_DMA2D_MIN_AREA_PX (256 * 256)
+#endif
+
+/** @brief 是否接管实色填充（FILL 语义目前只有反汇编证据，默认关闭） */
+#ifndef AXK_DMA2D_CLAIM_FILL
+#define AXK_DMA2D_CLAIM_FILL 0
+#endif
+
 typedef struct {
     lv_draw_unit_t base;
 } axk_dma2d_unit_t;
@@ -91,10 +101,12 @@ static int32_t axk_dma2d_evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *tas
 {
     (void)draw_unit;
 
+#if AXK_DMA2D_CLAIM_FILL
     if (task->type == LV_DRAW_TASK_TYPE_FILL) {
         lv_draw_fill_dsc_t *f = (lv_draw_fill_dsc_t *)task->draw_dsc;
 
-        if ((f->opa < LV_OPA_MAX) || (f->radius != 0)) {
+        /* 渐变矩形不能平涂；FILL 语义（1x1 源零步进）目前只有反汇编证据，默认不接管 */
+        if ((f->opa < LV_OPA_MAX) || (f->radius != 0) || (f->grad.dir != LV_GRAD_DIR_NONE)) {
             return 0;
         }
         if (f->base.layer->color_format != LV_COLOR_FORMAT_RGB565) {
@@ -104,6 +116,7 @@ static int32_t axk_dma2d_evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *tas
         task->preference_score = 0;
         return 0;
     }
+#endif
 
     if (task->type != LV_DRAW_TASK_TYPE_IMAGE) {
         return 0;
@@ -133,6 +146,16 @@ static int32_t axk_dma2d_evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *tas
     if (lv_image_src_get_type(dsc->src) != LV_IMAGE_SRC_VARIABLE) {
         return 0;
     }
+    if (dsc->colorkey != NULL) {
+        return 0;
+    }
+    if ((dsc->header.flags & LV_IMAGE_FLAGS_COMPRESSED) != 0U) {
+        return 0;
+    }
+    /* 小块位图 SW 的 memcpy 更快：低于阈值一律让给软件 */
+    if ((lv_area_get_width(&task->area) * lv_area_get_height(&task->area)) < AXK_DMA2D_MIN_AREA_PX) {
+        return 0;
+    }
 
     task->preferred_draw_unit_id = (int8_t)draw_unit->idx;
     task->preference_score = 0;
@@ -142,6 +165,15 @@ static int32_t axk_dma2d_evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *tas
 /**
  * @brief 执行任务：DMA2D 拷贝一张位图
  */
+/**
+ * @brief 把任务标记为已完成（拿不到资源时也不能交回 IDLE，否则 LVGL 会永久自旋）
+ */
+static void axk_dma2d_finish(lv_draw_task_t *t)
+{
+    t->state = LV_DRAW_TASK_STATE_FINISHED;
+    lv_draw_dispatch_request();
+}
+
 static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
 {
     lv_draw_task_t *t = lv_draw_get_available_task(layer, NULL, (uint8_t)draw_unit->idx);
@@ -154,11 +186,17 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
     if (t->type == LV_DRAW_TASK_TYPE_FILL) {
         lv_draw_fill_dsc_t *f = (lv_draw_fill_dsc_t *)t->draw_dsc;
 
-        if (!lv_area_intersect(&clipped, &t->area, &t->clip_area)) {
-            return LV_DRAW_UNIT_IDLE;
+        if (!lv_area_intersect(&clipped, &t->area, &t->clip_area) || (lv_draw_layer_alloc_buf(layer) == NULL)) {
+            axk_dma2d_finish(t);
+            return 1;
         }
 
         void *base = lv_draw_layer_go_to_xy(layer, 0, 0);
+
+        if (base == NULL) {
+            axk_dma2d_finish(t);
+            return 1;
+        }
         int32_t dxf = clipped.x1 - layer->buf_area.x1;
         int32_t dyf = clipped.y1 - layer->buf_area.y1;
         int32_t wf = lv_area_get_width(&clipped);
@@ -208,19 +246,31 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
     /* 目标基址用「层缓冲原点」，偏移只通过 dst_x_start/dst_y_start 传一次，
      * 否则 go_to_xy 已经把 dest 指到目标点，再传 dx/dy 就是双重偏移（会留下与头部同色的尾巴）。 */
     void *layer_base = lv_draw_layer_go_to_xy(layer, 0, 0);
+
+    if (layer_base == NULL) {
+        axk_dma2d_finish(t);
+        return 1;
+    }
+
     int32_t dx = clipped.x1 - layer->buf_area.x1;
     int32_t dy = clipped.y1 - layer->buf_area.y1;
     int32_t w = lv_area_get_width(&clipped);
     int32_t h = lv_area_get_height(&clipped);
-    uint32_t dst_stride = (uint32_t)(lv_area_get_width(&layer->buf_area));
-    uint32_t src_stride = img->header.stride / 2U;
+    /* 行跨度取「层缓冲的真实 stride」，不是区域宽度；src 偏移按裁剪补齐 */
+    uint32_t dst_stride = (layer->draw_buf != NULL) ? (layer->draw_buf->header.stride / 2U)
+                                                    : (uint32_t)(lv_area_get_width(&layer->buf_area));
+    uint32_t src_stride = (dsc->header.stride != 0U) ? (dsc->header.stride / 2U) : (uint32_t)w;
+    int32_t src_off_x = clipped.x1 - t->area.x1;
+    int32_t src_off_y = clipped.y1 - t->area.y1;
+    const uint8_t *src_px = img->data + ((uint32_t)src_off_y * ((dsc->header.stride != 0U) ? dsc->header.stride : (uint32_t)w * 2U)) +
+                            (uint32_t)src_off_x * 2U;
     int32_t row;
 
     t->state = LV_DRAW_TASK_STATE_IN_PROGRESS;
     t->draw_unit = draw_unit;
 
     /* 源：CPU 可能刚写过（LVGL 生成的图），先写回 PSRAM 供 DMA 读 */
-    bflb_l1c_dcache_clean_range((void *)img->data, (uint32_t)img->header.stride * img->header.h);
+    bflb_l1c_dcache_clean_range((void *)src_px, ((uint32_t)(h - 1) * src_stride + (uint32_t)w) * 2U);
 
     /* 目标：按行写回/失效，避免整帧操作（跨度不是连续的，不能一次 clean 整个矩形） */
     for (row = 0; row < h; row++) {
@@ -229,7 +279,7 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
         bflb_l1c_dcache_clean_range(line, (uint32_t)w * 2U);
     }
 
-    axk_dma2d_copy((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)img->data, src_stride, w, h, dx, dy,
+    axk_dma2d_copy((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)src_px, src_stride, w, h, dx, dy,
                    DMA2D_IMAGE_TRANSLATE);
 
     for (row = 0; row < h; row++) {

@@ -18,8 +18,9 @@ static uint32_t s_ui_tick;
 
 
 /** @brief 64x64 RGB565 测试图（渐变格子），用于验证 DMA2D 拷贝与动画重绘 */
-#define AXK_UI_IMG_W 64
-#define AXK_UI_IMG_H 64
+#define AXK_UI_IMG_W 160
+#define AXK_UI_IMG_H 160
+__attribute__((section(".psram_noinit"), aligned(64)))
 static uint16_t s_ui_img_pixels[AXK_UI_IMG_W * AXK_UI_IMG_H];
 static lv_image_dsc_t s_ui_img;
 static lv_obj_t *s_ui_img_obj;
@@ -57,7 +58,7 @@ static void axk_ui_build_image(lv_obj_t *parent)
     s_ui_img_obj = lv_image_create(parent);
     lv_image_set_src(s_ui_img_obj, &s_ui_img);
     s_ui_img_x = 8;
-    lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 20);
+    lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 150);
 
     bar = s_ui_bar; /* 已有进度条保持不动 */
     (void)bar;
@@ -71,10 +72,10 @@ static void axk_ui_img_timer_cb(lv_timer_t *timer)
     (void)timer;
 
     s_ui_img_x += 4;
-    if (s_ui_img_x > 380) {
+    if (s_ui_img_x > 280) {
         s_ui_img_x = 8;
     }
-    lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 20);
+    lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 150);
 }
 
 /**
