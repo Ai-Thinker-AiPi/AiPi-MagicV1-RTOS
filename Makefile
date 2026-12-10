@@ -52,14 +52,22 @@ preflight:
 # 注意 BAUDRATE 必须等于固件控制台速率（OTA 由固件应答）；为 ISP 降速重试时（如 921600）
 # 不要在同一轮里接着跑 ota，跑完再改回来。
 
+# 刷写/OTA 前先释放串口：Seahi Serial 的面板会独占 /dev/ttyUSB* /dev/ttyACM*，
+# 否则 make ota 会报 could not open port，make flash 会报 IMG LOAD HANDSHAKE FAIL。
+serial-release:
+	$(PYTHON) tools/serial_release.py
+
 # UART OTA：不按 BOOT，直接升级当前运行中的固件
 # 先按默认板编译再升级，避免下发旧镜像
-ota:
+ota: serial-release
 	$(MAKE) CHIP=bl618dg BOARD=board/magicv1 build
 	$(PYTHON) tools/axk_ota.py --port $(COMX) --baud $(BAUDRATE) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
 .PHONY: ota
 
 # UART OTA 说明：make ota 不需要 BOOT，脚本在 tools/axk_ota.py
+
+# ISP 烧写同样先释放串口（flash 目标由 SDK 的 project.build 定义，这里补依赖）
+flash: serial-release
 
 # 板子姿态本地预览：浏览器打开 http://127.0.0.1:8090
 attitude:

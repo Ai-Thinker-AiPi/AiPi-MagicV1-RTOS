@@ -124,3 +124,25 @@ make CHIP=bl618dg BOARD=board/magicv1 PYTHON=python3
 
 切换分区表必须用 `make flash`（ISP，写 0xE000/0xF000 的分区表），之后 `make ota` 才会落到另一个 bank。
 实测：`make flash COMX=/dev/ttyACM0` → `Verification succeeded`；随后 `make ota COMX=/dev/ttyACM0` → PASS 并成功切 bank 启动。
+
+## 刷写前释放串口（重要）
+
+Seahi Serial 的 WSL 面板会**独占** `/dev/ttyUSB*` / `/dev/ttyACM*`，面板开着时：
+
+- `make ota` → `could not open port /dev/ttyUSB0`（端口被占）
+- `make flash` → `IMG LOAD HANDSHAKE FAIL`（握手包被面板吞掉）
+
+因此 `make ota` 与 `make flash` 现在都以 `serial-release` 为前置依赖，自动调用
+`tools/serial_release.py` 关闭面板：
+
+```bash
+make ota   COMX=/dev/ttyUSB0   # 自动先释放串口
+make flash COMX=/dev/ttyACM0   # 同上
+```
+
+也可单独执行：
+
+```bash
+python3 tools/serial_release.py            # 自动探测端点（支持 /mnt/c、/mnt/d 等）
+python3 tools/serial_release.py --url URL  # 显式指定 MCP 端点
+```
