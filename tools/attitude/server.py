@@ -13,9 +13,8 @@ import re
 import serial
 
 STATE = {"x": 0.0, "y": 0.0, "z": 0.0, "seq": 0}
-# 端口开着但长时间没有任何输出就认为板子卡死；正常启动时 bench 会每 5 s 打一行
-IDLE_RESET_S = 30.0
-READ_RETRY = 5
+# 端口开着但长时间没有任何输出就认为板子卡死；正常启动时 bench 会每 5 s 打一行；阈值要盖住上电后 ~43 s 的 bench
+IDLE_RESET_S = 90.0
 LOCK = threading.Lock()
 HERE = None
 
@@ -32,22 +31,27 @@ def resolve_port(preferred):
 
 
 def open_serial(port, baud):
-    """按固定参数打开端口（DTR/RTS 保持不置位，避免一开就复位）。"""
+    """按固定参数打开端口。
+
+    DTR 必须拉高：这块板子的 CH340 自动复位电路是 **DTR 低电平 = 按住复位**，
+    实测 dtr=False 时板子一个字都不输出，dtr=True 才正常跑（v1 里为了“别一开就
+    复位”写了 dtr=False，结果是把板子按在复位里，很隐蔽）。
+    """
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = baud
     ser.timeout = 1.0
-    ser.dtr = False
+    ser.dtr = True
     ser.rts = False
     ser.open()
     return ser
 
 
 def pulse_reset(ser):
-    """给板子一个确定的 DTR 边沿：卡死在 CDC 写里的固件只有这样才回得来。"""
-    ser.dtr = True
-    time.sleep(0.15)
+    """复位脉冲：DTR 拉低（按住复位）再放开（恢复运行）。"""
     ser.dtr = False
+    time.sleep(0.25)
+    ser.dtr = True
 
 
 def serial_reader(port, baud):
@@ -56,7 +60,7 @@ def serial_reader(port, baud):
     两类实测故障：
       1. 拔插 / 被别的进程碰一下：pyserial 抛
          "device reports readiness to read but returned no data"，重开端口即可；
-      2. 端口还在、板子已经卡死：一个字都不来，重开也没用，必须 DTR 复位。
+      2. 端口还在、板子已经卡死：长时间一个字都不来，重开也没用，必须 DTR 复位。
     """
     need_reset = False
     last_port = None
@@ -85,19 +89,16 @@ def serial_reader(port, baud):
                 print(f"serial dtr pulse failed: {exc}", flush=True)
 
         last_rx = time.monotonic()
-        retries = 0
         try:
             while True:
                 try:
-                    line = ser.readline().decode("utf-8", "ignore").strip()
-                except Exception as exc:  # noqa: BLE001 - 复位后的瞬时错误
-                    retries += 1
-                    if retries > READ_RETRY:
+                    raw = ser.readline()
+                except Exception:  # noqa: BLE001 - 伪唤醒：设备还在就继续读
+                    if not os.path.exists(real):
                         raise
-                    print(f"serial read retry {retries}: {exc}", flush=True)
-                    time.sleep(0.5)
+                    time.sleep(0.05)
                     continue
-                retries = 0
+                line = raw.decode("utf-8", "ignore").strip()
                 if line:
                     last_rx = time.monotonic()
                 m = re.search(r"#imu\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)", line)
