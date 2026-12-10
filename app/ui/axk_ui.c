@@ -245,6 +245,33 @@ int32_t axk_ui_init(void)
     lv_obj_clean(screen);
     lv_demo_widgets();
     AXK_LOGI("[ui] official lv_demo_widgets started");
+    {
+        lv_obj_t *act = lv_screen_active();
+
+        extern lv_obj_t *tv;
+
+        AXK_LOGI("[ui] active screen=%p children=%u size=%dx%d", act,
+                 (unsigned)lv_obj_get_child_count(act),
+                 (int)lv_obj_get_width(act), (int)lv_obj_get_height(act));
+
+        if (tv != NULL) {
+            AXK_LOGI("[ui] tv=%p kids=%u tabs=%u pos=%d,%d size=%dx%d", tv, (unsigned)lv_obj_get_child_count(tv),
+                     (unsigned)lv_tabview_get_tab_count(tv), (int)lv_obj_get_x(tv), (int)lv_obj_get_y(tv),
+                     (int)lv_obj_get_width(tv), (int)lv_obj_get_height(tv));
+            {
+                lv_obj_t *tb = lv_tabview_get_tab_bar(tv);
+                lv_obj_t *tab0 = lv_tabview_get_content(tv);
+
+                AXK_LOGI("[ui] tv hidden=%d bg_opa=%d border=%d | tabbar=%p kids=%u size=%dx%d | tab0=%p kids=%u",
+                         (int)lv_obj_has_flag(tv, LV_OBJ_FLAG_HIDDEN),
+                         (int)lv_obj_get_style_bg_opa(tv, LV_PART_MAIN),
+                         (int)lv_obj_get_style_border_width(tv, LV_PART_MAIN), tb,
+                         (tb != NULL) ? (unsigned)lv_obj_get_child_count(tb) : 0U, (tb != NULL) ? (int)lv_obj_get_width(tb) : -1,
+                         (tb != NULL) ? (int)lv_obj_get_height(tb) : -1, tab0,
+                         (tab0 != NULL) ? (unsigned)lv_obj_get_child_count(tab0) : 0U);
+            }
+        }
+    }
     return 0;
 #endif
 

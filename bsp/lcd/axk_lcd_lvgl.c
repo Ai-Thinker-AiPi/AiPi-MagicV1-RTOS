@@ -239,8 +239,10 @@ int32_t axk_lcd_lvgl_init(void)
     lv_display_set_color_format(s_lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
+    /* FULL 模式：每次刷新都整屏重绘到当前缓冲，两块缓冲内容因此始终完整；
+     * DIRECT 模式只重绘脏区，两块缓冲会各自积累不同内容，切换时会露出陈旧像素。 */
     lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
-                           LV_DISPLAY_RENDER_MODE_DIRECT);
+                           LV_DISPLAY_RENDER_MODE_FULL);
     (void)display_set_callback(s_lvgl_disp, axk_lvgl_disp_event_cb, NULL);
 
     AXK_LOGI("[lvgl] v%d.%d.%d port ready (SDK model, no pump), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
