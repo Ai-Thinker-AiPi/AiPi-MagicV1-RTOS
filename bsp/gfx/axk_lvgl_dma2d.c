@@ -135,23 +135,37 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
     }
 
     const lv_image_dsc_t *img = (const lv_image_dsc_t *)dsc->src;
-    void *dest = lv_draw_layer_go_to_xy(layer, clipped.x1 - layer->buf_area.x1, clipped.y1 - layer->buf_area.y1);
+    /* 目标基址用「层缓冲原点」，偏移只通过 dst_x_start/dst_y_start 传一次，
+     * 否则 go_to_xy 已经把 dest 指到目标点，再传 dx/dy 就是双重偏移（会留下与头部同色的尾巴）。 */
+    void *layer_base = lv_draw_layer_go_to_xy(layer, 0, 0);
+    int32_t dx = clipped.x1 - layer->buf_area.x1;
+    int32_t dy = clipped.y1 - layer->buf_area.y1;
     int32_t w = lv_area_get_width(&clipped);
     int32_t h = lv_area_get_height(&clipped);
     uint32_t dst_stride = (uint32_t)(lv_area_get_width(&layer->buf_area));
     uint32_t src_stride = img->header.stride / 2U;
-
-    /* CPU 写过的行要先写回，DMA 直接读 PSRAM；目标区写回后再让 DMA 覆盖 */
-    bflb_l1c_dcache_clean_range((void *)img->data, (uint32_t)img->header.stride * img->header.h);
-    bflb_l1c_dcache_clean_range(dest, dst_stride * 2U * (uint32_t)(layer->buf_area.y2 - layer->buf_area.y1 + 1));
+    int32_t row;
 
     t->state = LV_DRAW_TASK_STATE_IN_PROGRESS;
     t->draw_unit = draw_unit;
 
-    axk_dma2d_copy((uint32_t)(uintptr_t)dest, dst_stride, (uint32_t)(uintptr_t)img->data, src_stride, w, h,
-                   clipped.x1 - layer->buf_area.x1, clipped.y1 - layer->buf_area.y1);
+    /* 源：CPU 可能刚写过（LVGL 生成的图），先写回 PSRAM 供 DMA 读 */
+    bflb_l1c_dcache_clean_range((void *)img->data, (uint32_t)img->header.stride * img->header.h);
 
-    bflb_l1c_dcache_invalidate_range(dest, dst_stride * 2U * (uint32_t)(layer->buf_area.y2 - layer->buf_area.y1 + 1));
+    /* 目标：按行写回/失效，避免整帧操作（跨度不是连续的，不能一次 clean 整个矩形） */
+    for (row = 0; row < h; row++) {
+        void *line = (uint8_t *)layer_base + (((uint32_t)(dy + row) * dst_stride) + (uint32_t)dx) * 2U;
+
+        bflb_l1c_dcache_clean_range(line, (uint32_t)w * 2U);
+    }
+
+    axk_dma2d_copy((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)img->data, src_stride, w, h, dx, dy);
+
+    for (row = 0; row < h; row++) {
+        void *line = (uint8_t *)layer_base + (((uint32_t)(dy + row) * dst_stride) + (uint32_t)dx) * 2U;
+
+        bflb_l1c_dcache_invalidate_range(line, (uint32_t)w * 2U);
+    }
 
     s_blits++;
     t->state = LV_DRAW_TASK_STATE_FINISHED;
