@@ -1485,7 +1485,7 @@
 
 #if LV_USE_DEMO_BENCHMARK
     /** Use fonts where bitmaps are aligned 16 byte and has Nx16 byte stride */
-#define LV_DEMO_BENCHMARK_ALIGNED_FONTS 0
+#define LV_DEMO_BENCHMARK_ALIGNED_FONTS 1
 #endif
 
 /** Render test for each primitive.

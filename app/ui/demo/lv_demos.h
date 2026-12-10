@@ -27,6 +27,11 @@ struct _lv_demo_args {
  */
 void lv_demo_args_init(lv_demo_args_t *args);
 
+/* benchmark 内部会调用 widgets demo，需要其声明 */
+#if LV_USE_DEMO_WIDGETS
+#include "widgets/lv_demo_widgets.h"
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -156,6 +156,7 @@ static void axk_lvgl_task(void *param)
         static uint32_t s_busy_us;
         static uint32_t s_win_start_us;
         static uint32_t s_wakes;
+        static uint32_t s_prev_ok;
         uint32_t t0 = (uint32_t)bflb_mtimer_get_time_us();
         uint32_t next_ms;
 
@@ -172,9 +173,15 @@ static void axk_lvgl_task(void *param)
                 uint32_t now = (uint32_t)bflb_mtimer_get_time_us();
                 uint32_t win = now - s_win_start_us;
 
-                AXK_LOGI("[lvgl] render duty=%u%% busy=%uus wakes=%u win=%uus",
-                         (unsigned)((s_busy_us * 100U) / (win ? win : 1U)), (unsigned)s_busy_us, (unsigned)s_wakes,
-                         (unsigned)win);
+                {
+                    uint32_t flips = (uint32_t)s_cnt_flip_ok - s_prev_ok;
+                    uint32_t fps = (uint32_t)(((uint64_t)flips * 1000000ULL) / (win ? win : 1U));
+
+                    AXK_LOGI("[lvgl] render duty=%u%% busy=%uus wakes=%u fps=%u flips=%u win=%uus",
+                             (unsigned)((s_busy_us * 100U) / (win ? win : 1U)), (unsigned)s_busy_us, (unsigned)s_wakes,
+                             (unsigned)fps, (unsigned)flips, (unsigned)win);
+                    s_prev_ok = s_cnt_flip_ok;
+                }
                 s_busy_us = 0U;
                 s_wakes = 0U;
                 s_win_start_us = now;

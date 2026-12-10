@@ -73,9 +73,11 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_dma2d.c
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark)
 target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demo_stress.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demos.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/lv_demo_benchmark.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/img_benchmark_avatar.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/img_benchmark_lvgl_logo_argb.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/img_benchmark_lvgl_logo_rgb.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_12_aligned.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_14_aligned.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_16_aligned.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_18_aligned.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_20_aligned.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_24_aligned.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/benchmark/assets/lv_font_benchmark_montserrat_26_aligned.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_analytics.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_components.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_profile.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_shop.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_clothes.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_demo_widgets_avatar.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_demo_widgets_needle.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_lvgl_logo.c)
 # 刷屏压力 demo
-target_compile_definitions(app PRIVATE AXK_UI_DEMO_STRESS=1)
+target_compile_definitions(app PRIVATE AXK_UI_DEMO_BENCHMARK=1)

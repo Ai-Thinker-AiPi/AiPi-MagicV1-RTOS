@@ -9,6 +9,7 @@
 #include "axk/common/axk_log.h"
 #include "lv_demo_stress.h"
 #include "lv_demo_widgets.h"
+#include "lv_demo_benchmark.h"
 #include "axk_lcd_co5300.h"
 #include "axk_ui.h"
 
@@ -241,6 +242,13 @@ int32_t axk_ui_init(void)
     }
 
     /* demo 模式：必须在创建任何自有对象之前切换，否则会盖在 demo 上面 */
+#if defined(AXK_UI_DEMO_BENCHMARK) && (AXK_UI_DEMO_BENCHMARK == 1)
+    lv_obj_clean(screen);
+    lv_demo_benchmark();
+    AXK_LOGI("[ui] official lv_demo_benchmark started");
+    return 0;
+#endif
+
 #if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
     lv_obj_clean(screen);
     lv_demo_widgets();
