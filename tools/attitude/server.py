@@ -5,41 +5,80 @@ import json
 import os
 import threading
 import time
-from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import re
 import serial
 
 STATE = {"x": 0.0, "y": 0.0, "z": 0.0, "seq": 0}
+# 端口开着但长时间没有任何输出就认为板子卡死；正常启动时 bench 会每 5 s 打一行
+IDLE_RESET_S = 30.0
+READ_RETRY = 5
 LOCK = threading.Lock()
 HERE = None
 
 
-def serial_reader(port, baud):
-    """串口读线程：打不开就等一会重试，读到一半断了也重连。
+def open_serial(port, baud):
+    """按固定参数打开端口（DTR/RTS 保持不置位，避免一开就复位）。"""
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 1.0
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
 
-    实测：设备复位或被别的进程碰一下，pyserial 会抛
-    "device reports readiness to read but returned no data"，
-    此时必须重开端口，否则页面会永远停在最后一帧。
+
+def pulse_reset(ser):
+    """给板子一个确定的 DTR 边沿：卡死在 CDC 写里的固件只有这样才回得来。"""
+    ser.dtr = True
+    time.sleep(0.15)
+    ser.dtr = False
+
+
+def serial_reader(port, baud):
+    """串口读线程：掉线重连 + 静默卡死自动复位。
+
+    两类实测故障：
+      1. 拔插 / 被别的进程碰一下：pyserial 抛
+         "device reports readiness to read but returned no data"，重开端口即可；
+      2. 端口还在、板子已经卡死：一个字都不来，重开也没用，必须 DTR 复位。
     """
+    need_reset = False
     while True:
         try:
-            ser = serial.Serial()
-            ser.port = port
-            ser.baudrate = baud
-            ser.timeout = 1.0
-            ser.dtr = False
-            ser.rts = False
-            ser.open()
+            ser = open_serial(port, baud)
         except Exception as exc:  # noqa: BLE001 - 端口未就绪/被占用
             print(f"serial open failed: {exc}", flush=True)
             time.sleep(1.0)
             continue
 
+        if need_reset:
+            try:
+                pulse_reset(ser)
+                print("serial reset (DTR pulse) to wake a wedged board", flush=True)
+                time.sleep(1.5)  # 复位后 USB 侧会短暂读不到东西
+            except Exception as exc:  # noqa: BLE001 - 复位失败也继续尝试读
+                print(f"serial dtr pulse failed: {exc}", flush=True)
+
+        last_rx = time.monotonic()
+        retries = 0
         try:
             while True:
-                line = ser.readline().decode("utf-8", "ignore").strip()
+                try:
+                    line = ser.readline().decode("utf-8", "ignore").strip()
+                except Exception as exc:  # noqa: BLE001 - 复位后的瞬时错误
+                    retries += 1
+                    if retries > READ_RETRY:
+                        raise
+                    print(f"serial read retry {retries}: {exc}", flush=True)
+                    time.sleep(0.5)
+                    continue
+                retries = 0
+                if line:
+                    last_rx = time.monotonic()
                 m = re.search(r"#imu\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)", line)
                 if m:
                     with LOCK:
@@ -47,15 +86,21 @@ def serial_reader(port, baud):
                         STATE["y"] = float(m.group(2))
                         STATE["z"] = float(m.group(3))
                         STATE["seq"] += 1
-        except Exception as exc:  # noqa: BLE001 - 拔插/复位后重连
+                elif time.monotonic() - last_rx > IDLE_RESET_S:
+                    need_reset = True
+                    raise TimeoutError
+        except TimeoutError:
+            print(f"serial silent {IDLE_RESET_S:.0f}s, pulsing reset", flush=True)
+        except Exception as exc:  # noqa: BLE001 - 端口级错误
             print(f"serial lost: {exc}", flush=True)
-            time.sleep(0.5)
+            need_reset = False
         finally:
             try:
                 ser.close()
             except Exception:  # noqa: BLE001 - 关闭失败不影响重连
                 pass
 
+        time.sleep(1.0 if need_reset else 2.0)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -88,15 +133,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             last = -1
-            while True:
-                with LOCK:
-                    seq = STATE["seq"]
-                    data = dict(STATE)
-                if seq != last:
-                    last = seq
-                    self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
-                    self.wfile.flush()
-                time.sleep(0.03)
+            try:
+                while True:
+                    with LOCK:
+                        seq = STATE["seq"]
+                        data = dict(STATE)
+                    if seq != last:
+                        last = seq
+                        self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+                        self.wfile.flush()
+                    time.sleep(0.03)
+            except (BrokenPipeError, ConnectionResetError):
+                # 浏览器刷新/关页很正常，别把 traceback 刷满日志
+                pass
         elif path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
