@@ -22,6 +22,12 @@
 - 目录调整：删除 `osal/` —— FreeRTOS 本体由 `os/` 子模块自带；`g_axk_osal` 桥梁随平台适配源码包释放
 - 验证：2026-12-09 `make CHIP=bl618dg BOARD=board/magicv1` 通过，配置期打印 `Select board: …/board/magicv1`，产物 39,296 B
 - 许可：产品层 MIT；内核 `.a` + 头文件专有（随仓入库，不含源码）；SDK Apache-2.0
+- 串口：控制台/日志串口由 2 Mbaud 改为 **1.5 Mbaud**（`defconfig` 的 `CONFIG_CONSOLE_UART_BAUDRATE=1500000`，实际线速率 1.4815 Mbaud）；`make ota` / `make attitude` 的 `--baud` 默认值与 `make flash` 的 `BAUDRATE`（根 `Makefile` 里 `?=` 到 1500000）同步；OTA 吞吐与耗时预算需在 1.5 Mbaud 下重测（见 `docs/ota-resource-budget.md`）
+- 修复（串口/OTA，1.5 Mbaud 下暴露）：`axk_ota.py` 与 `attitude/server.py` 的 DTR 语义反了（DTR 低 = 按住复位）。`make ota` 单次从 18 s 降到 **3.8 s**；`attitude` 在 CH340 上从「永远 0 字节」变为可读
+- 修复（OTA 握手）：`axk_boot_ota_poll()` 由「一次读满 7 字节再 memcmp」改为**逐字节滑动匹配**，主机在 READY 后补发一次魔数再跟 8 字节报文头；旧实现受 FIFO 残留影响会直接关闭升级窗口
+- 修复（OTA 握手时序）：READY 之后设备先**排空接收 FIFO**（60 ms 静默窗口），主机等 150 ms 再发「魔数 + 报文头」——根因是握手期重发的魔数残留导致 8 字节头错位。**验证：1.5 Mbaud 下连续 5/5 PASS，单次 3.56 s**（改造前 2/5）
+- 修复（可诊断性）：`axk_ota.py` 不再丢弃设备输出，`no READY` / `no SEND` 会带上 `AXKOTA:ERR-*` 摘录
+- 构建：`make flash` / `make ota` / `make attitude` **统一使用 SDK 那套参数** `COMX`/`BAUDRATE`（不再另起 ota 专用变量）；根 `Makefile` 在 `include project.build` 之前补 `COMX ?= /dev/ttyUSB0`（SDK 缺省的 `COM5` 是 Windows 习惯，WSL 下打不开）、`BAUDRATE ?= 1500000`
 
 ### 已知边界
 

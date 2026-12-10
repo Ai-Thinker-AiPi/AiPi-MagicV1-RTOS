@@ -1,7 +1,12 @@
 # UART OTA 资源占用评审（冻结目标）
 
 > 日期：2026-12-09 · 范围：`app/boot/axk_boot_ota.c` + `tools/axk_ota.py` + `CONFIG_PARTITION`
-> 结论：**通过**（RAM/Flash 均在预算内，吞吐与升级耗时无回退）
+> 结论：**通过**（RAM/Flash 均在预算内，吞吐与升级耗时无回退）—— 该结论基于 2 Mbaud 基线（见下方变更说明）
+>
+> 变更（2026-12-10）：控制台/OTA 串口由 2 Mbaud 降为 1.5 Mbaud（`defconfig` 的
+> `CONFIG_CONSOLE_UART_BAUDRATE=1500000`）。下表的吞吐 159 KB/s 与单次 3.32 s 是 2 Mbaud 基线；
+> 按线速率比例估算，1.5 Mbaud 下约 118 KB/s、4.4 s/次，**§一 的「≥155 KB/s」「≤3.5 s」两条判据
+> 需要在 1.5 Mbaud 下重新实测后再冻结**。
 
 ## 一、冻结的目标
 

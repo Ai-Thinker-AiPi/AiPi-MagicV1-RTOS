@@ -33,25 +33,24 @@ def resolve_port(preferred):
 def open_serial(port, baud):
     """按固定参数打开端口。
 
-    DTR 必须拉高：这块板子的 CH340 自动复位电路是 **DTR 低电平 = 按住复位**，
-    实测 dtr=False 时板子一个字都不输出，dtr=True 才正常跑（v1 里为了“别一开就
-    复位”写了 dtr=False，结果是把板子按在复位里，很隐蔽）。
+    复位线接的是 **RTS**，DTR 保持 False（拉高会按住芯片，收发全无）。
+    这条约定与 tools/axk_ota.py 一致，见 docs/board.md「控制台/日志串口」。
     """
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = baud
     ser.timeout = 1.0
-    ser.dtr = True
+    ser.dtr = False
     ser.rts = False
     ser.open()
     return ser
 
 
 def pulse_reset(ser):
-    """复位脉冲：DTR 拉低（按住复位）再放开（恢复运行）。"""
-    ser.dtr = False
+    """复位脉冲：RTS 拉高 250 ms 再放开（实测这条能复位；DTR 不是复位线）。"""
+    ser.rts = True
     time.sleep(0.25)
-    ser.dtr = True
+    ser.rts = False
 
 
 def serial_reader(port, baud):
@@ -83,10 +82,10 @@ def serial_reader(port, baud):
         if need_reset:
             try:
                 pulse_reset(ser)
-                print("serial reset (DTR pulse) to wake a wedged board", flush=True)
+                print("serial reset (RTS pulse) to wake a wedged board", flush=True)
                 time.sleep(1.5)  # 复位后 USB 侧会短暂读不到东西
             except Exception as exc:  # noqa: BLE001 - 复位失败也继续尝试读
-                print(f"serial dtr pulse failed: {exc}", flush=True)
+                print(f"serial rts pulse failed: {exc}", flush=True)
 
         last_rx = time.monotonic()
         try:

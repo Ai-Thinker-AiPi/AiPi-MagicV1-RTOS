@@ -10,7 +10,7 @@
 | 模组 | Ai-M65S-01（BL618DG，68 脚，内置 NOR Flash） |
 | 内核 | RISC-V，AP 核跑 FreeRTOS 与产品固件；NP 核跑无线栈 |
 | 无线 | Wi-Fi 6 / BT / BLE 5 / Zigbee / Thread（Matter 未验证） |
-| 调试口 | UART0：GPIO11 TX / GPIO42 RX |
+| 调试口 | UART0：GPIO11 TX / GPIO42 RX，控制台 **1.5 Mbaud** 8N1（实际线速率 1.4815 Mbaud，见 §六） |
 
 ## 二、外设与总线
 
@@ -44,7 +44,25 @@
 |---|---|
 | `CHIP` / `BOARD` | `bl618dg` / `magicv1`（项目自有板，位于仓根 `board/magicv1/`） |
 | `CPU_ID` | `ap`（默认，无线栈在 `np`） |
-| 烧录 | `make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5`，波特率上限取决于 USB 转串口芯片 |
+| 烧录 | `make flash CHIP=bl618dg BOARD=board/magicv1 COMX=COM5`，默认 1.5 Mbaud（板载 CH340 上限；`BAUDRATE=` 可覆盖） |
+
+## 六、控制台/日志串口
+
+| 项 | 值 |
+|---|---|
+| 引脚 | UART0：TX GPIO11、RX GPIO42（QFN68；其他封装 RX 为 GPIO12） |
+| 波特率 | `CONFIG_CONSOLE_UART_BAUDRATE=1500000`（仓根 `defconfig`），8N1 |
+| 实际线速率 | 1,481,481 bps（XCLK 40 MHz 整数分频 ÷ 27），相对 1.5 M 偏差 −1.23% |
+| 谁在用 | SDK 控制台 `printf`、`axk_log`、`make attitude` 的姿态回读、`make ota` 的升级协议 |
+
+- 2026-12-10 由 2 Mbaud 降到 1.5 Mbaud：一是板载转串口在 2 Mbaud 下长时间收发不稳（丢字节/乱码），二是实测请求 1.28 M~2 M 都被 CH340 驱动**钳在同一档**（同一档收同样的字节流），`2000000` 实际并不到位。
+- BL618 的 UART 只有整数分频（`os/drivers/lhal/src/bflb_uart.c:28`），UART 时钟取 XCLK 40 MHz
+  （`board/magicv1/board.c:161` 的 `GLB_Set_UART_CLK(ENABLE, HBN_UART_CLK_XCLK, 0)`），1.5 M 除不尽；
+  1.23% 的偏差在 8N1 容差内，上位机仍按 **1 500 000** 打开即可。
+- **DTR/RTS 约定（唯一出处）**：`DTR` 全程保持 **False**（拉高会按住芯片，表现为收不到任何字节）；
+  复位用 **RTS 拉高 250 ms 再放开**（`tools/axk_ota.py`、`tools/attitude/server.py`、
+  Seahi Serial 的 `serial_set_lines rts` 三处一致）。
+- `make flash` 用的 `BAUDRATE`（根 `Makefile` 默认 **1 500 000**）是 **ISP 烧录速率**，与这里控制台的波特率是两件不同的事；但两者都被板载 CH340 的 1.5 Mbaud 上限卡住，别传 `2000000`（驱动会静默降速，握手失败）。
 
 ## RTC（BM8563，U9）
 

@@ -3,9 +3,10 @@
  * @brief   UART OTA 宿主：不按 BOOT，直接在当前固件里接收并写入非活动 bank
  *
  * 协议（主机 tools/axk_ota.py）：
- *   主机 RTS 复位 → 发 "AXKOTA1" → 设备回 "AXKOTA:READY" → 主机发 8 字节头
- *   （小端 u32 镜像长度 + u32 CRC32）→ 主机发镜像 → 设备写非活动 bank 并回读校验
- *   → 回 "AXKOTA:OK" → 翻转分区表并复位。
+ *   主机 DTR 低脉冲复位 → 重复发 "AXKOTA1" → 设备回 "AXKOTA:READY"
+ *   → 设备排空接收 FIFO（丢掉握手期间残留的魔数字节）
+ *   → 主机再发 "AXKOTA1" + 8 字节头（小端 u32 镜像长度 + u32 CRC32）
+ *   → 主机发镜像 → 设备写非活动 bank 并回读校验 → 回 "AXKOTA:OK" → 翻转分区表并复位。
  *
  * 内存：静态 2 KB 收包缓冲 + 静态分区表，无动态分配。
  */
@@ -18,9 +19,16 @@
 #include "bl618dg_glb.h"
 #include "partition.h"
 
+#include "axk/common/axk_errcode.h"
+
 #define AXK_OTA_MAGIC       "AXKOTA1"
+#define AXK_OTA_MAGIC_LEN   (sizeof(AXK_OTA_MAGIC) - 1U)
 #define AXK_OTA_BUF_SIZE    2048U
 #define AXK_OTA_WAIT_MS     1500U
+#define AXK_OTA_SYNC_MS     2000U   /* READY 之后等主机补发魔数的窗口 */
+#define AXK_OTA_HDR_MS      1000U   /* 8 字节报文头的收齐超时 */
+#define AXK_OTA_DRAIN_MS    60U     /* READY 之后排空 FIFO 的静默窗口（主机等 150 ms 再发） */
+#define AXK_OTA_POLL_US     20U     /* 无字节时的让出间隔，避免忙等占满 CPU */
 #define AXK_OTA_RX_TIMEOUT  10000U
 
 /* 收包缓冲与分区表复用同一块 RAM：分区表只在传输前后访问，传输期间可被数据覆盖 */
@@ -108,6 +116,87 @@ static int axk_ota_fail(struct bflb_device_s *uart, const char *msg)
 }
 
 /**
+ * @brief 在启动窗口内按流式滑动匹配 OTA 魔数
+ *
+ * @param[in] uart   串口设备
+ * @param[in] magic  期望的魔数字符串（ASCII），必须以 '\0' 结尾
+ * @param[in] len    魔数长度，不含结尾零；不得大于 AXK_OTA_MAGIC_LEN
+ * @param[in] to_ms  整个窗口的超时毫秒
+ * @return int32_t 匹配结果
+ *              - AXK_OK: 窗口内命中
+ *              - AXK_ERROR: 参数非法，或窗口内未命中
+ * @note  主机重复发魔数，字节边界不保证与魔数开头对齐：「一次读满 len 字节再 memcmp」
+ *        在错位时会直接判失败并永久关闭升级窗口。这里逐字节滑动比对，消耗前导垃圾字节。
+ *        失配后不能简单清零：当前字节可能就是魔数首字节（如 AXKOTA1AX 的错位）。
+ *        空转按 AXK_OTA_POLL_US 让出，避免窗口内把 CPU 占满。
+ */
+static int32_t axk_ota_wait_magic(struct bflb_device_s *uart, const char *magic, uint32_t len,
+                                  uint32_t to_ms)
+{
+    uint64_t deadline;
+    uint32_t matched = 0U;
+    uint8_t ch;
+
+    if ((uart == NULL) || (magic == NULL) || (len == 0U) || (len > AXK_OTA_MAGIC_LEN)) {
+        return AXK_ERROR;
+    }
+
+    deadline = bflb_mtimer_get_time_us() + ((uint64_t)to_ms * 1000U);
+    while (bflb_mtimer_get_time_us() < deadline) {
+        if (bflb_uart_get(uart, &ch, 1U) <= 0) {
+            bflb_mtimer_delay_us(AXK_OTA_POLL_US);
+            continue;
+        }
+
+        if (ch == (uint8_t)magic[matched]) {
+            matched++;
+            if (matched >= len) {
+                return AXK_OK;
+            }
+        } else {
+            matched = (ch == (uint8_t)magic[0]) ? 1U : 0U;
+        }
+    }
+
+    return AXK_ERROR;
+}
+
+/**
+ * @brief 排空串口接收 FIFO
+ *
+ * @param[in] uart     串口设备
+ * @param[in] quiet_ms 连续多少个毫秒没有新字节即认为排空
+ * @return void
+ * @note  握手期间主机会重复发魔数，残留字节会满足 READY 之后的再次匹配，
+ *        使 8 字节报文头整体错位（主机侧表现 no SEND）。硬上限取 10 倍静默窗口，
+ *        防止对端持续灌数据时卡死在这里。
+ */
+static void axk_ota_rx_drain(struct bflb_device_s *uart, uint32_t quiet_ms)
+{
+    uint64_t hard_deadline;
+    uint64_t quiet_deadline;
+    uint8_t ch;
+
+    if ((uart == NULL) || (quiet_ms == 0U)) {
+        return;
+    }
+
+    hard_deadline = bflb_mtimer_get_time_us() + ((uint64_t)quiet_ms * 1000U * 10U);
+    quiet_deadline = bflb_mtimer_get_time_us() + ((uint64_t)quiet_ms * 1000U);
+
+    while (bflb_mtimer_get_time_us() < hard_deadline) {
+        if (bflb_uart_get(uart, &ch, 1U) > 0) {
+            quiet_deadline = bflb_mtimer_get_time_us() + ((uint64_t)quiet_ms * 1000U);
+            continue;
+        }
+        if (bflb_mtimer_get_time_us() >= quiet_deadline) {
+            return;
+        }
+        bflb_mtimer_delay_us(AXK_OTA_POLL_US);
+    }
+}
+
+/**
  * @brief 启动阶段轮询 OTA 请求；命中则完成升级并复位，不返回
  *
  * @return int 0 没有 OTA 请求，继续正常启动
@@ -116,7 +205,6 @@ int axk_boot_ota_poll(void)
 {
     struct bflb_device_s *uart = bflb_device_get_by_name("uart0");
     uint8_t hdr[8];
-    char magic[sizeof(AXK_OTA_MAGIC)] = {0};
     uint32_t img_len;
     uint32_t img_crc;
     uint32_t crc = 0xFFFFFFFFU;
@@ -132,14 +220,24 @@ int axk_boot_ota_poll(void)
     }
 
     bflb_uart_rxint_mask(uart, true);
-    ret = axk_ota_read(uart, (uint8_t *)magic, sizeof(magic) - 1U, AXK_OTA_WAIT_MS);
-    if ((ret != 0) || (memcmp(magic, AXK_OTA_MAGIC, sizeof(magic) - 1U) != 0)) {
+    ret = axk_ota_wait_magic(uart, AXK_OTA_MAGIC, AXK_OTA_MAGIC_LEN, AXK_OTA_WAIT_MS);
+    if (ret != AXK_OK) {
         bflb_uart_rxint_mask(uart, false);
         return 0;
     }
 
     axk_ota_send(uart, "AXKOTA:READY\r\n");
-    if (axk_ota_read(uart, hdr, sizeof(hdr), 2000U) != 0) {
+
+    /* READY 之后先排空 FIFO：握手期间主机重发的魔数字节若留在里面，会满足下面这次
+     * 再次匹配，导致 8 字节报文头整体错位（主机侧表现为 no SEND）。
+     * 主机侧对应地在 READY 之后等 AXK_OTA_DRAIN_MS 以上再发「魔数 + 报文头」。 */
+    axk_ota_rx_drain(uart, AXK_OTA_DRAIN_MS);
+    if (axk_ota_wait_magic(uart, AXK_OTA_MAGIC, AXK_OTA_MAGIC_LEN, AXK_OTA_SYNC_MS) != AXK_OK) {
+        bflb_uart_rxint_mask(uart, false);
+        return 0;
+    }
+    if (axk_ota_read(uart, hdr, sizeof(hdr), AXK_OTA_HDR_MS) != 0) {
+        bflb_uart_rxint_mask(uart, false);
         return 0;
     }
     memcpy(&img_len, hdr, 4);

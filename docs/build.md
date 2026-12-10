@@ -36,7 +36,7 @@ make ninja CHIP=bl618dg BOARD=board/magicv1             # 用 ninja
 |---|---|
 | `make` / `make ninja` | 编译，产物在 `build/build_out/`（`*.elf`、`*.bin`、`*.map`） |
 | `make menuconfig CHIP=bl618dg BOARD=board/magicv1` | 图形化改 Kconfig，结果落 `build/generated/`（**仅 Linux / macOS**：Windows 下 SDK 不提供该目标） |
-| `make flash ... COMX=COM5 BAUDRATE=2000000` | 烧录 |
+| `make flash ... COMX=COM5` | 烧录（默认 1.5 Mbaud，见下方波特率表） |
 | `make size` | 段大小报告 |
 | `make clean` | 删 `build/` |
 
@@ -60,6 +60,19 @@ SDK 在仓根找这两个文件，**不要放进子目录**：
 需要固定配置时，在 Linux / macOS 上 `make menuconfig` 调到满意，再把结果整理成仓根 `defconfig` 提交；
 Windows 下没有该目标，只能直接手写 `defconfig`，或 `make config-info` 看当前生效值与来源。
 
+### 波特率相关的两条独立配置
+
+| 配置 | 位置 | 取值 | 影响 |
+|---|---|---|---|
+| `CONFIG_CONSOLE_UART_BAUDRATE` | 仓根 `defconfig` | `1500000`（2026-12-10 起；原 2 Mbaud） | UART0 控制台日志（固件侧） |
+| `COMX=` | 命令行 / 根 `Makefile` 的 `?=` | 默认 `/dev/ttyUSB0` | `make flash` **和** `make ota` / `make attitude` 的串口，一套参数 |
+| `BAUDRATE=` | 命令行 / 根 `Makefile` 的 `?=` | 默认 `1500000` | 同上三者的串口速率；OTA 由固件应答，**必须**等于控制台速率 |
+
+改 `defconfig` 后跑一次 `make CHIP=bl618dg BOARD=board/magicv1` 就会重新生成 `build/generated/autoconfig.h`
+（可用 `grep CONSOLE_UART_BAUDRATE build/generated/autoconfig.h` 核对）。**若曾 `make menuconfig` 过**，
+`build/generated/autoconfig.menuconfig` 会成为配置来源并盖掉 `defconfig`（见 `os/project.build` 的 `CONFIG_SOURCE`），
+改波特率前先删它。
+
 ## 五、常见失败
 
 | 现象 | 原因 | 处理 |
@@ -70,7 +83,8 @@ Windows 下没有该目标，只能直接手写 `defconfig`，或 `make config-i
 | 配置期 `Failed to generate …/flash_prog_cfg.ini`（错误信息为空） | Windows 上没有真正的 `python3`：`Microsoft\WindowsApps\python3.exe` 是商店存根，被 SDK 的 `flash_prog_cfg.py` 调用时静默退出 | 装 Python 3 并保证 `python3` 可执行；或显式传 `PYTHON=<python 全路径>` |
 | `process_begin: CreateProcess(… cmake.exe …) failed` + `make (e=2)` | **工程路径含中文**：SDK 自带的 mingw `make` 无法在非 ASCII 路径下启动 cmake | 把仓库放到纯 ASCII 路径（如 `D:\work\AiPi-MagicV1-RTOS`），或改用 WSL / Linux 构建 |
 | 链接期 `undefined reference` 到 `axk_*` | `libs/aipi-os` 未放置或未接线 | 见 [integration.md](integration.md) |
-| 烧录握手失败 | 串口被占用 / 波特率过高 | 关掉串口助手，降 `BAUDRATE` |
+| 烧录握手失败 | 串口被占用 / 波特率过高（板载 CH340 上限 1.5 Mbaud，`2000000` 会被驱动静默降速） | 关掉串口助手；确认 `COMX=/dev/ttyUSB0`、`BAUDRATE=1500000`；ISP 仍失败可临时降 `921600`（这一轮别接着跑 ota） |
+| 日志乱码 / 收不到日志 | 上位机波特率与固件控制台不一致 | 设为 **1 500 000** 8N1（对应 `CONFIG_CONSOLE_UART_BAUDRATE`，见 [board.md](board.md) §六） |
 
 ## 六、验证记录
 

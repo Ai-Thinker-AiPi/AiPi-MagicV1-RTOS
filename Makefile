@@ -28,6 +28,16 @@ ifeq ($(wildcard $(BL_SDK_BASE)/project.build),)
 $(error Bouffalo SDK 未就绪：$(BL_SDK_BASE) 下找不到 project.build，请先执行 git submodule update --init --depth 1)
 endif
 
+# 板型与串口默认值：本仓只服务 AiPi-MagicV1 一块板，参数名与 SDK 完全一致（CHIP/BOARD/COMX/BAUDRATE），
+# 不再另起 ota 专用变量。漏传 CHIP 会静默按 SDK 缺省的 bl616 编/烧，FlashCommand 再报
+# "Chipname selected is incorrect"，所以在这里补默认值；都必须在 include project.build 之前给。
+CHIP     ?= bl618dg
+BOARD    ?= board/magicv1
+# 板载 USB 转串口在 WSL 下是 /dev/ttyUSB0（SDK 缺省 COMX=COM5 是 Windows 习惯，会打不开）
+COMX     ?= /dev/ttyUSB0
+# 控制台/OTA/ISP 统一 1.5 Mbaud：板载 CH340 上限即 1.5 M，请求 2 M 会被驱动静默降速
+BAUDRATE ?= 1500000
+
 include $(BL_SDK_BASE)/project.build
 
 # 单独跑内核制品自检（cmake 配置期会自动跑同一份脚本）
@@ -38,16 +48,20 @@ preflight:
 		--reference-abi os/drivers/lhal/src/pka/libpka_$(CHIP)_b0.a
 .PHONY: preflight
 
+# OTA 与 ISP 共用同一套参数：--port 取 COMX、--baud 取 BAUDRATE，和 `make flash` 完全一致。
+# 注意 BAUDRATE 必须等于固件控制台速率（OTA 由固件应答）；为 ISP 降速重试时（如 921600）
+# 不要在同一轮里接着跑 ota，跑完再改回来。
+
 # UART OTA：不按 BOOT，直接升级当前运行中的固件
 # 先按默认板编译再升级，避免下发旧镜像
 ota:
 	$(MAKE) CHIP=bl618dg BOARD=board/magicv1 build
-	$(PYTHON) tools/axk_ota.py --port $(if $(COMX),$(COMX),/dev/ttyACM0) --baud $(if $(BAUDRATE),$(BAUDRATE),1500000) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
+	$(PYTHON) tools/axk_ota.py --port $(COMX) --baud $(BAUDRATE) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
 .PHONY: ota
 
 # UART OTA 说明：make ota 不需要 BOOT，脚本在 tools/axk_ota.py
 
 # 板子姿态本地预览：浏览器打开 http://127.0.0.1:8090
 attitude:
-	$(PYTHON) tools/attitude/server.py --port $(if $(COMX),$(COMX),auto) --baud $(if $(BAUDRATE),$(BAUDRATE),1500000) --http $(if $(HTTP_PORT),$(HTTP_PORT),8090)
+	$(PYTHON) tools/attitude/server.py --port $(COMX) --baud $(BAUDRATE) --http $(if $(HTTP_PORT),$(HTTP_PORT),8090)
 .PHONY: attitude

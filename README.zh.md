@@ -141,7 +141,7 @@ Windows 下工程路径必须是纯 ASCII：SDK 自带的 mingw `make` 无法在
 2. 通过串口烧录：
 
 ```bash
-make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=2000000
+make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=1500000
 ```
 
 *后续升级 —— 不需要 BOOT，也不需要进 ISP：*

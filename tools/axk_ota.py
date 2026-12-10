@@ -32,6 +32,12 @@ def read_until(ser, token, timeout):
 
 
 
+def device_tail(buf, limit=3):
+    """摘出设备在这段窗口里说过的 AXKOTA 行，失败时用来定位。"""
+    lines = [ln for ln in buf.decode("utf-8", "replace").splitlines() if "AXKOTA" in ln]
+    return (" | " + " / ".join(lines[-limit:])) if lines else ""
+
+
 def draw_bar(done, total, t0):
     width = 28
     ratio = (done / total) if total else 1.0
@@ -48,10 +54,17 @@ def draw_bar(done, total, t0):
 
 
 def reset_board(ser):
-    ser.dtr = True
-    time.sleep(0.15)
-    ser.dtr = False
-    time.sleep(0.5)
+    """DTR 低脉冲复位板子。
+
+    实测（MagicV1 + 板载 CH340，1.5 Mbaud）：复位线接的是 RTS，脉冲 250 ms 即可；
+    DTR 是使能语义，拉低会把芯片按住，必须全程保持低电平。
+    """
+    # 这块板上复位接的是 RTS（Seahi Serial 的 serial_set_lines rts=true→false 可复现），
+    # DTR 是「使能」语义：拉低会把芯片按住，所以全程保持 DTR 为低、只脉冲 RTS。
+    ser.rts = True
+    time.sleep(0.25)
+    ser.rts = False
+    time.sleep(0.3)
 
 def one_cycle(port, baud, image, no_reset):
     payload = image
@@ -67,19 +80,24 @@ def one_cycle(port, baud, image, no_reset):
         if not no_reset:
             reset_board(ser)
         # 启动阶段最多等 1.5 s；重复发 magic，直到设备回 READY
+        last = b""
         for _ in range(30):
             ser.write(MAGIC)
-            ok, _ = read_until(ser, READY, 0.3)
+            ok, last = read_until(ser, READY, 0.3)
             if ok:
                 break
         else:
-            return False, "no READY"
+            return False, "no READY" + device_tail(last)
 
         print("[1/4] 握手完成，等待设备擦除 ...", flush=True)
-        ser.write(struct.pack("<II", len(payload), crc))
-        ok, _ = read_until(ser, b"AXKOTA:SEND", 20)
+        header = struct.pack("<II", len(payload), crc)
+        # 设备在 READY 之后先排空 FIFO（AXK_OTA_DRAIN_MS = 60 ms），这里必须等更久再发，
+        # 否则这帧「魔数 + 报文头」会被排空动作吃掉；魔数用于让设备重新对齐字节边界。
+        time.sleep(0.15)
+        ser.write(MAGIC + header)
+        ok, buf = read_until(ser, b"AXKOTA:SEND", 20)
         if not ok:
-            return False, "no SEND"
+            return False, "no SEND" + device_tail(buf)
         print("[2/4] 擦除完成，开始传输", flush=True)
         t0 = time.time()
         for off in range(0, len(payload), 2048):

@@ -163,7 +163,7 @@ a real interpreter — the Microsoft Store stub exits silently and breaks flash-
 2. Flash over the console UART:
 
 ```bash
-make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=2000000
+make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=1500000
 ```
 
 *Subsequent updates — no BOOT, no ISP:*
