@@ -43,14 +43,14 @@ int32_t axk_ui_init(void)
         return -1;
     }
 
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101010U), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0xFFFFFFU), LV_PART_MAIN); /* 白底验证 */
 
     title = lv_label_create(screen);
     if (title == NULL) {
         return -1;
     }
     lv_label_set_text(title, "AiPi-MagicV1  AMOLED 460x460");
-    lv_obj_set_style_text_color(title, lv_color_hex(0x00FF88U), LV_PART_MAIN);
+    lv_obj_set_style_text_color(title, lv_color_hex(0x000000U), LV_PART_MAIN);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
 
     s_ui_counter = lv_label_create(screen);
@@ -58,7 +58,7 @@ int32_t axk_ui_init(void)
         return -1;
     }
     lv_label_set_text(s_ui_counter, "tick: 0");
-    lv_obj_set_style_text_color(s_ui_counter, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_ui_counter, lv_color_hex(0x000000U), LV_PART_MAIN);
     lv_obj_align(s_ui_counter, LV_ALIGN_CENTER, 0, -30);
 
     s_ui_bar = lv_bar_create(screen);

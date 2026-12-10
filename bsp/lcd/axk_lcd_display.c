@@ -79,30 +79,5 @@ int32_t axk_lcd_display_init(void)
         }
     }
 
-    /* 首帧：清黑后立刻提交一次。这一帧同时负责把 DSI 的 HS 视频流拉起来；
-     * 之后 LVGL 的第一次 flush 会接管显示。 */
-    {
-        display_fb_t fb;
-        uint32_t n;
-
-        for (n = 0U; n < (AXK_LCD_WIDTH * AXK_LCD_HEIGHT); n++) {
-            ((uint16_t *)s_axk_lcd_frames[1])[n] = 0U;
-        }
-
-        /* 用第二块做首帧：LVGL 的第一次渲染落在第一块，正好不冲突 */
-        fb.data = s_axk_lcd_frames[1];
-        fb.stride = 0U;
-        fb.format = DISPLAY_FMT_RGB565;
-        fb.uv = NULL;
-        fb.uv_stride = 0U;
-
-        ret = display_flip(&s_axk_lcd_display, &fb);
-        if (ret != 0) {
-            AXK_LOGI("[lcd] first flip failed ret=%d", ret);
-            return ret;
-        }
-        AXK_LOGI("[lcd] first frame submitted");
-    }
-
     return 0;
 }

@@ -177,7 +177,9 @@ const display_dcs_ic_t axk_lcd_ic_co5300 = {
     DISPLAY_DCS_INIT(s_axk_lcd_co5300_init),
 };
 
-/* DPI 16 MHz、460x460@60Hz：H 总 460+4+72+32=568，V 总 460+2+4+6=472 */
+/* DPI 16 MHz、460x460：H 总 460+4+72+32=568，V 总 460+2+4+6=472，
+ * 帧率 16e6/(568*472) = 59.66 Hz。HFP 压到 29 会让面板失步黑屏（实测），
+ * 说明 32 是屏厂下限，帧率微差只能从时钟侧解决。 */
 static const display_video_mode_t s_axk_lcd_co5300_video[] = {
     {
         .link = DISPLAY_VLINK_DSI,
