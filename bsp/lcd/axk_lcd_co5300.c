@@ -145,11 +145,15 @@ void axk_lcd_power_off(void)
 
 /*
  * CO5300 厂商初始化序列（MIPI-DSI LP 命令）。
- * 0x3A（像素格式）不写在这里：由 display_dcs_link_t 的 colmod 按 RGB565/RGB888 统一下发。
+ * 0x3A（像素格式）由本表显式下发：display 框架对视频屏（gram=false）不会下发 colmod，
+ * 依赖 colmod 会导致面板停在默认 0x77 而 DSI 却按 16-bit 打包。
  * 0x2A/0x2B 的窗口按 470 宽驱动 RAM 的偏移给（列 10..469、行 0..459），与厂商示例一致。
  */
 static const display_dcs_cmd_t s_axk_lcd_co5300_init[] = {
     DISPLAY_DCS(0xFE, 0, 0x00),                         /* 选页 0 */
+    /* 视频屏框架不会下发 COLMOD（gram=false 时跳过），这里显式写 24-bit：
+     * DSI 送 0x3E(RGB888)，必须让面板按 24-bit 解包，否则行内错位。 */
+    DISPLAY_DCS(0x3A, 0, 0x77),
     DISPLAY_DCS(0x53, 0, 0x20),                         /* 亮度控制块使能 */
     DISPLAY_DCS(0x51, 0, 0xFF),                         /* 亮度拉满：AMOLED 无背光，0x00 就是全黑 */
     DISPLAY_DCS(0x63, 0, 0xFF),
@@ -192,7 +196,7 @@ static const display_video_mode_t s_axk_lcd_co5300_video[] = {
         .vbp = 4,
         .vfp = 6,
         .clock_hz = 16000000,
-        .dsi = { .lanes = 1, .lane_mbps = 400, .format = DISPLAY_DSI_FMT_RGB565 },  /* PLL 只支持 400/500/550/650/750/850 */
+        .dsi = { .lanes = 1, .lane_mbps = 400, .format = DISPLAY_DSI_FMT_RGB888 }, /* 24-bit：16MHz*24=384Mbps<=500 上限 */
     },
 };
 

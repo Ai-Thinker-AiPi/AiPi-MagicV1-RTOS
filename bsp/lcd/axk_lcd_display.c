@@ -182,6 +182,6 @@ int32_t axk_lcd_show_test_pattern(void)
         return -1;
     }
 
-    AXK_LOGI("[lcd] test pattern submitted (400Mbps/16bit baseline)");
+    AXK_LOGI("[lcd] test pattern submitted (400Mbps/24bit wire)");
     return 0;
 }
