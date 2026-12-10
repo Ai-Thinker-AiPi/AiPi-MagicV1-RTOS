@@ -3,4 +3,5 @@
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 target_sources(app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_co5300.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_display.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_display.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_lvgl.c)

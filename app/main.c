@@ -33,6 +33,7 @@
 #include "axk_rtc.h"
 #include "axk_imu.h"
 #include "axk_lcd_co5300.h"
+#include "axk_lcd_lvgl.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -180,7 +181,9 @@ static int32_t run_os_boot_task(void *arg)
 
         AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
         if (lcd_ret == 0) {
-            (void)axk_lcd_test_pattern(); /* 四象限配色，方便肉眼确认方向/分辨率 */
+            int32_t lv_ret = axk_lcd_lvgl_start();
+
+            AXK_LOGI("[lvgl] start %s (ret=%d)", (lv_ret == 0) ? "ok" : "FAIL", (int)lv_ret);
         }
     }
 
@@ -199,24 +202,6 @@ static int32_t run_os_boot_task(void *arg)
         axk_rtc_time_t tm;
 
         g_axk_osal->task_delay(50U);
-
-        /* 视频层需要持续提交：每 50 ms 一帧（20 Hz），颜色每秒换一次 */
-        axk_lcd_refresh();
-
-        if ((tick % 20U) == 0U) {
-            static const struct {
-                uint16_t rgb565;
-                const char *name;
-            } s_colors[] = {
-                { 0xF800U, "红" }, { 0x07E0U, "绿" }, { 0x001FU, "蓝" },
-                { 0xFFFFU, "白" }, { 0x0000U, "黑" }, { 0x8410U, "灰" },
-            };
-            static uint32_t s_color_index;
-
-            AXK_LOGI("[lcd] solid %s", s_colors[s_color_index].name);
-            (void)axk_lcd_fill(s_colors[s_color_index].rgb565);
-            s_color_index = (s_color_index + 1U) % (sizeof(s_colors) / sizeof(s_colors[0]));
-        }
 
         if ((tick % 20U) == 0U) {
             if (axk_rtc_read(&tm) == 0) {

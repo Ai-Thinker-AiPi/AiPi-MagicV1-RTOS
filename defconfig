@@ -18,3 +18,6 @@ CONFIG_PARTITION=y
 
 # 显示框架（MIPI-DSI 视频面板 + DPU 扫描）；面板实例在 bsp/lcd 里静态定义
 CONFIG_BSP_DISPLAY=y
+
+# LVGL v9（显示：自有 CO5300 端口，不使用 SDK 的 CONFIG_LVGL9_PORT_DISP）
+CONFIG_LVGL9=y

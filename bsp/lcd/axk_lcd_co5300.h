@@ -16,6 +16,8 @@
 
 #include <stdint.h>
 
+#include "display.h"
+
 /** @brief 面板分辨率 */
 #define AXK_LCD_WIDTH          460U
 #define AXK_LCD_HEIGHT         460U
@@ -68,6 +70,26 @@ void axk_lcd_reset(void);
  * @return const void* 指向 display_dcs_module_t 的常量对象；调用方自行转换为该类型
  * @note 只返回数据描述，不做任何硬件动作；上电/复位仍由 axk_lcd_power_on()/axk_lcd_reset() 负责。
  */
+const void *axk_lcd_module_co5300(void);
+
+/**
+ * @brief 建立屏的 DSI/DPU 通路并上电点亮（不含帧提交）
+ *
+ * @return int32_t 初始化结果
+ *              - 0: 通路就绪
+ *              - -1: 屏侧 GPIO 不可用
+ *              - 其它: display_init 的负 errno
+ * @note 帧缓冲与提交时序由上层拥有（见 axk_lcd_lvgl_start）。
+ */
+int32_t axk_lcd_display_init(void);
+
+/**
+ * @brief 取屏的 display 对象
+ *
+ * @return display_t* 已静态定义的 display 对象（未调用 axk_lcd_display_init 时不能用）
+ */
+display_t *axk_lcd_get_display(void);
+
 const void *axk_lcd_module_co5300(void);
 
 /**
