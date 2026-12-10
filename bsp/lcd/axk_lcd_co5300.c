@@ -12,7 +12,6 @@
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_mtimer.h"
-#include "hardware/glb_reg.h"
 
 #include "panel/dcs/display_panel_dcs.h"
 
@@ -64,20 +63,19 @@ static int32_t axk_lcd_gpio_init(void)
  */
 static void axk_lcd_pin_write(uint8_t pin, bool high)
 {
-    uint32_t regval;
-
     if (s_axk_lcd_gpio == NULL) {
         return;
     }
 
-    regval = getreg32(s_axk_lcd_gpio->reg_base + GLB_GPIO_CFG0_OFFSET + ((uint32_t)pin << 2));
-    regval |= GLB_REG_GPIO_0_OE_MSK;
+    /* 统一走 SDK：bflb_gpio_init 内部按 0-31 / 32-52 两个寄存器区分（REG2 布局），
+     * 自己按 CFG0+pin*4 算在 >=32 的脚上是错的（会写到无关寄存器）。 */
+    bflb_gpio_init(s_axk_lcd_gpio, pin, GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+
     if (high) {
-        regval |= GLB_REG_GPIO_0_O_MSK;
+        bflb_gpio_set(s_axk_lcd_gpio, pin);
     } else {
-        regval &= ~GLB_REG_GPIO_0_O_MSK;
+        bflb_gpio_reset(s_axk_lcd_gpio, pin);
     }
-    putreg32(regval, s_axk_lcd_gpio->reg_base + GLB_GPIO_CFG0_OFFSET + ((uint32_t)pin << 2));
 }
 
 int32_t axk_lcd_power_on(void)
@@ -92,8 +90,7 @@ int32_t axk_lcd_power_on(void)
     AXK_LOGI("[lcd] vbat_en -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN));
     axk_lcd_pin_write(AXK_LCD_PIN_PWR_EN, true);
     bflb_mtimer_delay_ms(AXK_LCD_PWR_DELAY_MS);
-    AXK_LOGI("[lcd] power_en -> %d (cfg=0x%08x)", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN),
-             (unsigned)getreg32(s_axk_lcd_gpio->reg_base + GLB_GPIO_CFG0_OFFSET + (AXK_LCD_PIN_PWR_EN << 2)));
+    AXK_LOGI("[lcd] power_en -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN));
     bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
 
     axk_lcd_reset();
