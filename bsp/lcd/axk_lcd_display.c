@@ -66,8 +66,7 @@ static void axk_lcd_display_cb(display_t *display, const display_event_t *event,
 __attribute__((section(".psram_noinit"), aligned(64)))
 static uint16_t s_axk_lcd_fb[2][AXK_LCD_FB_PIXELS];
 
-/** @brief 当前正在显示的缓冲下标；flip 时必须提交另一块（同址会被判 -EINVAL） */
-static uint8_t s_axk_lcd_fb_cur = 0U;
+
 
 /* 点亮分阶段（排查用）：1=仅上电，2=+display_init，3=+首帧 */
 #ifndef AXK_LCD_BRINGUP_STAGE
@@ -75,13 +74,23 @@ static uint8_t s_axk_lcd_fb_cur = 0U;
 #endif
 
 /**
- * @brief 取当前可写（非正在显示）的帧缓冲
+ * @brief 取当前可写的帧缓冲（避开扫描器正在显示的那块）
  *
  * @return uint16_t* PSRAM 中的后缓冲地址
+ * @note 不自己记下标：一旦某次 flip 失败，自记的下标就会和硬件失步，
+ *       之后永远提交「正在显示的那块」并被判 -EINVAL。这里直接问扫描器。
  */
 static uint16_t *axk_lcd_back_buffer(void)
 {
-    return s_axk_lcd_fb[s_axk_lcd_fb_cur ^ 1U];
+    display_scanout_status_t status;
+    display_scanout_t *scanout = display_get_scanout(&s_axk_lcd_display);
+
+    if (scanout && (display_scanout_get_status(scanout, &status) == 0) &&
+        (status.current == (const void *)s_axk_lcd_fb[0])) {
+        return s_axk_lcd_fb[1];
+    }
+
+    return s_axk_lcd_fb[0];
 }
 
 /**
@@ -102,15 +111,14 @@ static int32_t axk_lcd_submit(void)
     fb.uv_stride = 0U;
 
     rc = display_flip(&s_axk_lcd_display, &fb);
-    if (rc == 0) {
-        s_axk_lcd_fb_cur ^= 1U;
-    } else {
-        static bool s_reported;
 
-        if (!s_reported) {
-            s_reported = true;
-            AXK_LOGI("[lcd] flip failed rc=%d", rc);
-        }
+    if (rc == -22) { /* -EINVAL：挑到了正在显示的缓冲，换一块重试一次 */
+        fb.data = axk_lcd_back_buffer();
+        rc = display_flip(&s_axk_lcd_display, &fb);
+    }
+
+    if (rc != 0) {
+        AXK_LOGI("[lcd] flip failed rc=%d", rc);
     }
 
     return rc;
@@ -118,7 +126,6 @@ static int32_t axk_lcd_submit(void)
 
 int32_t axk_lcd_display_init(void)
 {
-    display_fb_t fb;
     uint32_t i;
 
     AXK_LOGI("[lcd] step1: power on");
@@ -157,12 +164,6 @@ int32_t axk_lcd_display_init(void)
         axk_lcd_back_buffer()[i] = 0x0000U;
     }
 
-    fb.data = axk_lcd_back_buffer();
-    fb.stride = 0U;
-    fb.format = DISPLAY_FMT_RGB565;
-    fb.uv = NULL;
-    fb.uv_stride = 0U;
-
     (void)display_set_callback(&s_axk_lcd_display, axk_lcd_display_cb, NULL);
 
     {
@@ -188,7 +189,6 @@ int32_t axk_lcd_display_init(void)
 
 int32_t axk_lcd_fill(uint16_t rgb565)
 {
-    display_fb_t fb;
     uint32_t i;
     uint32_t page;
 
@@ -208,7 +208,6 @@ int32_t axk_lcd_fill(uint16_t rgb565)
 
 int32_t axk_lcd_test_pattern(void)
 {
-    display_fb_t fb;
     uint32_t x;
     uint32_t y;
     uint32_t page;
@@ -241,7 +240,6 @@ int32_t axk_lcd_test_pattern(void)
 void axk_lcd_refresh(void)
 {
     static uint32_t s_last_log_ms;
-    display_fb_t fb;
 
     if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 2000U) {
         s_last_log_ms = bflb_mtimer_get_time_ms();
@@ -255,25 +253,7 @@ void axk_lcd_refresh(void)
 
     s_axk_lcd_need_flip = false;
 
-    fb.data = axk_lcd_back_buffer();
-    fb.stride = 0U;
-    fb.format = DISPLAY_FMT_RGB565;
-    fb.uv = NULL;
-    fb.uv_stride = 0U;
-
-    {
-        int rc = display_flip(&s_axk_lcd_display, &fb);
-
-        if (rc == 0) {
-            s_axk_lcd_flip_count++;
-            s_axk_lcd_fb_cur ^= 1U;
-        } else {
-            static bool s_once;
-
-            if (!s_once) {
-                s_once = true;
-                AXK_LOGI("[lcd] flip failed rc=%d", rc);
-            }
-        }
+    if (axk_lcd_submit() == 0) {
+        s_axk_lcd_flip_count++;
     }
 }
