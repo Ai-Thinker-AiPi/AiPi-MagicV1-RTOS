@@ -1,0 +1,70 @@
+/**
+ * @file    axk_lcd_co5300.h
+ * @brief   MagicV1 2.0 英寸 AMOLED（460x460，CO5300 + MIPI-DSI 1 lane）驱动接口
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-10
+ *
+ * 电气依据（Core 板网表，2026-12-10 经 EasyEDA API 核对）：
+ *   DSI_VBAT_EN=IO29、DSI_POWER_EN=IO32、VCI_EN=IO44、LCD_RST=IO48、TE=IO22；
+ *   DSI 数据 D0+/D0- = IO24/IO23，时钟 CLK+/CLK- = IO28/IO27。
+ *
+ * 面板参数（模组 AM200MT460460FLS2 + 驱动 IC CO5300）：460x460、1 lane、
+ * RGB565 下 330 Mbps/lane、DPI 16 MHz、HSW/HBP/HFP=4/72/32、VSW/VBP/VFP=2/4/6。
+ */
+#ifndef AXK_LCD_CO5300_H
+#define AXK_LCD_CO5300_H
+
+#include <stdint.h>
+
+/** @brief 面板分辨率 */
+#define AXK_LCD_WIDTH          460U
+#define AXK_LCD_HEIGHT         460U
+
+/** @brief 屏侧控制脚（GPIO 编号，非封装脚号） */
+#define AXK_LCD_PIN_VBAT_EN    29U   /**< DSI_VBAT_EN：屏 VBAT 使能 */
+#define AXK_LCD_PIN_PWR_EN     32U   /**< DSI_POWER_EN：屏电源使能 */
+#define AXK_LCD_PIN_VCI_EN     44U   /**< VCI_EN：屏 PMIC 使能 */
+#define AXK_LCD_PIN_RST        48U   /**< LCD_RST：低有效复位 */
+#define AXK_LCD_PIN_TE         22U   /**< TE：撕裂同步输入 */
+
+/** @brief 上电时序（毫秒，按模组规格留余量） */
+#define AXK_LCD_VBAT_DELAY_MS  10U
+#define AXK_LCD_PWR_DELAY_MS   10U
+#define AXK_LCD_VCI_DELAY_MS   10U
+#define AXK_LCD_RST_LOW_MS     10U
+#define AXK_LCD_RST_WAIT_MS    120U
+
+/**
+ * @brief 按规格顺序给屏上电（VBAT -> POWER -> VCI -> RST 释放）
+ *
+ * @return int32_t 电源状态
+ *              - 0: 上电完成，屏已退出复位
+ *              - -1: GPIO 设备不可用
+ * @note 顺序不可颠倒：VCI 早于 VBAT 会让屏内部 PMIC 进入异常态，表现为整屏不亮且难复位。
+ */
+int32_t axk_lcd_power_on(void);
+
+/**
+ * @brief 关闭屏电源（按上电逆序）
+ *
+ * @return void
+ */
+void axk_lcd_power_off(void);
+
+/**
+ * @brief 给屏一个复位脉冲（拉低 AXK_LCD_RST_LOW_MS 再释放）
+ *
+ * @return void
+ * @note 调用前必须已 axk_lcd_power_on()。
+ */
+void axk_lcd_reset(void);
+
+/**
+ * @brief 取 CO5300 面板描述符（供 SDK 显示框架使用）
+ *
+ * @return const void* 指向 display_dcs_module_t 的常量对象；调用方自行转换为该类型
+ * @note 只返回数据描述，不做任何硬件动作；上电/复位仍由 axk_lcd_power_on()/axk_lcd_reset() 负责。
+ */
+const void *axk_lcd_module_co5300(void);
+
+#endif /* AXK_LCD_CO5300_H */

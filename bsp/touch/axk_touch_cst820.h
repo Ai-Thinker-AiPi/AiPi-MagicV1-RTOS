@@ -1,0 +1,67 @@
+/**
+ * @file    axk_touch_cst820.h
+ * @brief   MagicV1 触摸驱动接口（Hynitron CST820，I2C1，0x15）
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-10
+ *
+ * 依据：DS_CST_820_V1_2 数据手册
+ *   - 7 bit 从地址 0x15（写 0x2A / 读 0x2B），I2C 速率 10..400 kHz；
+ *   - 上电初始化 Tpor >= 100 ms；复位脉冲 >= 0.1 ms；复位后 >= 100 ms 才能通信；
+ *   - 单寄存器写：dev_addr, reg, data；连续读：dev_addr, reg, ... ; dev_addr|1, data...
+ */
+#ifndef AXK_TOUCH_CST820_H
+#define AXK_TOUCH_CST820_H
+
+#include <stdint.h>
+
+/** @brief CST820 7 bit I2C 地址 */
+#define AXK_TOUCH_CST820_ADDR        0x15U
+
+/** @brief 触摸侧引脚（Core 板网表：TP_RST=IO43、TP_INT=IO25） */
+#define AXK_TOUCH_PIN_RST            43U
+#define AXK_TOUCH_PIN_INT            25U
+
+/** @brief 触摸坐标上限，与面板分辨率一致 */
+#define AXK_TOUCH_X_MAX              (460U - 1U)
+#define AXK_TOUCH_Y_MAX              (460U - 1U)
+
+/** @brief 一次触摸事件 */
+typedef struct {
+    uint8_t  points;    /**< 有效触点数，0 表示抬手 */
+    uint16_t x;         /**< 第一个触点的 X 坐标 */
+    uint16_t y;         /**< 第一个触点的 Y 坐标 */
+} axk_touch_point_t;
+
+/**
+ * @brief 初始化触摸控制器（复位 + 首次探测）
+ *
+ * @return int32_t 初始化结果
+ *              - 0: 找到 CST820 并完成复位
+ *              - -1: I2C 设备不可用（I2C1 未初始化）
+ *              - -2: 复位后读不到应答
+ * @note 依赖 I2C1 已由 RTC/IMU 侧初始化（IO46/IO47）。
+ */
+int32_t axk_touch_init(void);
+
+/**
+ * @brief 读一次触摸状态
+ *
+ * @param[out] *point 触摸结果，指针不可为空
+ * @return int32_t 读取结果
+ *              - 0: 读取成功（points 可能为 0）
+ *              - -1: 参数非法或 I2C 失败
+ */
+int32_t axk_touch_read(axk_touch_point_t *point);
+
+/**
+ * @brief 直接读 CST820 的一段寄存器（调试用）
+ *
+ * @param[in]  reg   起始寄存器
+ * @param[out] *buf  接收缓冲，不可为空
+ * @param[in]  len   读取长度，1..16
+ * @return int32_t 0 成功；-1 参数非法或 I2C 失败
+ * @note 触摸上报寄存器映射厂商未公开在数据手册里，上板时先用它抓原始字节定位。
+ */
+int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len);
+
+#endif /* AXK_TOUCH_CST820_H */

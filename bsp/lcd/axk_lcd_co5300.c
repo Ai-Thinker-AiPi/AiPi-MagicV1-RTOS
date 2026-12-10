@@ -1,0 +1,158 @@
+/**
+ * @file    axk_lcd_co5300.c
+ * @brief   CO5300 面板描述（MIPI-DSI 1 lane，460x460）与屏侧上电时序
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-10
+ *
+ * 本文件只做两件事，都不依赖 SDK 显示组件是否启用：
+ *   1. 屏侧 GPIO 上电/复位时序（bflb_gpio + 延时）；
+ *   2. 以 SDK 的 display_dcs_module_t 描述 CO5300 的初始化表与视频时序（纯数据，无函数依赖）。
+ * 视频通路的建立（display_init）在 app 层做，避免本驱动把板子绑死在某个显示后端上。
+ */
+#include "bflb_core.h"
+#include "bflb_gpio.h"
+#include "bflb_mtimer.h"
+
+#include "panel/dcs/display_panel_dcs.h"
+
+#include "axk_lcd_co5300.h"
+
+static struct bflb_device_s *s_axk_lcd_gpio;
+
+/**
+ * @brief 初始化屏侧控制脚并置为关闭态
+ *
+ * @return int32_t 0 成功；-1 GPIO 设备不可用
+ */
+static int32_t axk_lcd_gpio_init(void)
+{
+    if (s_axk_lcd_gpio != NULL) {
+        return 0;
+    }
+
+    s_axk_lcd_gpio = bflb_device_get_by_name("gpio");
+    if (s_axk_lcd_gpio == NULL) {
+        return -1;
+    }
+
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_TE, GPIO_INPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
+
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
+
+    return 0;
+}
+
+int32_t axk_lcd_power_on(void)
+{
+    if (axk_lcd_gpio_init() != 0) {
+        return -1;
+    }
+
+    /* VBAT -> POWER -> VCI，顺序按模组规格；每级之间留出建立时间 */
+    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN);
+    bflb_mtimer_delay_ms(AXK_LCD_VBAT_DELAY_MS);
+    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
+    bflb_mtimer_delay_ms(AXK_LCD_PWR_DELAY_MS);
+    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN);
+    bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
+
+    axk_lcd_reset();
+
+    return 0;
+}
+
+void axk_lcd_reset(void)
+{
+    if (s_axk_lcd_gpio == NULL) {
+        return;
+    }
+
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
+    bflb_mtimer_delay_ms(AXK_LCD_RST_LOW_MS);
+    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
+    bflb_mtimer_delay_ms(AXK_LCD_RST_WAIT_MS);
+}
+
+void axk_lcd_power_off(void)
+{
+    if (s_axk_lcd_gpio == NULL) {
+        return;
+    }
+
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN);
+}
+
+/*
+ * CO5300 厂商初始化序列（MIPI-DSI LP 命令）。
+ * 0x3A（像素格式）不写在这里：由 display_dcs_link_t 的 colmod 按 RGB565/RGB888 统一下发。
+ * 0x2A/0x2B 的窗口按 470 宽驱动 RAM 的偏移给（列 10..469、行 0..459），与厂商示例一致。
+ */
+static const display_dcs_cmd_t s_axk_lcd_co5300_init[] = {
+    DISPLAY_DCS(0xFE, 0, 0x00),                         /* 选页 0 */
+    DISPLAY_DCS(0x53, 0, 0x20),                         /* 亮度控制块使能 */
+    DISPLAY_DCS(0x51, 0, 0x00),                         /* 亮度 0，点亮后再调 */
+    DISPLAY_DCS(0x63, 0, 0xFF),
+    DISPLAY_DCS(0x2A, 0, 0x00, 0x0A, 0x01, 0xD5),       /* 列 10..469 */
+    DISPLAY_DCS(0x2B, 0, 0x00, 0x00, 0x01, 0xCB),       /* 行 0..459 */
+    DISPLAY_DCS0(0x11, 120),                            /* Sleep Out，等 120 ms */
+    DISPLAY_DCS0(0x29, 0),                              /* Display On */
+};
+
+/* 只支持 MIPI-DSI 低功耗命令通道；colmod 依次为 RGB565(0x55)、RGB888(0x77) */
+static const display_link_t s_axk_lcd_co5300_links[] = {
+    { .iface = DISPLAY_IFACE_DSI_LP, .colmod = { 0x55, 0x77 } },
+};
+
+const display_dcs_ic_t axk_lcd_ic_co5300 = {
+    .name = "co5300",
+    .ram_width = 470,
+    .ram_height = 460,
+    .x_align = 1,
+    .y_align = 1,
+    DISPLAY_DCS_LINKS(s_axk_lcd_co5300_links),
+    .reset_low_ms = AXK_LCD_RST_LOW_MS,
+    .reset_wait_ms = AXK_LCD_RST_WAIT_MS,
+    DISPLAY_DCS_INIT(s_axk_lcd_co5300_init),
+};
+
+/* DPI 16 MHz、460x460@60Hz：H 总 460+4+72+32=568，V 总 460+2+4+6=472 */
+static const display_video_mode_t s_axk_lcd_co5300_video[] = {
+    {
+        .link = DISPLAY_VLINK_DSI,
+        .width = AXK_LCD_WIDTH,
+        .height = AXK_LCD_HEIGHT,
+        .hsw = 4,
+        .hbp = 72,
+        .hfp = 32,
+        .vsw = 2,
+        .vbp = 4,
+        .vfp = 6,
+        .clock_hz = 16000000,
+        .dsi = { .lanes = 1, .lane_mbps = 330, .format = DISPLAY_DSI_FMT_RGB565 },
+    },
+};
+
+const display_dcs_module_t axk_lcd_module_co5300_460x460 = {
+    .name = "co5300_460x460",
+    .ic = &axk_lcd_ic_co5300,
+    .width = AXK_LCD_WIDTH,
+    .height = AXK_LCD_HEIGHT,
+    .iface_mask = DISPLAY_IFACE_BIT(DISPLAY_IFACE_DSI_LP),
+    .video_start_delay_ms = 20,
+    DISPLAY_DCS_VIDEO(s_axk_lcd_co5300_video),
+};
+
+const void *axk_lcd_module_co5300(void)
+{
+    return (const void *)&axk_lcd_module_co5300_460x460;
+}

@@ -56,3 +56,10 @@ project(AiPi-MagicV1)
 # 平台适配层：g_axk_port（9）+ g_axk_osal（31）
 add_subdirectory(board/aipi-os)
 add_subdirectory(app/boot)
+
+# 产品外设驱动：屏（CO5300 / MIPI-DSI）与触摸（CST820 / I2C1）
+# 面板描述用的是 SDK 的 display_dcs_* 类型，所以把显示组件的头文件根加进来；
+# 本目录只取类型、不调用 display_* 函数，SDK 显示组件未启用时也能编过。
+sdk_add_include_directories(${BL_SDK_BASE}/bsp/common/display)
+add_subdirectory(bsp/lcd)
+add_subdirectory(bsp/touch)
