@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """板子姿态本地预览：读串口 #imu 行，通过 SSE 推给浏览器。"""
 import argparse
+import glob
 import json
 import os
 import threading
@@ -17,6 +18,17 @@ IDLE_RESET_S = 30.0
 READ_RETRY = 5
 LOCK = threading.Lock()
 HERE = None
+
+
+def resolve_port(preferred):
+    """把 --port 解析成真实设备路径；preferred 为 auto/空时自动扫描。"""
+    if preferred and preferred != "auto":
+        return preferred if os.path.exists(preferred) else None
+    # by-id 的名字最稳定，拔插后不变
+    for pattern in ("/dev/serial/by-id/*", "/dev/ttyACM*", "/dev/ttyUSB*"):
+        for path in sorted(glob.glob(pattern)):
+            return path
+    return None
 
 
 def open_serial(port, baud):
@@ -47,9 +59,18 @@ def serial_reader(port, baud):
       2. 端口还在、板子已经卡死：一个字都不来，重开也没用，必须 DTR 复位。
     """
     need_reset = False
+    last_port = None
     while True:
+        real = resolve_port(port)
+        if real is None:
+            print(f"serial port not found (want {port}), waiting...", flush=True)
+            time.sleep(1.0)
+            continue
+        if real != last_port:
+            print(f"serial port: {real}", flush=True)
+            last_port = real
         try:
-            ser = open_serial(port, baud)
+            ser = open_serial(real, baud)
         except Exception as exc:  # noqa: BLE001 - 端口未就绪/被占用
             print(f"serial open failed: {exc}", flush=True)
             time.sleep(1.0)
@@ -159,14 +180,16 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     global HERE
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--port", default="auto",
+                    help="串口设备；auto 表示自动扫描 ttyACM*/ttyUSB*/by-id")
     ap.add_argument("--baud", type=int, default=2000000)
     ap.add_argument("--http", type=int, default=8090)
     args = ap.parse_args()
     HERE = os.path.dirname(os.path.abspath(__file__))
 
     threading.Thread(target=serial_reader, args=(args.port, args.baud), daemon=True).start()
-    print(f"http://127.0.0.1:{args.http}  (serial {args.port} @ {args.baud})", flush=True)
+    print(f"http://127.0.0.1:{args.http}  (serial {resolve_port(args.port) or args.port}"
+          f" @ {args.baud})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.http), Handler).serve_forever()
 
 
