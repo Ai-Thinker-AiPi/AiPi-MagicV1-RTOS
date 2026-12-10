@@ -4,9 +4,11 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-10
  *
- * 电气依据（Core 板网表，2026-12-10 经 EasyEDA API 核对）：
- *   DSI_VBAT_EN=IO29、DSI_POWER_EN=IO32、VCI_EN=IO44、LCD_RST=IO48、TE=IO22；
- *   DSI 数据 D0+/D0- = IO24/IO23，时钟 CLK+/CLK- = IO28/IO27。
+ * 电气依据（转接板原理图网表 + AiPi-MagicV1_Core_GPIO分配表_v1.0）：
+ *   DSI_POWER_EN=IO45（屏 3V3/5V：LDO2-CE + U2-EN）、VCI_EN=IO44、LCD_RST=IO48、TE=IO22；
+ *   TP_RST=IO43、TP_INT=IO25（触摸，FPC 第 18/17 脚）、TP_SCL/SDA=IO47/IO46（I2C1）；
+ *   DSI 数据 D0+/D0- = IO24/IO23，时钟 CLK+/CLK- = IO28/IO27；
+ *   IO32 / IO29 为空闲脚，不得再驱动。
  *
  * 面板参数（模组 AM200MT460460FLS2 + 驱动 IC CO5300）：460x460、1 lane、
  * RGB565 下 330 Mbps/lane、DPI 16 MHz、HSW/HBP/HFP=4/72/32、VSW/VBP/VFP=2/4/6。
@@ -22,12 +24,19 @@
 #define AXK_LCD_WIDTH          460U
 #define AXK_LCD_HEIGHT         460U
 
-/** @brief 屏侧控制脚（GPIO 编号，非封装脚号） */
-#define AXK_LCD_PIN_VBAT_EN    29U   /**< DSI_VBAT_EN：屏 VBAT 使能 */
-#define AXK_LCD_PIN_PWR_EN     32U   /**< DSI_POWER_EN：屏电源使能 */
-/** @brief 触控复位 TP_RST（面板 FPC 第 18 脚 → CN1.18，IO45）；高电平释放触控 */
-#define AXK_LCD_PIN_TP_RST 45U
-
+/** @brief 屏侧控制脚（GPIO 编号，非封装脚号）
+ *
+ * 依据：AiPi-MagicV1 转接板原理图网表（AM200MT460460FLS2，24 pin FPC）
+ *       + AiPi-MagicV1_Core_GPIO分配表_v1.0（EasyEDA 网表导出）
+ *   IO45 = DSI_POWER_EN  屏 3V3/5V 使能（LDO2-CE + U2-EN）
+ *   IO44 = VCI_EN        面板 PMIC 使能（FPC 第 1 脚）
+ *   IO48 = LCD_RST       面板复位（FPC 第 10 脚）
+ *   IO22 = TE            撕裂同步（FPC 第 9 脚）
+ *   IO43 = TP_RST        触摸复位（归触摸驱动所有，不在屏时序里）
+ *   IO25 = TP_INT        触摸中断
+ *   IO32 / IO29          空闲，不得再驱动
+ */
+#define AXK_LCD_PIN_PWR_EN     45U   /**< DSI_POWER_EN：屏 3V3/5V 使能 */
 #define AXK_LCD_PIN_VCI_EN     44U   /**< VCI_EN：屏 PMIC 使能 */
 #define AXK_LCD_PIN_RST        48U   /**< LCD_RST：低有效复位 */
 #define AXK_LCD_PIN_TE         22U   /**< TE：撕裂同步输入 */

@@ -1,6 +1,6 @@
 /**
  * @file    axk_rtc_probe.c
- * @brief   BM8563 RTC：IO32 使能 DSI_3V3，I2C1（IO47=SCL / IO46=SDA，0x51）
+ * @brief   BM8563 RTC：I2C1（IO47=SCL / IO46=SDA，0x51），VBAT 由纽扣电池维持
  *
  * 依据：EasyEDA 网表（2026-12-09）。注意 I2C 引脚必须带 GPIO_ALTERNATE。
  */
@@ -18,7 +18,6 @@
 #define AXK_RTC_I2C_ADDR    0x51U
 #define AXK_RTC_SCL_PIN     47U
 #define AXK_RTC_SDA_PIN     46U
-#define AXK_RTC_PWR_PIN     32U
 
 static struct bflb_device_s *s_axk_rtc_i2c;
 static uint8_t s_axk_rtc_inited;
@@ -64,10 +63,7 @@ static int axk_rtc_init(void)
         return -1;
     }
 
-    bflb_gpio_init(gpio, AXK_RTC_PWR_PIN,
-                   GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
-    bflb_gpio_set(gpio, AXK_RTC_PWR_PIN);
-    bflb_mtimer_delay_ms(200U);
+    /* 不再驱动任何电源脚：网表里 IO32 为空闲脚，BM8563 由 VBAT 纽扣电池维持 */
 
     bflb_gpio_init(gpio, AXK_RTC_SCL_PIN,
                    GPIO_FUNC_I2C1 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);

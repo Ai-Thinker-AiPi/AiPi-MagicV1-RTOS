@@ -17,8 +17,8 @@
 | 功能 | 接口 | 引脚 | 备注 |
 |---|---|---|---|
 | MIPI DSI 屏 | DSI 2 lane | GPIO23/24（D0）、GPIO27/28（CLK） | 2.0 寸 460×460 AMOLED |
-| 屏控制 | GPIO | `DSI_POWER_EN` **IO32**（LDO2 EN）、`DSI_VBAT_EN` **IO29**（升压 U2 EN）、`VCI_EN` **IO44**（面板 FPC 第 1 脚）、`LCD_RST` **IO48**（第 10 脚）、`TE` **IO22**（第 9 脚） | 上电时序不可颠倒 |
-| 触控 | GPIO | `TP_RST` **IO45**（FPC 第 18 脚）、`TP_INT` **IO43**（第 17 脚）、`TP_SCL/SDA` IO47/IO46（I2C1） | 触控与屏共用 FPC |
+| 屏控制 | GPIO | `DSI_POWER_EN` **IO45**（LDO2-CE + U2-EN，屏 3V3/5V）、`VCI_EN` **IO44**（面板 FPC 第 1 脚）、`LCD_RST` **IO48**（第 10 脚）、`TE` **IO22**（第 9 脚） | 上电时序：IO45 → IO44 → IO48 复位脉冲 |
+| 触控 | GPIO | `TP_RST` **IO43**（FPC 第 18 脚）、`TP_INT` **IO25**（第 17 脚）、`TP_SCL/SDA` IO47/IO46（I2C1） | 触控与屏共用 FPC；TP_RST 归触摸驱动所有 |
 | 触摸 | I²C1 | SDA GPIO46 / SCL GPIO47，INT GPIO25，RST GPIO43 | 与加速度计共总线 |
 | 加速度计 | I²C1 + INT | `SC7A20_INT1` GPIO20、`SC7A20_INT2` GPIO21 | 6D 方向、运动/敲击 |
 | WS2812 灯环 | 单总线 + 使能 | DIN GPIO7、`WS2812_EN` GPIO6 | 负载开关拉高才出光 |
@@ -76,7 +76,9 @@
 | 上拉 | R5/R6 4.7k → **DSI_3V3** |
 | 电源使能 | `DSI_POWER_EN` → **IO32**（拉高使能 DSI_3V3） |
 
-注意：`AiPi-MagicV1_Core_GPIO分配表_v1.0.md` 把 `DSI_POWER_EN` 写成 IO45，与实际网表（IO32）不符；I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会切到外设。
+注意：以 `AiPi-MagicV1_Core_GPIO分配表_v1.0.md`（EasyEDA 网表导出）与转接板原理图为准：
+`DSI_POWER_EN=IO45`、`TP_RST=IO43`、`TP_INT=IO25`，IO32/IO29 为空闲脚。
+I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会切到外设。
 
 实机读取（2026-12-09）：
 
