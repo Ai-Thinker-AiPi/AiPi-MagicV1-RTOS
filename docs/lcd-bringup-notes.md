@@ -43,3 +43,39 @@
 3. 条纹的机制：clean 覆盖不足 / layer_flip 生效时机 / window 与扫描线不一致 / DSI 欠载？
 4. 400 Mbps + 16 MHz + RGB565 是否超 CO5300 的 16-bit 上限（320 Mbps）？
 5. `0x2A/0x2B` 的 RAM 窗口偏移（列 10..469）是否与视频活动区冲突？
+
+## 5. 结论（阶段 0-2 完成后修正的归因）
+
+### 5.1 被推翻的假设
+
+| 原假设 | 实际结论 | 依据 |
+|---|---|---|
+| "面板停帧就黑，必须持续提交" | **错**。DPU/DSI 从不空闲；是 `display_scanout_flip()` 拒绝重复提交同一块（`-EINVAL`），屏幕只是停在最后被接受的那一帧 | SDK 评审 + `display_scanout.c:269-271` |
+| "两块内容一致的乒乓是安全做法" | 只在纯色/静态下成立。纯色会掩盖行级错误，不能用来推断"内容相关机制" | 面板评审 |
+| "条纹是撕裂/带宽" | 带宽已由算式排除（1 lane@400 只占行时 51.8%，pclk 精确 16 MHz） | 评审算式 + DSI 计数 |
+
+### 5.2 真正的根因（按优先级）
+
+1. **DSI 链路超规格 + COLMOD 缺项**：16-bit 上限 320 Mbps，而 BL618 PLL 最低 400 ⇒ 16-bit 无合规解；且框架对视频屏（`gram=false`）**从不下发 `0x3A`**，面板停在默认 0x77。
+2. **端口所有权 bug**：只搬最后一个 flush 脏区；"暂停乒乓"挡不住 DPU 正在扫描；`s_lvgl_outstanding` 从未置位导致没有背压。
+3. **OSD0 缺少硬件换址能力**：显示地址是单寄存器（objdump 证据），无双地址槽、无 in-use 回读；同芯片 DPI/Base 层才有。
+
+### 5.3 最终可用配置
+
+```text
+DSI：1 lane / 400 Mbps / 24-bit(RGB888, 0x3E)  ← 16MHz*24=384Mbps <= 500
+COLMOD：初始化表显式下发 0x3A=0x77（不依赖框架 colmod）
+帧缓冲：RGB565（DPU 的 DPI 输出为 24-pin，PSRAM 扫描 25.2 MB/s）
+porch：hsw/hbp/hfp=4/72/32、vsw/vbp/vfp=2/4/6（HFP 压到 29 会失步，32 是下限）
+上电：3V3(IO32) -> VBAT(IO29) -> TP_RST(IO45) -> VCI_EN(IO44) -> RST(IO48)
+LVGL：v9.5.0，两块 DIRECT 缓冲直接当扫描缓冲，零拷贝；flush 只在 last 提交，
+      flush_wait 等 FIRST/RETIRED；无乒乓泵、ISR 不提交、不做 cache clean
+```
+
+### 5.4 验收判据（实测）
+
+```text
+[lvgl] flush=7 last=4 ok=4 bad=0 first=1 ret=3 vsync=192 rc=0   ← 无一次被拒
+[dsi] raw=0x00000080 underrun=0 small=0 large=0 fifo=0          ← 稳态链路无错误
+目视：白底 + 黑色标题/计数，每秒跳字，无横纹
+```

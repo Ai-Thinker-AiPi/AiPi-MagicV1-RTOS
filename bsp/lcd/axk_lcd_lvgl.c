@@ -1,23 +1,19 @@
 /**
  * @file    axk_lcd_lvgl.c
- * @brief   LVGL v9 显示端口（视频面板：双缓冲 + 帧锁定乒乓 + 同步期暂停）
+ * @brief   LVGL v9 显示端口（视频面板，按 SDK 官方 lv_port_disp_default_video.c 的语义）
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-10
  *
- * 本平台实测约束：
- *   1. 面板停帧就黑屏 —— 必须持续提交；
- *   2. 换帧必须发生在帧边界，否则出现滚动横带；
- *   3. 绝不能写正在被扫描的那块 —— 否则读到半边数据，表现为闪烁条纹；
- *   4. 两块缓冲内容必须一致，否则乒乓时看到新旧两帧交替。
+ * 依据 SDK 文档 bsp/common/display/README_CN.md 与官方端口：
+ *   - 视频屏：PSRAM 里两整帧，v9 用 DIRECT 模式；port 用 display_flip() 显示一帧，
+ *     旧帧归还（FB_RETIRED）后把缓冲交回 LVGL；
+ *   - 初始化不提交帧，LVGL 完成首次绘制后由 flush 提交首帧，FIRST 确认完成；
+ *   - 非 last 的 flush 直接 ready（像素本来就在 LVGL 的帧缓冲里）；
+ *   - flush_wait 等 FIRST/RETIRED，形成对 flip 的背压。
  *
- * 因此端口这样组织：
- *   - LVGL 以 DIRECT 模式渲染到独立 render 缓冲（不碰扫描缓冲）；
- *   - 一次刷新的最后一个 flush 进入「同步窗口」：暂停乒乓 -> 把脏区拷进空闲缓冲
- *     -> 提交它并等完成 -> 把同一脏区补进另一块 -> 恢复乒乓；
- *   - 帧完成事件里以面板刷新率交替提交两块，保证视频流不断。
+ * 不做乒乓、不做拷贝、不从 ISR 提交、不在 ISR 做 cache clean。
  */
 #include "bflb_core.h"
-#include "bflb_l1c.h"
 #include "bflb_mtimer.h"
 
 #include "FreeRTOS.h"
@@ -32,23 +28,27 @@
 
 #define AXK_LVGL_TASK_STACK (8U * 1024U)
 #define AXK_LVGL_PERIOD_MS  5U
-#define AXK_LVGL_WAIT_MS    200U
+#define AXK_LVGL_WAIT_MS    500U
 
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
-#define AXK_LVGL_FRAME_PIXELS (AXK_LCD_WIDTH * AXK_LCD_HEIGHT)
-
-__attribute__((section(".psram_noinit"), aligned(64)))
-static uint8_t s_lvgl_render[AXK_LVGL_FRAME_BYTES];
 
 static display_t *s_lvgl_disp;
 static lv_display_t *s_lvgl_display;
 static void *s_lvgl_frames[2];
 static uint32_t s_lvgl_frame_bytes;
 
-static volatile bool s_lvgl_paused;      /* true: 乒乓暂停，任务正在改缓冲 */
-static volatile bool s_lvgl_outstanding; /* 有一次提交等待完成事件 */
-static volatile uint8_t s_lvgl_cur;      /* 扫描器当前正在读的缓冲 */
-static SemaphoreHandle_t s_lvgl_done_sem;
+static volatile bool s_outstanding; /* 一次提交等待完成事件 */
+static SemaphoreHandle_t s_done_sem;
+
+/* 通过判据用的计数 */
+static volatile uint32_t s_cnt_flush;
+static volatile uint32_t s_cnt_last;
+static volatile uint32_t s_cnt_flip_ok;
+static volatile uint32_t s_cnt_flip_bad;
+static volatile uint32_t s_cnt_first;
+static volatile uint32_t s_cnt_retired;
+static volatile uint32_t s_cnt_vsync;
+static volatile int32_t s_last_rc;
 
 static uint32_t axk_lvgl_tick_cb(void)
 {
@@ -56,26 +56,7 @@ static uint32_t axk_lvgl_tick_cb(void)
 }
 
 /**
- * @brief 提交指定缓冲
- *
- * @param[in] index 0 / 1
- * @return int32_t display_flip 的返回值
- */
-static int32_t axk_lvgl_submit(uint8_t index)
-{
-    display_fb_t fb;
-
-    fb.data = s_lvgl_frames[index & 1U];
-    fb.stride = 0U;
-    fb.format = DISPLAY_FMT_RGB565;
-    fb.uv = NULL;
-    fb.uv_stride = 0U;
-
-    return display_flip(s_lvgl_disp, &fb);
-}
-
-/**
- * @brief 帧完成事件：未暂停时交替提交，保持视频流
+ * @brief 帧完成事件（ISR）：FIRST/RETIRED 才算完成；VSYNC 只计数
  */
 static void axk_lvgl_disp_event_cb(display_t *display, const display_event_t *event, void *ctx)
 {
@@ -84,66 +65,83 @@ static void axk_lvgl_disp_event_cb(display_t *display, const display_event_t *ev
     (void)display;
     (void)ctx;
 
-    if ((event->type != DISPLAY_EVT_FB_FIRST) && (event->type != DISPLAY_EVT_FB_RETIRED)) {
+    switch (event->type) {
+        case DISPLAY_EVT_FB_FIRST:
+            s_cnt_first++;
+            break;
+        case DISPLAY_EVT_FB_RETIRED:
+            s_cnt_retired++;
+            break;
+        case DISPLAY_EVT_VSYNC:
+            s_cnt_vsync++;
+            return;
+        default:
+            return;
+    }
+
+    if (!s_outstanding) {
         return;
     }
 
-    if (s_lvgl_outstanding) {
-        s_lvgl_outstanding = false;
-        xSemaphoreGiveFromISR(s_lvgl_done_sem, &woken);
-        portYIELD_FROM_ISR(woken);
-        return;
-    }
-
-    if (s_lvgl_paused) {
-        return;
-    }
-
-    if (axk_lvgl_submit(s_lvgl_cur ^ 1U) == 0) {
-        s_lvgl_cur ^= 1U;
-    }
+    s_outstanding = false;
+    xSemaphoreGiveFromISR(s_done_sem, &woken);
+    portYIELD_FROM_ISR(woken);
 }
 
 /**
- * @brief LVGL flush：把脏区同步进两块扫描缓冲（同步期间乒乓暂停）
+ * @brief LVGL flush：direct 模式下只有最后一个区段提交整帧
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
-    uint32_t row_bytes = (uint32_t)(area->x2 - area->x1 + 1) * 2U;
-    int32_t y;
+    display_fb_t fb;
+    int ret;
 
-    (void)px_map;
+    (void)area;
+
+    s_cnt_flush++;
 
     if (!lv_display_flush_is_last(disp)) {
         lv_display_flush_ready(disp);
         return;
     }
 
-    s_lvgl_paused = true;
+    s_cnt_last++;
 
-    /* 暂停乒乓后同时更新两块扫描缓冲：两块内容始终完全一致，
-     * 更新频率低（1 Hz 级），这块窗口内的瞬时撕裂几乎不可见。 */
-    {
-        uint8_t *a = (uint8_t *)s_lvgl_frames[0];
-        uint8_t *b = (uint8_t *)s_lvgl_frames[1];
+    fb.data = px_map;
+    fb.stride = 0U;
+    fb.format = DISPLAY_FMT_RGB565;
+    fb.uv = NULL;
+    fb.uv_stride = 0U;
 
-        for (y = area->y1; y <= area->y2; y++) {
-            uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)area->x1) * 2U;
-
-            memcpy(a + off, s_lvgl_render + off, row_bytes);
-            memcpy(b + off, s_lvgl_render + off, row_bytes);
+    do {
+        s_outstanding = true; /* 完成事件可能早于 display_flip 返回 */
+        ret = display_flip(s_lvgl_disp, &fb);
+        s_last_rc = ret;
+        if (ret != 0) {
+            s_cnt_flip_bad++;
+            s_outstanding = false;
+            AXK_LOGW("[lvgl] flip rejected rc=%d", ret);
+            vTaskDelay(pdMS_TO_TICKS(50U));
+        } else {
+            s_cnt_flip_ok++;
         }
-        bflb_l1c_dcache_clean_range(a, AXK_LVGL_FRAME_PIXELS * 2U);
-        bflb_l1c_dcache_clean_range(b, AXK_LVGL_FRAME_PIXELS * 2U);
-    }
+    } while (ret != 0);
 
-    s_lvgl_paused = false;
-
-    lv_display_flush_ready(disp);
+    /* 故意不调 flush_ready：释放推迟到下一次刷新的 flush_wait */
 }
 
+/**
+ * @brief LVGL 复用旧帧前等待上一次提交完成
+ */
 static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
+    if (s_outstanding) {
+        if (xSemaphoreTake(s_done_sem, pdMS_TO_TICKS(AXK_LVGL_WAIT_MS)) != pdTRUE) {
+            AXK_LOGW("[lvgl] flip wait timeout");
+            s_outstanding = false;
+        }
+    }
+
     lv_display_flush_ready(disp);
 }
 
@@ -152,7 +150,17 @@ static void axk_lvgl_task(void *param)
     (void)param;
 
     for (;;) {
+        static uint32_t s_log_ms;
+
         lv_task_handler();
+
+        if ((bflb_mtimer_get_time_ms() - s_log_ms) > 3000U) {
+            s_log_ms = bflb_mtimer_get_time_ms();
+            AXK_LOGI("[lvgl] flush=%u last=%u ok=%u bad=%u first=%u ret=%u vsync=%u rc=%d",
+                     (unsigned)s_cnt_flush, (unsigned)s_cnt_last, (unsigned)s_cnt_flip_ok, (unsigned)s_cnt_flip_bad,
+                     (unsigned)s_cnt_first, (unsigned)s_cnt_retired, (unsigned)s_cnt_vsync, (int)s_last_rc);
+        }
+
         vTaskDelay(pdMS_TO_TICKS(AXK_LVGL_PERIOD_MS));
     }
 }
@@ -161,7 +169,6 @@ int32_t axk_lcd_lvgl_init(void)
 {
     display_info_t info;
     uint32_t stride;
-    uint32_t n;
 
     s_lvgl_disp = axk_lcd_get_display();
     if (s_lvgl_disp == NULL) {
@@ -171,53 +178,45 @@ int32_t axk_lcd_lvgl_init(void)
         return -1;
     }
     if ((info.state != DISPLAY_STATE_READY) || (info.kind != DISPLAY_KIND_FB)) {
+        AXK_LOGE("[lvgl] display not ready: state=%d kind=%d", (int)info.state, (int)info.kind);
         return -1;
     }
 
     axk_lcd_get_frames(&s_lvgl_frames[0], &s_lvgl_frames[1], &s_lvgl_frame_bytes);
     if (s_lvgl_frame_bytes < AXK_LVGL_FRAME_BYTES) {
+        AXK_LOGE("[lvgl] frames too small: %u", (unsigned)s_lvgl_frame_bytes);
         return -2;
     }
 
-    s_lvgl_done_sem = xSemaphoreCreateBinary();
-    if (s_lvgl_done_sem == NULL) {
+    s_done_sem = xSemaphoreCreateBinary();
+    if (s_done_sem == NULL) {
         return -3;
     }
 
     lv_init();
     lv_tick_set_cb(axk_lvgl_tick_cb);
 
+    /* 必须在 lv_init() 之后：stride 依赖 LVGL 注册的 draw-buf handler */
     stride = lv_draw_buf_width_to_stride(info.width, LV_COLOR_FORMAT_RGB565);
     if (stride != (uint32_t)info.width * 2U) {
+        AXK_LOGE("[lvgl] stride %u != %u", (unsigned)stride, (unsigned)(info.width * 2U));
         return -2;
     }
-
-    memset(s_lvgl_render, 0, sizeof(s_lvgl_render));
-
-    /* 两块扫描缓冲先清黑并启动乒乓，保证视频流从启动起就是连续的 */
-    for (n = 0U; n < AXK_LVGL_FRAME_PIXELS; n++) {
-        ((uint16_t *)s_lvgl_frames[0])[n] = 0U;
-        ((uint16_t *)s_lvgl_frames[1])[n] = 0U;
-    }
-    bflb_l1c_dcache_clean_range(s_lvgl_frames[0], AXK_LVGL_FRAME_PIXELS * 2U);
-    bflb_l1c_dcache_clean_range(s_lvgl_frames[1], AXK_LVGL_FRAME_PIXELS * 2U);
 
     s_lvgl_display = lv_display_create(info.width, info.height);
     if (s_lvgl_display == NULL) {
         return -3;
     }
+
     lv_display_set_color_format(s_lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
-    lv_display_set_buffers(s_lvgl_display, s_lvgl_render, NULL, sizeof(s_lvgl_render), LV_DISPLAY_RENDER_MODE_DIRECT);
-
-    s_lvgl_cur = 0U;
-    s_lvgl_paused = false;
+    lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
+                           LV_DISPLAY_RENDER_MODE_DIRECT);
     (void)display_set_callback(s_lvgl_disp, axk_lvgl_disp_event_cb, NULL);
-    (void)axk_lvgl_submit(0U);
 
-    AXK_LOGI("[lvgl] v%d.%d.%d port ready, %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
-             (int)info.width, (int)info.height);
+    AXK_LOGI("[lvgl] v%d.%d.%d port ready (SDK model, no pump), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
+             LVGL_VERSION_PATCH, (int)info.width, (int)info.height);
     return 0;
 }
 
