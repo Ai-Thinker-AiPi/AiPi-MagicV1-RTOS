@@ -106,6 +106,10 @@ static int32_t s_rect_cnt;
 static bool s_rect_overflow;
 /** @brief 当前正在被 DPU 扫描的缓冲（我们自己记账） */
 static uint8_t *s_displayed;
+/** @brief 翻转完成后待同步到另一块缓冲（必须等旧帧退休再写） */
+static uint8_t *s_sync_src;
+static uint8_t *s_sync_dst;
+static bool s_sync_pending;
 
 /**
  * @brief 累积脏区；超过上限退化为整屏
@@ -210,20 +214,13 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     s_last_rc = 0;
     s_displayed = target; /* 已提交，之后由 DPU 扫描 */
 
-    /* 现在 target 在显示；把同样的脏区补到另一块（它已不在显示，写它安全） */
     other = (target == (uint8_t *)s_lvgl_frames[0]) ? (uint8_t *)s_lvgl_frames[1] : (uint8_t *)s_lvgl_frames[0];
 
-    if (s_rect_overflow) {
-        memcpy(other, target, AXK_LVGL_FRAME_BYTES);
-        bflb_l1c_dcache_clean_range(other, AXK_LVGL_FRAME_BYTES);
-    } else {
-        for (i = 0; i < s_rect_cnt; i++) {
-            axk_lvgl_copy_rect(&s_rects[i], target, other);
-        }
-    }
-
-    s_rect_cnt = 0;
-    s_rect_overflow = false;
+    /* 关键：flip 返回时 DPU 可能仍在扫旧缓冲（换址在帧边界才生效），
+     * 所以「补另一块」必须等 flip 完成（旧帧退休）后再做 —— 放到 flush_wait 里。 */
+    s_sync_src = target;
+    s_sync_dst = other;
+    s_sync_pending = true;
 
     /* last 区段不 ready：留到 flush_wait（等 flip 完成）再释放，保持官方语义 */
 }
@@ -238,6 +235,24 @@ static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
             AXK_LOGW("[lvgl] flip wait timeout");
             s_outstanding = false;
         }
+    }
+
+    /* 此刻旧帧已退休，另一块缓冲不再被扫描，可以安全补齐 */
+    if (s_sync_pending && (s_sync_src != NULL) && (s_sync_dst != NULL)) {
+        if (s_rect_overflow) {
+            memcpy(s_sync_dst, s_sync_src, AXK_LVGL_FRAME_BYTES);
+            bflb_l1c_dcache_clean_range(s_sync_dst, AXK_LVGL_FRAME_BYTES);
+        } else {
+            int32_t i;
+
+            for (i = 0; i < s_rect_cnt; i++) {
+                axk_lvgl_copy_rect(&s_rects[i], s_sync_src, s_sync_dst);
+            }
+        }
+
+        s_sync_pending = false;
+        s_rect_cnt = 0;
+        s_rect_overflow = false;
     }
 
     lv_display_flush_ready(disp);
