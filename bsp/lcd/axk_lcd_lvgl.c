@@ -39,6 +39,51 @@ static volatile uint32_t s_cnt_flip_ok;
 static volatile uint32_t s_cnt_flip_bad;
 static volatile int32_t s_last_rc;
 
+/** @brief 本帧脏区（翻页后补到另一块缓冲，消除局部闪） */
+#define AXK_LVGL_MAX_RECTS 16
+
+static lv_area_t s_rects[AXK_LVGL_MAX_RECTS];
+static int32_t s_rect_cnt;
+static bool s_rect_overflow;
+/** @brief 翻转完成后待补齐到另一块缓冲 */
+static void *s_pend_src;
+static void *s_pend_dst;
+static int32_t s_pend_rects;
+static bool s_pend_overflow;
+static lv_area_t s_pend_areas[AXK_LVGL_MAX_RECTS];
+
+/**
+ * @brief 累积脏区；超过上限退化为整屏补齐
+ */
+static void axk_lvgl_track_rect(const lv_area_t *area)
+{
+    if (s_rect_cnt < AXK_LVGL_MAX_RECTS) {
+        s_rects[s_rect_cnt++] = *area;
+    } else {
+        s_rect_overflow = true;
+    }
+}
+
+/**
+ * @brief 把若干矩形从 src 拷到 dst 并写回 cache
+ */
+static void axk_lvgl_sync_rects(void *src, void *dst, int32_t cnt)
+{
+    int32_t i;
+
+    for (i = 0; i < cnt; i++) {
+        int32_t y;
+        uint32_t row_bytes = (uint32_t)lv_area_get_width(&s_rects[i]) * 2U;
+
+        for (y = s_rects[i].y1; y <= s_rects[i].y2; y++) {
+            uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)s_rects[i].x1) * 2U;
+
+            memcpy((uint8_t *)dst + off, (uint8_t *)src + off, row_bytes);
+            bflb_l1c_dcache_clean_range((uint8_t *)dst + off, row_bytes);
+        }
+    }
+}
+
 static uint32_t axk_lvgl_tick_cb(void)
 {
     return (uint32_t)bflb_mtimer_get_time_ms();
@@ -54,6 +99,7 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     (void)area;
 
     s_cnt_flush++;
+    axk_lvgl_track_rect(area);
 
     if (!lv_display_flush_is_last(disp)) {
         lv_display_flush_ready(disp);
@@ -61,9 +107,6 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     }
 
     s_cnt_last++;
-
-    /* DPU 读 PSRAM 前把整帧写回 */
-    bflb_l1c_dcache_clean_range(px_map, AXK_LVGL_FRAME_BYTES);
 
     /* 先把翻页对齐到面板帧边界，避免软件定时器与 59.66 Hz 拍频造成闪屏 */
     (void)axk_lcd_base_wait(20U);
@@ -89,11 +132,65 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
         s_cnt_flip_ok++;
     }
 
+    /* 只 clean 脏区所在行（整帧 clean 留给 DPU 的 dcache 逻辑） */
+    {
+        int32_t i;
+
+        for (i = 0; i < s_rect_cnt; i++) {
+            int32_t y;
+            uint32_t row_bytes = (uint32_t)lv_area_get_width(&s_rects[i]) * 2U;
+
+            for (y = s_rects[i].y1; y <= s_rects[i].y2; y++) {
+                uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)s_rects[i].x1) * 2U;
+
+                bflb_l1c_dcache_clean_range(px_map + off, row_bytes);
+            }
+        }
+    }
+
+    if (ret == 0) {
+        /* 登记：下一次刷新前（旧帧已退休）再补齐另一块，避免阻塞本次翻页 */
+        s_pend_src = px_map;
+        s_pend_dst = (px_map == (uint8_t *)s_lvgl_frames[0]) ? s_lvgl_frames[1] : s_lvgl_frames[0];
+        s_pend_rects = s_rect_cnt;
+        for (uint32_t ri = 0U; (ri < (uint32_t)s_rect_cnt) && (ri < AXK_LVGL_MAX_RECTS); ri++) {
+            s_pend_areas[ri] = s_rects[ri];
+        }
+        s_pend_overflow = s_rect_overflow;
+    }
+
+    s_rect_cnt = 0;
+    s_rect_overflow = false;
+
     lv_display_flush_ready(disp);
 }
 
 static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
+    /* 旧帧此时应已退休：把上一帧的脏区补到另一块缓冲，消除局部闪 */
+    if ((s_pend_src != NULL) && (s_pend_dst != NULL)) {
+        const void *cur = NULL;
+        int32_t i;
+
+        (void)axk_lcd_base_current(&cur, NULL);
+        if (cur != s_pend_src) {
+            (void)axk_lcd_base_wait(10U); /* 还没切过去，等一小会儿 */
+        }
+
+        if (s_pend_overflow) {
+            memcpy(s_pend_dst, s_pend_src, AXK_LVGL_FRAME_BYTES);
+            bflb_l1c_dcache_clean_range(s_pend_dst, AXK_LVGL_FRAME_BYTES);
+        } else {
+            for (i = 0; i < s_pend_rects; i++) {
+                s_rects[0] = s_pend_areas[i];
+                axk_lvgl_sync_rects(s_pend_src, s_pend_dst, 1);
+            }
+        }
+
+        s_pend_src = NULL;
+        s_pend_dst = NULL;
+    }
+
     lv_display_flush_ready(disp);
 }
 
