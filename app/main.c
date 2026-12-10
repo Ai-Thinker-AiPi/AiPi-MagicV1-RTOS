@@ -200,7 +200,9 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
 
-        /* 纯色刷屏测试：每秒换一个颜色，用来验证颜色顺序与整屏一致性 */
+        /* 视频层需要持续提交：每 50 ms 一帧（20 Hz），颜色每秒换一次 */
+        axk_lcd_refresh();
+
         if ((tick % 20U) == 0U) {
             static const struct {
                 uint16_t rgb565;

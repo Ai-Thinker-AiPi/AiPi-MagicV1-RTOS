@@ -117,7 +117,8 @@ static int32_t axk_lcd_submit(void)
         rc = display_flip(&s_axk_lcd_display, &fb);
     }
 
-    if (rc != 0) {
+    /* -EBUSY(=-16) 只是上一帧还没 retire，跳过即可；其它错误才值得报 */
+    if ((rc != 0) && (rc != -16)) {
         AXK_LOGI("[lcd] flip failed rc=%d", rc);
     }
 
@@ -203,7 +204,7 @@ int32_t axk_lcd_fill(uint16_t rgb565)
         }
     }
 
-    return (axk_lcd_submit() == 0) ? 0 : -1;
+    return 0; /* 提交交给 axk_lcd_refresh()，避免和待处理帧抢成 -EBUSY */
 }
 
 int32_t axk_lcd_test_pattern(void)
@@ -234,7 +235,7 @@ int32_t axk_lcd_test_pattern(void)
         }
     }
 
-    return (axk_lcd_submit() == 0) ? 0 : -1;
+    return 0; /* 提交交给 axk_lcd_refresh() */
 }
 
 void axk_lcd_refresh(void)
@@ -247,6 +248,7 @@ void axk_lcd_refresh(void)
                  (unsigned)s_axk_lcd_flip_count, (int)s_axk_lcd_need_flip);
     }
 
+    /* 等帧完成事件再提交：这是 SDK 定的所有权规则，抢跑会拿到 -EBUSY */
     if (!s_axk_lcd_need_flip || (s_axk_lcd_display.state != DISPLAY_STATE_READY)) {
         return;
     }
