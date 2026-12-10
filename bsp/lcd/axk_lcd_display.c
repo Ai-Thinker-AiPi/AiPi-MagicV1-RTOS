@@ -89,7 +89,7 @@ static void axk_lcd_base_event_cb(display_event_type_t type, void *ctx)
             break;
         default:
             s_base_vsync++;
-            return;
+            break;   /* VSYNC 也要唤醒等待者，用于把翻页对齐到帧边界 */
     }
 
     if (s_base_sem != NULL) {

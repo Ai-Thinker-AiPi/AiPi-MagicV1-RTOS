@@ -65,6 +65,9 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     /* DPU 读 PSRAM 前把整帧写回 */
     bflb_l1c_dcache_clean_range(px_map, AXK_LVGL_FRAME_BYTES);
 
+    /* 先把翻页对齐到面板帧边界，避免软件定时器与 59.66 Hz 拍频造成闪屏 */
+    (void)axk_lcd_base_wait(20U);
+
     /* 背压：Base 层有 pending 或目标正好是当前显示帧时，等一次帧事件再提交 */
     for (uint32_t try = 0U; try < 3U; try++) {
         const void *cur = NULL;
