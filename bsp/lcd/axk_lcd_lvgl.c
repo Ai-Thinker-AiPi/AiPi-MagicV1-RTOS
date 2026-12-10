@@ -33,6 +33,14 @@
 #define AXK_LVGL_WAIT_MS    500U
 
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
+/** @brief PARTIAL 模式绘制缓冲：每块 48 行（460x48x2 ≈ 44 KB，放在内部 RAM） */
+#define AXK_LVGL_LINES      48U
+#define AXK_LVGL_DRAW_BYTES (AXK_LCD_WIDTH * AXK_LVGL_LINES * 2U)
+
+__attribute__((aligned(64))) static uint8_t s_lvgl_draw0[AXK_LVGL_DRAW_BYTES];
+__attribute__((aligned(64))) static uint8_t s_lvgl_draw1[AXK_LVGL_DRAW_BYTES];
+/** @brief 上一次提交的扫描缓冲（用于下次换另一块提交，避免同址被拒） */
+static void *s_last_submit;
 
 static display_t *s_lvgl_disp;
 static lv_display_t *s_lvgl_display;
@@ -91,16 +99,36 @@ static void axk_lvgl_disp_event_cb(display_t *display, const display_event_t *ev
 }
 
 /**
- * @brief LVGL flush：direct 模式下只有最后一个区段提交整帧
+ * @brief LVGL flush：把脏区同步进两块扫描缓冲，最后一个区段提交非上次那块
+ *
+ * PARTIAL 模式下 px_map 指向绘制缓冲里该区域的起点，行跨度是整屏宽度。
+ * 两块扫描缓冲都写，保证任何时刻切缓冲都不会露出陈旧像素。
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     display_fb_t fb;
-    int ret;
-
-    (void)area;
+    int32_t y;
+    int32_t w = (int32_t)lv_area_get_width(area);
+    uint32_t row_bytes = (uint32_t)w * 2U;
+    uint32_t src_stride = (uint32_t)AXK_LCD_WIDTH * 2U;
 
     s_cnt_flush++;
+
+    for (y = area->y1; y <= area->y2; y++) {
+        uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)area->x1) * 2U;
+        const uint8_t *src = px_map + ((uint32_t)(y - area->y1) * src_stride);
+
+        memcpy((uint8_t *)s_lvgl_frames[0] + off, src, row_bytes);
+        memcpy((uint8_t *)s_lvgl_frames[1] + off, src, row_bytes);
+    }
+
+    /* 只把本次脏区的行写回 cache（两块缓冲各一次），不整帧 clean */
+    for (y = area->y1; y <= area->y2; y++) {
+        uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)area->x1) * 2U;
+
+        bflb_l1c_dcache_clean_range((uint8_t *)s_lvgl_frames[0] + off, row_bytes);
+        bflb_l1c_dcache_clean_range((uint8_t *)s_lvgl_frames[1] + off, row_bytes);
+    }
 
     if (!lv_display_flush_is_last(disp)) {
         lv_display_flush_ready(disp);
@@ -109,27 +137,24 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
-    fb.data = px_map;
+    /* 交替提交：只要不是上次那块，就不会撞 display_flip 的同址拒绝 */
+    fb.data = (s_last_submit == s_lvgl_frames[0]) ? s_lvgl_frames[1] : s_lvgl_frames[0];
     fb.stride = 0U;
     fb.format = DISPLAY_FMT_RGB565;
     fb.uv = NULL;
     fb.uv_stride = 0U;
 
-    do {
-        s_outstanding = true; /* 完成事件可能早于 display_flip 返回 */
-        ret = display_flip(s_lvgl_disp, &fb);
-        s_last_rc = ret;
-        if (ret != 0) {
-            s_cnt_flip_bad++;
-            s_outstanding = false;
-            AXK_LOGW("[lvgl] flip rejected rc=%d", ret);
-            vTaskDelay(pdMS_TO_TICKS(50U));
-        } else {
-            s_cnt_flip_ok++;
-        }
-    } while (ret != 0);
-
-    /* 故意不调 flush_ready：释放推迟到下一次刷新的 flush_wait */
+    s_outstanding = true;
+    if (display_flip(s_lvgl_disp, &fb) != 0) {
+        s_cnt_flip_bad++;
+        s_outstanding = false;
+        s_last_rc = -1;
+        AXK_LOGW("[lvgl] flip rejected");
+    } else {
+        s_cnt_flip_ok++;
+        s_last_submit = fb.data;
+        s_last_rc = 0;
+    }
 }
 
 /**
@@ -246,10 +271,9 @@ int32_t axk_lcd_lvgl_init(void)
     lv_display_set_color_format(s_lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
-    /* FULL 模式：每次刷新都整屏重绘到当前缓冲，两块缓冲内容因此始终完整；
-     * DIRECT 模式只重绘脏区，两块缓冲会各自积累不同内容，切换时会露出陈旧像素。 */
-    lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
-                           LV_DISPLAY_RENDER_MODE_FULL);
+    /* PARTIAL：LVGL 只渲染脏区到内部 RAM 小缓冲，flush 里把脏区同步进扫描缓冲 */
+    lv_display_set_buffers(s_lvgl_display, s_lvgl_draw0, s_lvgl_draw1, AXK_LVGL_DRAW_BYTES,
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
     (void)display_set_callback(s_lvgl_disp, axk_lvgl_disp_event_cb, NULL);
 
     AXK_LOGI("[lvgl] v%d.%d.%d port ready (SDK model, no pump), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
