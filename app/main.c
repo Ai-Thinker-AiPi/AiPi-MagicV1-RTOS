@@ -116,6 +116,52 @@ static void on_timer_tick(void *arg)
     s_axk_timer_hits++;
 }
 
+/** @brief 显示初始化任务栈（字节）：display_init + lv_init + widgets demo 调用链较深 */
+#define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
+
+/**
+ * @brief 显示初始化任务：上电时序 → DSI/DPU → LVGL → 界面 → 渲染任务
+ *
+ * @param[in] arg 未使用
+ * @return void
+ * @note 必须跑在独立大栈任务里：osboot 由 OSAL 创建，栈被限制为 AXK_TASK_STACK_BYTES(4 KB)，
+ *       而 LVGL 初始化 + 官方 demo 的调用深度远超 4 KB。
+ */
+static void axk_display_init_task(void *arg)
+{
+    int32_t lcd_ret;
+
+    (void)arg;
+
+    lcd_ret = axk_lcd_display_init();
+    AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
+
+    if (lcd_ret != 0) {
+        AXK_LOGE("[lcd] init failed, display disabled");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (axk_lcd_lvgl_init() != 0) {
+        AXK_LOGE("[lvgl] port init failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (axk_ui_init() != 0) {
+        AXK_LOGE("[ui] init failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (axk_lcd_lvgl_task_start() != 0) {
+        AXK_LOGE("[lvgl] task start failed");
+    }
+
+    AXK_LOGI("[init] display chain ready (stack=%u B)", (unsigned)AXK_DISPLAY_INIT_STACK_BYTES);
+    vTaskDelete(NULL);
+}
+
 /**
  * @brief OS 启动任务：验证调度器与 OSAL 四条主路径
  *
@@ -176,32 +222,10 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
 
-    /* 屏：上电时序 + DSI/DPU 视频通路。失败不阻塞启动，只留一行日志。 */
-    {
-        int32_t lcd_ret = axk_lcd_display_init();
-
-        AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
-        if (lcd_ret == 0) {
-#if defined(AXK_LCD_PATTERN_TEST) && (AXK_LCD_PATTERN_TEST == 1)
-            AXK_LOGI("[lcd] pattern test mode, LVGL disabled");
-            (void)axk_lcd_show_test_pattern();
-            (void)axk_lcd_start_dsi_monitor();
-            g_axk_osal->task_delay(0xFFFFFFFFU);
-#endif
-            int32_t lv_ret = axk_lcd_lvgl_init();
-
-            AXK_LOGI("[lvgl] port init %s (ret=%d)", (lv_ret == 0) ? "ok" : "FAIL", (int)lv_ret);
-            if (lv_ret == 0) {
-                int32_t ui_ret = axk_ui_init();
-
-                AXK_LOGI("[ui] init %s (ret=%d)", (ui_ret == 0) ? "ok" : "FAIL", (int)ui_ret);
-                {
-                    int32_t t_ret = axk_lcd_lvgl_task_start();
-
-                    AXK_LOGI("[lvgl] task start %s (ret=%d)", (t_ret == 0) ? "ok" : "FAIL", (int)t_ret);
-                }
-            }
-        }
+    /* 屏/LVGL/UI 初始化搬到独立大栈任务（osboot 只有 4 KB，装不下 LVGL 调用链） */
+    if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
+                    AXK_PRIO_NORM, NULL) != pdPASS) {
+        AXK_LOGE("[init] display init task create failed");
     }
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。

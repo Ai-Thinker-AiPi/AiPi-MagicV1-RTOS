@@ -23,7 +23,9 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 
-#define AXK_LVGL_TASK_STACK   (32U * 1024U)
+/** @brief 渲染任务栈（字节）；xTaskCreate 的栈深单位是“字”，必须除以 sizeof(StackType_t) */
+#define AXK_LVGL_TASK_STACK_BYTES (32U * 1024U)
+#define AXK_LVGL_TASK_STACK_WORDS (AXK_LVGL_TASK_STACK_BYTES / sizeof(StackType_t))
 #define AXK_LVGL_MAX_SLEEP_MS 50U
 
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
@@ -38,6 +40,7 @@ static volatile uint32_t s_cnt_last;
 static volatile uint32_t s_cnt_flip_ok;
 static volatile uint32_t s_cnt_flip_bad;
 static volatile int32_t s_last_rc;
+static volatile uint32_t s_cnt_stuck;
 static const void *s_last_submit;
 
 static uint32_t axk_lvgl_tick_cb(void)
@@ -78,12 +81,31 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     }
 
     s_last_rc = axk_lcd_base_flip(px_map);
+    if (s_last_rc == -22) { /* -EINVAL：目标就是当前显示帧，等价于已上屏 */
+        const void *cur = NULL;
+
+        (void)axk_lcd_base_current(&cur, NULL);
+        if (cur == px_map) {
+            s_last_rc = 0;
+        }
+    }
+
     if (s_last_rc != 0) {
         s_cnt_flip_bad++;
+        s_cnt_stuck++;
+
+        /* 连续失败会永久失步（LVGL 无条件换 buf_act）：重配 Base 层再强制刷一次 */
+        if (s_cnt_stuck >= 3U) {
+            AXK_LOGE("[lvgl] flip stuck (%d), re-enable base", (int)s_last_rc);
+            (void)axk_lcd_base_enable();
+            s_cnt_stuck = 0U;
+        }
         AXK_LOGW("[lvgl] base flip rc=%d", (int)s_last_rc);
-        lv_display_flush_ready(disp); /* 失败也要释放，否则会卡住 */
+        lv_display_flush_ready(disp); /* 必须释放，否则 LVGL 停摆 */
         return;
     }
+
+    s_cnt_stuck = 0U;
 
     s_cnt_flip_ok++;
     s_last_submit = px_map;
@@ -100,12 +122,16 @@ static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
     const void *cur = NULL;
 
+    /* 先把节拍对齐到帧边界，再确认换址已生效：
+     * 刷新周期设成 1 ms，真正决定帧率的是这里的 VSYNC 等待。 */
+    (void)axk_lcd_base_wait_vsync(20U);
+
     for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
         (void)axk_lcd_base_current(&cur, NULL);
         if (cur == s_last_submit) {
             break;
         }
-        (void)axk_lcd_base_wait(10U);
+        (void)axk_lcd_base_wait(5U);
     }
 
     lv_display_flush_ready(disp);
@@ -143,7 +169,10 @@ static void axk_lvgl_task(void *param)
             s_prev_ok = s_cnt_flip_ok;
         }
 
-        if ((next_ms == 0U) || (next_ms > AXK_LVGL_MAX_SLEEP_MS)) {
+        /* lv_timer_handler 返回 0 表示“有定时器立刻到期”，不能当成最大睡眠 */
+        if (next_ms == 0U) {
+            next_ms = 1U;
+        } else if (next_ms > AXK_LVGL_MAX_SLEEP_MS) {
             next_ms = AXK_LVGL_MAX_SLEEP_MS;
         }
         vTaskDelay(pdMS_TO_TICKS(next_ms));
@@ -166,7 +195,12 @@ int32_t axk_lcd_lvgl_init(void)
     }
 
     axk_lcd_get_frames(&s_lvgl_frames[0], &s_lvgl_frames[1], &s_lvgl_frame_bytes);
-    if (s_lvgl_frame_bytes < AXK_LVGL_FRAME_BYTES) {
+    /* 自检必须是真实比较：SDK 上报的宽高 × 2 字节必须装得进帧缓冲，
+     * 且与编译期缓冲尺寸一致（否则 LVGL 会越界写进 PSRAM 堆） */
+    if ((info.width != AXK_LCD_WIDTH) || (info.height != AXK_LCD_HEIGHT) ||
+        (s_lvgl_frame_bytes < ((uint32_t)info.width * (uint32_t)info.height * 2U))) {
+        AXK_LOGE("[lvgl] frame mismatch: %dx%d buf=%u", (int)info.width, (int)info.height,
+                 (unsigned)s_lvgl_frame_bytes);
         return -2;
     }
 
@@ -203,7 +237,7 @@ int32_t axk_lcd_lvgl_task_start(void)
 
     lv_obj_invalidate(lv_screen_active());
 
-    if (xTaskCreate(axk_lvgl_task, "axk_lvgl", AXK_LVGL_TASK_STACK, NULL, configMAX_PRIORITIES - 2U, NULL) != pdPASS) {
+    if (xTaskCreate(axk_lvgl_task, "axk_lvgl", AXK_LVGL_TASK_STACK_WORDS, NULL, configMAX_PRIORITIES - 2U, NULL) != pdPASS) {
         return -4;
     }
 

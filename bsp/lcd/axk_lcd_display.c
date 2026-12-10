@@ -69,7 +69,8 @@ void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes)
 static volatile uint32_t s_base_first;
 static volatile uint32_t s_base_retired;
 static volatile uint32_t s_base_vsync;
-static SemaphoreHandle_t s_base_sem;
+static SemaphoreHandle_t s_base_sem;   /* FIRST / RETIRED：换址完成 */
+static SemaphoreHandle_t s_vsync_sem;  /* VSYNC：帧边界（用于翻页节拍） */
 
 /**
  * @brief Base 层帧事件回调（ISR 上下文）
@@ -88,8 +89,13 @@ static void axk_lcd_base_event_cb(display_event_type_t type, void *ctx)
             s_base_retired++;
             break;
         default:
+            /* VSYNC 只是帧边界，不代表换址完成：单独唤醒，避免污染完成等待 */
             s_base_vsync++;
-            break;   /* VSYNC 也要唤醒等待者，用于把翻页对齐到帧边界 */
+            if (s_vsync_sem != NULL) {
+                xSemaphoreGiveFromISR(s_vsync_sem, &woken);
+                portYIELD_FROM_ISR(woken);
+            }
+            return;
     }
 
     if (s_base_sem != NULL) {
@@ -110,6 +116,13 @@ int32_t axk_lcd_base_enable(void)
 
     if (s_base_sem == NULL) {
         s_base_sem = xSemaphoreCreateBinary();
+    }
+    if (s_vsync_sem == NULL) {
+        s_vsync_sem = xSemaphoreCreateBinary();
+    }
+    if ((s_base_sem == NULL) || (s_vsync_sem == NULL)) {
+        AXK_LOGE("[lcd] base sem create failed");
+        return -1;
     }
 
     ret = display_bl618dg_dpu_hw_layer_set_callback(&s_axk_lcd_scanout.hw, DISPLAY_BL618DG_DPU_LAYER_BASE,
@@ -184,6 +197,14 @@ int32_t axk_lcd_base_wait(uint32_t timeout_ms)
     return (xSemaphoreTake(s_base_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) ? 0 : -1;
 }
 
+int32_t axk_lcd_base_wait_vsync(uint32_t timeout_ms)
+{
+    if (s_vsync_sem == NULL) {
+        return -1;
+    }
+    return (xSemaphoreTake(s_vsync_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) ? 0 : -1;
+}
+
 int32_t axk_lcd_display_init(void)
 {
     int ret;
@@ -207,10 +228,9 @@ int32_t axk_lcd_display_init(void)
         }
     }
 
-    /* 把画面交给 Base 层：只有它有 DPI 硬件双地址槽，换址在帧边界原子生效 */
-    (void)axk_lcd_base_enable();
-
-    return 0;
+    /* 把画面交给 Base 层：只有它有 DPI 硬件双地址槽，换址在帧边界原子生效。
+     * 失败必须上抛：否则 LVGL 会照常启动，之后每一帧 flip 都是 -EPIPE（静默黑屏）。 */
+    return axk_lcd_base_enable();
 }
 
 int32_t axk_lcd_panel_reenable(void)

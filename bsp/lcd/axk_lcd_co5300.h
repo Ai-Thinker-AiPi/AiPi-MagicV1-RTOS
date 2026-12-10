@@ -123,6 +123,8 @@ int32_t axk_lcd_base_flip(void *fb);
 int32_t axk_lcd_base_current(const void **current, const void **pending);
 /** @brief 等一次 Base 层完成事件 */
 int32_t axk_lcd_base_wait(uint32_t timeout_ms);
+/** @brief 等一次帧边界（VSYNC），用于翻页节拍 */
+int32_t axk_lcd_base_wait_vsync(uint32_t timeout_ms);
 
 /**
  * @brief 启动 DSI 错误观测任务（仅测试模式下生效）
