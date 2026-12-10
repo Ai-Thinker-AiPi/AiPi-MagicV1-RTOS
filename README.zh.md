@@ -112,7 +112,7 @@ AiPi-MagicV1-RTOS/
 └─ README.md / README.zh.md
 ```
 
-目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/aipi-os/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.8`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
+目录与文档就位，**尚无任何模块实现**，因此路径后暂不带 `*`（本仓约定：路径后标 `*` 表示已实现）。`os/` 与 `libs/aipi-os/` 都是 git submodule：前者是 SDK（`v2.3.40`），后者是 AiPi-OS 制品分发仓（钉 `aipi-os-beta-v0.0.12`），`git submodule update --init` 之后才有内容。空目录用 `.gitkeep` 占位。
 
 ## 四、开发说明
 
@@ -155,7 +155,7 @@ make ota COMX=/dev/ttyACM0 COUNT=50 # 压测：连续升级 50 次
 bank。前提：当前固件带 OTA 宿主（`app/boot/axk_boot_ota.c`）、串口独占（先停 Seahi Serial 监控）、
 已装 `python3` + `pyserial`。升级过程显示绿色进度条（百分比 / 字节 / 速率）。
 
-**内核制品。** `libs/aipi-os/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.8`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
+**内核制品。** `libs/aipi-os/` 是 `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git` 的 git submodule，钉在发布 tag（当前 `aipi-os-beta-v0.0.12`）上；静态库、公共头文件、`VERSION` 与 `MANIFEST.json` 随 tag 一起到位。再由 `CMakeLists.txt` 里一行接入链接：
 
 ```cmake
 sdk_add_static_library(libs/aipi-os/lib/libaxk_core.a)

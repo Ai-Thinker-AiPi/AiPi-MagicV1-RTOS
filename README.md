@@ -129,7 +129,7 @@ AiPi-MagicV1-RTOS/
 
 The layout and the documents are in place; no module is implemented yet, and no directory carries a trailing `*`
 (in this repository a trailing `*` marks an implemented module). `os/` and `libs/aipi-os/` are git submodules: the SDK
-(`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.8`), both filled by `git submodule update --init`.
+(`v2.3.40`) and the AiPi-OS artefact library (`aipi-os-beta-v0.0.12`), both filled by `git submodule update --init`.
 Empty directories are tracked with `.gitkeep`.
 
 ## 4. Development
@@ -178,7 +178,7 @@ read-back, flips the partition table and reboots into the new bank. Requirements
 contains the OTA host (`app/boot/axk_boot_ota.c`), the serial port is exclusive (stop Seahi Serial monitoring
 first), and `python3` + `pyserial` are installed. The green progress bar shows percentage, bytes and throughput.
 
-**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.8`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
+**Kernel drop.** `libs/aipi-os/` is a git submodule of `https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git`, pinned to a release tag (currently `aipi-os-beta-v0.0.12`): prebuilt library, public headers, `VERSION` and `MANIFEST.json` arrive together.
 One line in `CMakeLists.txt` puts it on the link line:
 
 ```cmake

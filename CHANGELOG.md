@@ -22,6 +22,7 @@
 - 目录调整：删除 `osal/` —— FreeRTOS 本体由 `os/` 子模块自带；`g_axk_osal` 桥梁随平台适配源码包释放
 - 验证：2026-12-09 `make CHIP=bl618dg BOARD=board/magicv1` 通过，配置期打印 `Select board: …/board/magicv1`，产物 39,296 B
 - 许可：产品层 MIT；内核 `.a` + 头文件专有（随仓入库，不含源码）；SDK Apache-2.0
+- 制品升级：`libs/aipi-os` 从 `aipi-os-beta-v0.0.8` 升到 `aipi-os-beta-v0.0.12`（`include/` 树未变 → API/ABI 不变；manifest 新增 `bench/rt/`，`libaxk_core.a` 38,548 → 38,360 B）；`tools/preflight.py` 全项通过（manifest 28/28、SDK v2.3.40、ABI 0x5/RVC/double-float、GCC 14.3）
 - 串口：控制台/日志串口由 2 Mbaud 改为 **1.5 Mbaud**（`defconfig` 的 `CONFIG_CONSOLE_UART_BAUDRATE=1500000`，实际线速率 1.4815 Mbaud）；`make ota` / `make attitude` 的 `--baud` 默认值与 `make flash` 的 `BAUDRATE`（根 `Makefile` 里 `?=` 到 1500000）同步；OTA 吞吐与耗时预算需在 1.5 Mbaud 下重测（见 `docs/ota-resource-budget.md`）
 - 修复（串口/OTA，1.5 Mbaud 下暴露）：`axk_ota.py` 与 `attitude/server.py` 的 DTR 语义反了（DTR 低 = 按住复位）。`make ota` 单次从 18 s 降到 **3.8 s**；`attitude` 在 CH340 上从「永远 0 字节」变为可读
 - 修复（OTA 握手）：`axk_boot_ota_poll()` 由「一次读满 7 字节再 memcmp」改为**逐字节滑动匹配**，主机在 READY 后补发一次魔数再跟 8 字节报文头；旧实现受 FIFO 残留影响会直接关闭升级窗口
@@ -34,7 +35,7 @@
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐
 - `board/bl618/` 已删除：`port/` 的职责由 `board/aipi-os/` 接管，`bsp/` 与 `board/magicv1/` 重复；产品外设驱动后续放 `board/drivers/`
 - `board/magicv1/` 为 SDK 官方板的完整副本，后续板级改动都落在这里，不再改 `os/`
-- `libs/aipi-os/` 是 AiPi-OS-Lib 的 submodule（钉 `aipi-os-beta-v0.0.5`）：`git submodule update --init` 后才有内容，升级=切 tag
+- `libs/aipi-os/` 是 AiPi-OS-Lib 的 submodule（钉 `aipi-os-beta-v0.0.12`）：`git submodule update --init` 后才有内容，升级=切 tag
 - `board/aipi-os/` 已实现 `g_axk_port`（9）与 `g_axk_osal`（31）：HOST/USB 与看门狗仍为占位，V1b 接入
 - `os/` 钉在 SDK `v2.3.40`（`a1ff6ad`），首次拉取需 `git submodule update --init --depth 1`
 - **Windows 下工程路径不能含中文**：SDK 自带的 mingw `make` 无法在非 ASCII 路径启动 cmake，表现为配置期 `make (e=2)`；WSL / Linux 不受影响
