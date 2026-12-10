@@ -38,6 +38,7 @@ static volatile uint32_t s_cnt_last;
 static volatile uint32_t s_cnt_flip_ok;
 static volatile uint32_t s_cnt_flip_bad;
 static volatile int32_t s_last_rc;
+static const void *s_last_submit;
 
 static uint32_t axk_lvgl_tick_cb(void)
 {
@@ -45,12 +46,14 @@ static uint32_t axk_lvgl_tick_cb(void)
 }
 
 /**
- * @brief LVGL flush：FULL 模式下整屏已在 px_map 里，直接交给 Base 层
+ * @brief LVGL flush（DIRECT 双缓冲）
+ *
+ * 只提交刚渲染完的那块缓冲，然后不 ready：
+ * LVGL 会在 wait_for_flushing()（= flush_wait_cb）之后自动调用 refr_sync_areas()
+ * 把本帧失效区同步到另一块缓冲，保证两块内容一致（消除局部闪）。
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
-    int ret;
-
     (void)area;
 
     s_cnt_flush++;
@@ -62,13 +65,8 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
-    /* 不需要在这里 clean：Base 层 cfg.dcache_dis=false，DPU 在每次 flip 时会整帧写回 */
-
-    /* 先把翻页对齐到面板帧边界，避免软件定时器与 59.66 Hz 拍频造成闪屏 */
-    (void)axk_lcd_base_wait(20U);
-
-    /* 背压：Base 层有 pending 或目标正好是当前显示帧时，等一次帧事件再提交 */
-    for (uint32_t try = 0U; try < 3U; try++) {
+    /* 有 pending 或目标同址则等一次帧事件，避免 -EBUSY / -EINVAL */
+    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
         const void *cur = NULL;
         const void *pend = NULL;
 
@@ -76,23 +74,40 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
         if ((pend == NULL) && (cur != px_map)) {
             break;
         }
-        (void)axk_lcd_base_wait(30U);
+        (void)axk_lcd_base_wait(20U);
     }
 
-    ret = axk_lcd_base_flip(px_map);
-    s_last_rc = ret;
-    if (ret != 0) {
+    s_last_rc = axk_lcd_base_flip(px_map);
+    if (s_last_rc != 0) {
         s_cnt_flip_bad++;
-        AXK_LOGW("[lvgl] base flip rc=%d", ret);
-    } else {
-        s_cnt_flip_ok++;
+        AXK_LOGW("[lvgl] base flip rc=%d", (int)s_last_rc);
+        lv_display_flush_ready(disp); /* 失败也要释放，否则会卡住 */
+        return;
     }
 
-    lv_display_flush_ready(disp);
+    s_cnt_flip_ok++;
+    s_last_submit = px_map;
+    /* 故意不 ready：等 flush_wait 里确认硬件换址完成，再让 LVGL 做 sync_areas */
 }
 
+/**
+ * @brief 下一次渲染前的等待：确认 Base 已完成换址（旧帧退休）
+ *
+ * LVGL 在 ready 之后会立即把失效区同步到另一块缓冲；
+ * 必须保证那块此刻已不被 DPU 扫描，所以这里要等到换址真正生效。
+ */
 static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
+    const void *cur = NULL;
+
+    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
+        (void)axk_lcd_base_current(&cur, NULL);
+        if (cur == s_last_submit) {
+            break;
+        }
+        (void)axk_lcd_base_wait(10U);
+    }
+
     lv_display_flush_ready(disp);
 }
 
@@ -173,7 +188,7 @@ int32_t axk_lcd_lvgl_init(void)
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
     lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
-                           LV_DISPLAY_RENDER_MODE_FULL);
+                           LV_DISPLAY_RENDER_MODE_DIRECT);
 
     AXK_LOGI("[lvgl] v%d.%d.%d port ready (Base layer, FULL), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
              LVGL_VERSION_PATCH, (int)info.width, (int)info.height);
