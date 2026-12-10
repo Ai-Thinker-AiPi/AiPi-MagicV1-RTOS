@@ -23,6 +23,9 @@
 /** @brief 屏侧控制脚（GPIO 编号，非封装脚号） */
 #define AXK_LCD_PIN_VBAT_EN    29U   /**< DSI_VBAT_EN：屏 VBAT 使能 */
 #define AXK_LCD_PIN_PWR_EN     32U   /**< DSI_POWER_EN：屏电源使能 */
+/** @brief 触控复位 TP_RST（面板 FPC 第 18 脚 → CN1.18，IO45）；高电平释放触控 */
+#define AXK_LCD_PIN_TP_RST 45U
+
 #define AXK_LCD_PIN_VCI_EN     44U   /**< VCI_EN：屏 PMIC 使能 */
 #define AXK_LCD_PIN_RST        48U   /**< LCD_RST：低有效复位 */
 #define AXK_LCD_PIN_TE         22U   /**< TE：撕裂同步输入 */

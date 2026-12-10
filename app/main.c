@@ -200,8 +200,6 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
 
-        axk_lcd_refresh();
-
         if ((tick % 20U) == 0U) {
             if (axk_rtc_read(&tm) == 0) {
                 AXK_LOGI("[rtc] %04d-%02d-%02d %02d:%02d:%02d",

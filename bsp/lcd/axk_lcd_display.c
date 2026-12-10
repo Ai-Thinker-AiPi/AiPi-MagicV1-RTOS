@@ -164,16 +164,19 @@ int32_t axk_lcd_fill(uint16_t rgb565)
 {
     display_fb_t fb;
     uint32_t i;
+    uint32_t page;
 
     if (s_axk_lcd_display.state != DISPLAY_STATE_READY) {
         return -1;
     }
 
-    for (i = 0U; i < (uint32_t)(AXK_LCD_WIDTH * AXK_LCD_HEIGHT); i++) {
-        axk_lcd_back_buffer()[i] = rgb565;
+    /* 两块缓冲都填，乒乓刷新时才不会在「颜色」和「黑」之间跳 */
+    for (page = 0U; page < 2U; page++) {
+        for (i = 0U; i < AXK_LCD_FB_PIXELS; i++) {
+            s_axk_lcd_fb[page][i] = rgb565;
+        }
     }
 
-    AXK_LOGI("[lcd] step4: first flip");
     fb.data = axk_lcd_back_buffer();
     fb.stride = 0U;
     fb.format = DISPLAY_FMT_RGB565;
@@ -188,22 +191,27 @@ int32_t axk_lcd_test_pattern(void)
     display_fb_t fb;
     uint32_t x;
     uint32_t y;
+    uint32_t page;
 
     if (s_axk_lcd_display.state != DISPLAY_STATE_READY) {
         return -1;
     }
 
-    /* 四象限：左上红、右上绿、左下蓝、右下白，用来同时验证分辨率、方向与像素格式 */
-    for (y = 0U; y < AXK_LCD_HEIGHT; y++) {
-        for (x = 0U; x < AXK_LCD_WIDTH; x++) {
-            uint16_t color;
+    /* 四象限：左上红、右上绿、左下蓝、右下白；两块缓冲都画，避免乒乓闪烁 */
+    for (page = 0U; page < 2U; page++) {
+        uint16_t *buf = s_axk_lcd_fb[page];
 
-            if (y < (AXK_LCD_HEIGHT / 2U)) {
-                color = (x < (AXK_LCD_WIDTH / 2U)) ? 0xF800U : 0x07E0U;
-            } else {
-                color = (x < (AXK_LCD_WIDTH / 2U)) ? 0x001FU : 0xFFFFU;
+        for (y = 0U; y < AXK_LCD_HEIGHT; y++) {
+            for (x = 0U; x < AXK_LCD_WIDTH; x++) {
+                uint16_t color;
+
+                if (y < (AXK_LCD_HEIGHT / 2U)) {
+                    color = (x < (AXK_LCD_WIDTH / 2U)) ? 0xF800U : 0x07E0U;
+                } else {
+                    color = (x < (AXK_LCD_WIDTH / 2U)) ? 0x001FU : 0xFFFFU;
+                }
+                buf[y * AXK_LCD_WIDTH + x] = color;
             }
-            axk_lcd_back_buffer()[y * AXK_LCD_WIDTH + x] = color;
         }
     }
 

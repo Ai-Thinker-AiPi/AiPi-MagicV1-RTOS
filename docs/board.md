@@ -17,7 +17,8 @@
 | 功能 | 接口 | 引脚 | 备注 |
 |---|---|---|---|
 | MIPI DSI 屏 | DSI 2 lane | GPIO23/24（D0）、GPIO27/28（CLK） | 2.0 寸 460×460 AMOLED |
-| 屏控制 | GPIO | `LCD_RST` GPIO48、`TE` GPIO22、`VCI_EN` GPIO44、`DSI_POWER_EN` GPIO45 | 上电时序不可颠倒 |
+| 屏控制 | GPIO | `DSI_POWER_EN` **IO32**（LDO2 EN）、`DSI_VBAT_EN` **IO29**（升压 U2 EN）、`VCI_EN` **IO44**（面板 FPC 第 1 脚）、`LCD_RST` **IO48**（第 10 脚）、`TE` **IO22**（第 9 脚） | 上电时序不可颠倒 |
+| 触控 | GPIO | `TP_RST` **IO45**（FPC 第 18 脚）、`TP_INT` **IO43**（第 17 脚）、`TP_SCL/SDA` IO47/IO46（I2C1） | 触控与屏共用 FPC |
 | 触摸 | I²C1 | SDA GPIO46 / SCL GPIO47，INT GPIO25，RST GPIO43 | 与加速度计共总线 |
 | 加速度计 | I²C1 + INT | `SC7A20_INT1` GPIO20、`SC7A20_INT2` GPIO21 | 6D 方向、运动/敲击 |
 | WS2812 灯环 | 单总线 + 使能 | DIN GPIO7、`WS2812_EN` GPIO6 | 负载开关拉高才出光 |

@@ -40,6 +40,8 @@ static int32_t axk_lcd_gpio_init(void)
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN, GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
     /* IO44 = 面板座 CN1 第 1 脚 VCI_EN（网表里没有单独命名的 VCI 网络，就是这条） */
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_TP_RST, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_TP_RST);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_TE, GPIO_INPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
 
@@ -94,13 +96,18 @@ int32_t axk_lcd_power_on(void)
     bflb_mtimer_delay_ms(AXK_LCD_VBAT_DELAY_MS);
     AXK_LOGI("[lcd] vbat_en -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN));
 
+    axk_lcd_pin_write(AXK_LCD_PIN_TP_RST, true);
+    bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
+    AXK_LOGI("[lcd] tp_rst -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_TP_RST));
+
     axk_lcd_pin_write(AXK_LCD_PIN_VCI_EN, true);
     bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
     AXK_LOGI("[lcd] vci_en -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN));
 
     axk_lcd_reset();
 
-    AXK_LOGI("[lcd] pins 3v3_en=%d vbat_en=%d vci_en=%d rst=%d",
+    AXK_LOGI("[lcd] pins 3v3_en=%d vbat_en=%d tp_rst=%d vci_en=%d rst=%d",
+             (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_TP_RST),
              (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN),
              (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN),
              (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN),
