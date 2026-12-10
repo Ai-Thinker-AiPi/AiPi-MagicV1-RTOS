@@ -56,6 +56,9 @@
               background:#111820;border:1px solid #2a3a4a;border-radius:10px;padding:18px 20px">
     <div id="caltitle" style="font-size:16px;color:#79c0ff;margin-bottom:8px"></div>
     <div id="caltext" style="font-size:13px;line-height:1.9;white-space:pre-line"></div>
+    <div id="calposehint" style="margin-top:10px;color:#8b949e;font-size:12px;line-height:1.8">
+      模型已固定在 <b>这一步的目标姿态</b>，照着摆即可；「记录当前姿态」读的是实物当前的重力方向。
+    </div>
     <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
       <button id="calcap" class="b">记录当前姿态</button>
       <button id="calprev" class="b">上一步</button>
@@ -86,7 +89,19 @@ let zBase = 0;
 let posX = 0;
 let posY = 0;
 const MODEL_UP = new THREE.Vector3(0, 0, 1);
+const GROUND_Z = -42;                        // 参考面高度
+const modelExtent = new THREE.Vector3(260, 260, 260);  // 缩放后模型的三轴尺寸
 let dirCnt = 0;
+/* 引导期间模型固定显示的目标姿态（世界 up = +Z）：
+   屏幕朝上 = 单位阵；顶部朝上 = x→x, y→z, z→-y；右侧朝上 = x→z, y→-x, z→-y */
+const POSE_QUAT = [
+  new THREE.Quaternion(),
+  new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0))),
+  new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0)))
+];
+let guidePose = -1;   // >=0：引导中，模型停在该步的目标姿态
 let lastUp = MODEL_UP.clone();
 let lastSeq = -1;
 let lastSeqAt = 0;
@@ -210,13 +225,13 @@ const ground = new THREE.Mesh(
   new THREE.PlaneGeometry(1400, 1400),
   new THREE.MeshPhongMaterial({color:0x1a2533, shininess:0})
 );
-ground.position.z = -42;
+ground.position.z = GROUND_Z;
 ground.receiveShadow = true;
 scene.add(ground);
 
 const grid = new THREE.GridHelper(1200, 48, 0x3d8bfd, 0x2a3a4a);
 grid.rotation.x = Math.PI / 2;
-grid.position.z = -41;
+grid.position.z = GROUND_Z + 1;
 scene.add(grid);
 
 const yawGroup = new THREE.Group();
@@ -239,6 +254,7 @@ function fitObject(obj) {
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
   const scale = 260 / maxDim;
+  modelExtent.copy(size).multiplyScalar(scale);
   holder.scale.setScalar(scale);
   holder.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
   holder.updateMatrixWorld(true);
@@ -288,12 +304,17 @@ function render() {
     }
   }
 
-  const qRel = qNow.clone().multiply(qZero ? qZero.clone().invert() : new THREE.Quaternion());
+  if (guidePose >= 0) {
+    /* 引导中：模型停在目标姿态，用户照着摆；这段不跟 IMU，避免边看边乱转 */
+    rig.quaternion.copy(POSE_QUAT[Math.min(guidePose, POSE_QUAT.length - 1)]);
+  } else {
+    const qRel = qNow.clone().multiply(qZero ? qZero.clone().invert() : new THREE.Quaternion());
 
-  /* 四元数二次平滑 + 死区：静止时只有小于 0.4° 的抖动就完全不更新 */
-  const dq = rig.quaternion.angleTo(qRel);
-  if (dq > 0.02) {
-    rig.quaternion.slerp(qRel, 0.12);
+    /* 四元数二次平滑 + 死区：静止时只有小于 0.4° 的抖动就完全不更新 */
+    const dq = rig.quaternion.angleTo(qRel);
+    if (dq > 0.02) {
+      rig.quaternion.slerp(qRel, 0.12);
+    }
   }
 
   /* 用相对姿态旋转“向上”向量，得到稳定的倾斜角与方位角 */
@@ -308,7 +329,13 @@ function render() {
   }
   const yawDeg = Number(document.getElementById('yaw').value) * Math.PI / 180;
   yawGroup.rotation.z = yawDeg;
-  rig.position.set(posX, posY, zBase + zOffSmooth);
+  if (guidePose >= 0) {
+    /* 引导：按目标姿态贴地，忽略手动偏移。竖直方向：平放=Z 厚度，顶部朝上=Y，右侧朝上=X */
+    const half = [modelExtent.z, modelExtent.y, modelExtent.x][Math.min(guidePose, 2)] / 2;
+    rig.position.set(0, 0, GROUND_Z + half);
+  } else {
+    rig.position.set(posX, posY, zBase + zOffSmooth);
+  }
 
   const v = MODEL_UP.clone().applyQuaternion(rig.quaternion);
   const tilt = Math.acos(Math.min(1, Math.max(-1, v.z))) * 180 / Math.PI;
@@ -506,6 +533,9 @@ function renderCal() {
   document.getElementById('calcap').style.visibility = st.m ? 'visible' : 'hidden';
   document.getElementById('calprev').style.visibility = poseIdx === 0 ? 'hidden' : 'visible';
   document.getElementById('calnext').textContent = (poseIdx === POSES.length - 1) ? '完成' : '下一步';
+  /* 每一步都让模型停在“该摆成什么样”，4/4 完成页保留最后一步的姿态 */
+  guidePose = Math.min(poseIdx, POSE_QUAT.length - 1);
+  document.getElementById('calposehint').style.display = st.m ? 'block' : 'none';
 }
 function openCal() {
   poseIdx = 0; captured = [];
@@ -519,6 +549,7 @@ function closeCal(done) {
     updateCalStat();
   }
   document.getElementById('calmask').style.display = 'none';
+  guidePose = -1;   // 恢复实时跟随
 }
 document.getElementById('calcap').onclick = () => {
   const g = new THREE.Vector3(smooth.x, smooth.y, smooth.z);
