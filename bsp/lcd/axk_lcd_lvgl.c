@@ -151,11 +151,25 @@ static void axk_lvgl_task(void *param)
 
     for (;;) {
         static uint32_t s_log_ms;
+        static uint32_t s_busy_us;
+        static uint32_t s_win_start_us;
+        uint32_t t0 = (uint32_t)bflb_mtimer_get_time_us();
 
         lv_task_handler();
 
+        s_busy_us += (uint32_t)bflb_mtimer_get_time_us() - t0;
+
         if ((bflb_mtimer_get_time_ms() - s_log_ms) > 3000U) {
             s_log_ms = bflb_mtimer_get_time_ms();
+            {
+                uint32_t now = (uint32_t)bflb_mtimer_get_time_us();
+                uint32_t win = now - s_win_start_us;
+
+                AXK_LOGI("[lvgl] render duty=%u%% busy=%uus window=%uus", (unsigned)((s_busy_us * 100U) / (win ? win : 1U)),
+                         (unsigned)s_busy_us, (unsigned)win);
+                s_busy_us = 0U;
+                s_win_start_us = now;
+            }
             AXK_LOGI("[lvgl] flush=%u last=%u ok=%u bad=%u first=%u ret=%u vsync=%u rc=%d",
                      (unsigned)s_cnt_flush, (unsigned)s_cnt_last, (unsigned)s_cnt_flip_ok, (unsigned)s_cnt_flip_bad,
                      (unsigned)s_cnt_first, (unsigned)s_cnt_retired, (unsigned)s_cnt_vsync, (int)s_last_rc);
