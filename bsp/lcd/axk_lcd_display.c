@@ -18,6 +18,9 @@
 #include "display.h"
 #include "panel/dcs/display_panel_dcs.h"
 #include "scanout/bl618dg_dpu/display_bl618dg_dpu_scanout.h"
+#include "scanout/bl618dg_dpu/display_bl618dg_dpu_hw.h"
+#include "FreeRTOS.h"
+#include "semphr.h"
 
 #include "axk/common/axk_log.h"
 #include "axk_lcd_co5300.h"
@@ -62,6 +65,125 @@ void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes)
     }
 }
 
+/** @brief Base 层帧事件计数（Base 走 DPI 硬件双地址槽换址，换址在帧边界原子生效） */
+static volatile uint32_t s_base_first;
+static volatile uint32_t s_base_retired;
+static volatile uint32_t s_base_vsync;
+static SemaphoreHandle_t s_base_sem;
+
+/**
+ * @brief Base 层帧事件回调（ISR 上下文）
+ */
+static void axk_lcd_base_event_cb(display_event_type_t type, void *ctx)
+{
+    BaseType_t woken = pdFALSE;
+
+    (void)ctx;
+
+    switch (type) {
+        case DISPLAY_EVT_FB_FIRST:
+            s_base_first++;
+            break;
+        case DISPLAY_EVT_FB_RETIRED:
+            s_base_retired++;
+            break;
+        default:
+            s_base_vsync++;
+            return;
+    }
+
+    if (s_base_sem != NULL) {
+        xSemaphoreGiveFromISR(s_base_sem, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
+}
+
+/**
+ * @brief 启用 Base 层（全屏 RGB565）并挂接事件回调
+ *
+ * @return int32_t 0 成功
+ */
+int32_t axk_lcd_base_enable(void)
+{
+    display_bl618dg_dpu_layer_cfg_t cfg = { 0 };
+    int ret;
+
+    if (s_base_sem == NULL) {
+        s_base_sem = xSemaphoreCreateBinary();
+    }
+
+    ret = display_bl618dg_dpu_hw_layer_set_callback(&s_axk_lcd_scanout.hw, DISPLAY_BL618DG_DPU_LAYER_BASE,
+                                                    axk_lcd_base_event_cb, NULL);
+    if (ret != 0) {
+        AXK_LOGE("[lcd] base callback ret=%d", ret);
+        return ret;
+    }
+
+    cfg.format = DISPLAY_FMT_RGB565;
+    cfg.window.x = 0U; /* 全屏 */
+    cfg.window.y = 0U;
+    cfg.window.width = 0U;
+    cfg.window.height = 0U;
+    cfg.alpha = 0U;
+    cfg.dcache_dis = false;
+
+    ret = display_bl618dg_dpu_hw_layer_config(&s_axk_lcd_scanout.hw, DISPLAY_BL618DG_DPU_LAYER_BASE, &cfg);
+    if (ret != 0) {
+        AXK_LOGE("[lcd] base config ret=%d", ret);
+        return ret;
+    }
+
+    AXK_LOGI("[lcd] base layer enabled (hardware frame-boundary swap)");
+    return 0;
+}
+
+/**
+ * @brief 向 Base 层提交一帧
+ *
+ * @param[in] fb 帧地址（RGB565，全屏）
+ * @return int32_t 0 成功；负值失败
+ */
+int32_t axk_lcd_base_flip(void *fb)
+{
+    display_fb_t f = { 0 };
+
+    f.data = fb;
+    f.stride = 0U;
+    f.format = DISPLAY_FMT_RGB565;
+
+    return display_bl618dg_dpu_hw_layer_flip(&s_axk_lcd_scanout.hw, DISPLAY_BL618DG_DPU_LAYER_BASE, &f, NULL);
+}
+
+/**
+ * @brief 读 Base 层当前正在显示的帧地址（硬件真值）
+ */
+int32_t axk_lcd_base_current(const void **current, const void **pending)
+{
+    display_bl618dg_dpu_layer_info_t info;
+    int ret = display_bl618dg_dpu_hw_layer_get_info(&s_axk_lcd_scanout.hw, DISPLAY_BL618DG_DPU_LAYER_BASE, &info);
+
+    if (ret == 0) {
+        if (current != NULL) {
+            *current = info.current;
+        }
+        if (pending != NULL) {
+            *pending = info.pending;
+        }
+    }
+    return ret;
+}
+
+/**
+ * @brief 等一次 Base 层完成事件（FIRST/RETIRED）
+ */
+int32_t axk_lcd_base_wait(uint32_t timeout_ms)
+{
+    if (s_base_sem == NULL) {
+        return -1;
+    }
+    return (xSemaphoreTake(s_base_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) ? 0 : -1;
+}
+
 int32_t axk_lcd_display_init(void)
 {
     int ret;
@@ -84,6 +206,9 @@ int32_t axk_lcd_display_init(void)
                      (int)info.format, (int)info.state);
         }
     }
+
+    /* 把画面交给 Base 层：只有它有 DPI 硬件双地址槽，换址在帧边界原子生效 */
+    (void)axk_lcd_base_enable();
 
     return 0;
 }

@@ -115,6 +115,15 @@ int32_t axk_lcd_panel_reenable(void);
  */
 int32_t axk_lcd_show_test_pattern(void);
 
+/** @brief 启用 Base 层（全屏 RGB565，硬件帧边界换址） */
+int32_t axk_lcd_base_enable(void);
+/** @brief 向 Base 层提交一帧 */
+int32_t axk_lcd_base_flip(void *fb);
+/** @brief 读 Base 层当前/待显示帧地址 */
+int32_t axk_lcd_base_current(const void **current, const void **pending);
+/** @brief 等一次 Base 层完成事件 */
+int32_t axk_lcd_base_wait(uint32_t timeout_ms);
+
 /**
  * @brief 启动 DSI 错误观测任务（仅测试模式下生效）
  *
