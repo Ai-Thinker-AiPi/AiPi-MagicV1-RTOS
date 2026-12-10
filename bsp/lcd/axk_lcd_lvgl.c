@@ -62,8 +62,7 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
-    /* DPU 读 PSRAM 前把整帧写回 */
-    bflb_l1c_dcache_clean_range(px_map, AXK_LVGL_FRAME_BYTES);
+    /* 不需要在这里 clean：Base 层 cfg.dcache_dis=false，DPU 在每次 flip 时会整帧写回 */
 
     /* 先把翻页对齐到面板帧边界，避免软件定时器与 59.66 Hz 拍频造成闪屏 */
     (void)axk_lcd_base_wait(20U);
