@@ -14,6 +14,6 @@ void lv_demo_args_init(lv_demo_args_t *args)
 
     lv_memzero(args, sizeof(lv_demo_args_t));
     /* 必须指向当前活动屏幕：demo 内部 lv_tabview_create(args->parent) 用它当父对象。
-     * 传 NULL 会创建一块新屏幕且从不 load，表现为「demo 不显示」。 */
+     * 传 NULL 会创建一块新屏幕且从不 load，表现为 demo 不显示。 */
     args->parent = lv_screen_active();
 }

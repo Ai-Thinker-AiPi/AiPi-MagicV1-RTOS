@@ -20,14 +20,13 @@ struct _lv_demo_args {
 };
 
 /**
- * @brief 以默认值初始化 demo 参数
+ * @brief 以默认值初始化 demo 参数（parent = 当前活动屏幕）
  *
  * @param[in] args 参数结构
  * @return void
  */
 void lv_demo_args_init(lv_demo_args_t *args);
 
-/* benchmark 内部会调用 widgets demo，需要其声明 */
 #if LV_USE_DEMO_WIDGETS
 #include "widgets/lv_demo_widgets.h"
 #endif

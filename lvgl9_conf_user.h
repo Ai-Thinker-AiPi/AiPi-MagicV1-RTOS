@@ -669,7 +669,7 @@
 #define LV_FONT_MONTSERRAT_10 0
 #define LV_FONT_MONTSERRAT_12 1
 #define LV_FONT_MONTSERRAT_14 1
-#define LV_FONT_MONTSERRAT_16 0
+#define LV_FONT_MONTSERRAT_16 1
 #define LV_FONT_MONTSERRAT_18 1
 #define LV_FONT_MONTSERRAT_20 1
 #define LV_FONT_MONTSERRAT_22 1
@@ -1125,7 +1125,7 @@
 
      /** 1: Show CPU usage and FPS count.
       *  - Requires `LV_USE_SYSMON = 1` */
-#define LV_USE_PERF_MONITOR 1
+#define LV_USE_PERF_MONITOR 0
 #if LV_USE_PERF_MONITOR
 #define LV_USE_PERF_MONITOR_POS LV_ALIGN_TOP_RIGHT
 
@@ -1485,7 +1485,7 @@
 
 #if LV_USE_DEMO_BENCHMARK
     /** Use fonts where bitmaps are aligned 16 byte and has Nx16 byte stride */
-#define LV_DEMO_BENCHMARK_ALIGNED_FONTS 1
+#define LV_DEMO_BENCHMARK_ALIGNED_FONTS 0
 #endif
 
 /** Render test for each primitive.

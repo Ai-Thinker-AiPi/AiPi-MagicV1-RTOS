@@ -3,7 +3,7 @@
 CONFIG_PSRAM=y
 CONFIG_PSRAM_LENGTH=0x1000000
 CONFIG_OVERRIDE_BOOT2FILE="board/magicv1/config/boot2_bl618dg_isp_release_v8.2.5.bin"
-CONFIG_OVERRIDE_PTFILE="board/magicv1/config/partition_cfg_8M_single.toml"
+CONFIG_OVERRIDE_PTFILE="board/magicv1/config/partition_cfg_8M.toml"
 CONFIG_OVERRIDE_DTSFILE="board/magicv1/config/bl_factory_params_IoTKitA_auto.dts"
 
 # 平台适配层（board/aipi-os）依赖 FreeRTOS 与栈水位统计
