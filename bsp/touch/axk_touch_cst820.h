@@ -43,6 +43,9 @@ typedef struct {
  */
 int32_t axk_touch_init(void);
 
+/** @brief 扫描 I2C1 总线并打印有应答的地址（bring-up 用） */
+void axk_touch_scan_bus(void);
+
 /**
  * @brief 读一次触摸状态
  *
@@ -52,6 +55,14 @@ int32_t axk_touch_init(void);
  *              - -1: 参数非法或 I2C 失败
  */
 int32_t axk_touch_read(axk_touch_point_t *point);
+
+/**
+ * @brief 注册 LVGL 指针输入设备（触摸）
+ *
+ * @return int32_t 0 成功；-1 创建失败
+ * @note 必须在 lv_init() 之后、渲染任务启动之前调用。
+ */
+int32_t axk_touch_lvgl_init(void);
 
 /**
  * @brief 直接读 CST820 的一段寄存器（调试用）

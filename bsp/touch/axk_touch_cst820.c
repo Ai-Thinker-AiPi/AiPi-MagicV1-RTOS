@@ -15,24 +15,55 @@
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_i2c.h"
+
+#include "lvgl.h"
+
+#include "axk/common/axk_log.h"
 #include "bflb_mtimer.h"
 
 #include "axk_touch_cst820.h"
 
 /** @brief 是否启用候选上报映射（1=按候选布局解析坐标，0=仅读原始字节） */
-#define AXK_TOUCH_CST820_USE_CANDIDATE_MAP 0
+#define AXK_TOUCH_CST820_USE_CANDIDATE_MAP 1
 
 /** @brief 候选映射下的寄存器起点（待厂商文档确认） */
+/* CST816S/CST820 通用寄存器布局（读 0x01 起 6 字节）：
+ *   [0]=手势  [1]=触点数  [2]=X 高 4 bit  [3]=X 低 8 bit  [4]=Y 高 4 bit  [5]=Y 低 8 bit */
+#define AXK_TOUCH_CST820_REG_GESTURE       0x01U
 #define AXK_TOUCH_CST820_REG_STATUS        0x02U
 #define AXK_TOUCH_CST820_REG_POINT1        0x03U
 
 /** @brief 复位与上电等待时间（手册：Tpor 100 ms、复位脉冲 >= 0.1 ms、复位后 100 ms） */
 #define AXK_TOUCH_POWER_ON_MS              100U
-#define AXK_TOUCH_RST_LOW_MS               1U
-#define AXK_TOUCH_RST_WAIT_MS              100U
+#define AXK_TOUCH_RST_LOW_MS               10U
+#define AXK_TOUCH_RST_WAIT_MS              200U
 
 static struct bflb_device_s *s_axk_touch_i2c;
 static struct bflb_device_s *s_axk_touch_gpio;
+
+/**
+ * @brief 把触摸复位脚驱到指定电平
+ *
+ * @param[in] high true 高，false 低
+ * @return void
+ * @note 与 LCD 侧一致：每次写前重新 gpio_init（OUTPUT|INPUT|PULLUP）再 set/reset，
+ *       否则对 GPIO>=32 的脚写高不生效（实测 IO43 会读回 0，触摸 IC 一直处于复位）。
+ */
+static void axk_touch_pin_write(bool high)
+{
+    if (s_axk_touch_gpio == NULL) {
+        return;
+    }
+
+    bflb_gpio_init(s_axk_touch_gpio, AXK_TOUCH_PIN_RST,
+                   GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+
+    if (high) {
+        bflb_gpio_set(s_axk_touch_gpio, AXK_TOUCH_PIN_RST);
+    } else {
+        bflb_gpio_reset(s_axk_touch_gpio, AXK_TOUCH_PIN_RST);
+    }
+}
 
 int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len)
 {
@@ -55,6 +86,60 @@ int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len)
     return (bflb_i2c_transfer(s_axk_touch_i2c, msg, 2) == 0) ? 0 : -1;
 }
 
+/**
+ * @brief 扫描 I2C1 总线（0x08..0x77），日志打印有应答的地址
+ *
+ * @return void
+ * @note 仅用于 bring-up 定位：CST820 应在 0x15。
+ */
+void axk_touch_scan_bus(void)
+{
+    struct bflb_i2c_msg_s msg;
+    uint8_t dummy = 0U;
+    uint8_t found = 0U;
+
+    if (s_axk_touch_i2c == NULL) {
+        s_axk_touch_i2c = bflb_device_get_by_name("i2c1");
+        if (s_axk_touch_i2c == NULL) {
+            AXK_LOGE("[touch] i2c1 not available");
+            return;
+        }
+    }
+
+    for (uint8_t addr = 0x08U; addr < 0x78U; addr++) {
+        msg.addr = addr;
+        msg.flags = I2C_M_READ;
+        msg.buffer = &dummy;
+        msg.length = 1U;
+        if (bflb_i2c_transfer(s_axk_touch_i2c, &msg, 1) == 0) {
+            AXK_LOGI("[touch] i2c1 found 0x%02x", (unsigned)addr);
+            found++;
+        }
+    }
+
+    AXK_LOGI("[touch] i2c1 scan done, %u device(s)", (unsigned)found);
+
+    /* 再扫一遍 i2c0（排除触摸挂在另一条总线） */
+    {
+        struct bflb_device_s *i2c0 = bflb_device_get_by_name("i2c0");
+        uint8_t n0 = 0U;
+
+        if (i2c0 != NULL) {
+            for (uint8_t addr = 0x08U; addr < 0x78U; addr++) {
+                msg.addr = addr;
+                msg.flags = I2C_M_READ;
+                msg.buffer = &dummy;
+                msg.length = 1U;
+                if (bflb_i2c_transfer(i2c0, &msg, 1) == 0) {
+                    AXK_LOGI("[touch] i2c0 found 0x%02x", (unsigned)addr);
+                    n0++;
+                }
+            }
+            AXK_LOGI("[touch] i2c0 scan done, %u device(s)", (unsigned)n0);
+        }
+    }
+}
+
 int32_t axk_touch_init(void)
 {
     uint8_t probe = 0U;
@@ -70,15 +155,39 @@ int32_t axk_touch_init(void)
         bflb_gpio_init(s_axk_touch_gpio, AXK_TOUCH_PIN_INT, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
 
         bflb_mtimer_delay_ms(AXK_TOUCH_POWER_ON_MS);
-        bflb_gpio_reset(s_axk_touch_gpio, AXK_TOUCH_PIN_RST);
+        axk_touch_pin_write(false);
         bflb_mtimer_delay_ms(AXK_TOUCH_RST_LOW_MS);
-        bflb_gpio_set(s_axk_touch_gpio, AXK_TOUCH_PIN_RST);
+        axk_touch_pin_write(true);
         bflb_mtimer_delay_ms(AXK_TOUCH_RST_WAIT_MS);
+        AXK_LOGI("[touch] TP_RST(IO%u) -> %d", (unsigned)AXK_TOUCH_PIN_RST,
+                 (int)bflb_gpio_read(s_axk_touch_gpio, AXK_TOUCH_PIN_RST));
     }
 
     if (axk_touch_read_raw(0x00U, &probe, 1U) != 0) {
+        AXK_LOGW("[touch] no ack at 0x%02x (rst 10ms/200ms), scanning bus", (unsigned)AXK_TOUCH_CST820_ADDR);
+        axk_touch_scan_bus();
+        /* 诊断：0x19 若是 SC7A20，读 WHO_AM_I(0x0F)=0x11；同时看 TP_INT 电平 */
+        {
+            struct bflb_i2c_msg_s m[2];
+            uint8_t reg = 0x0FU;
+            uint8_t id = 0U;
+
+            m[0].addr = 0x19U; m[0].flags = I2C_M_WRITE; m[0].buffer = &reg; m[0].length = 1U;
+            m[1].addr = 0x19U; m[1].flags = I2C_M_READ;  m[1].buffer = &id;  m[1].length = 1U;
+            if (bflb_i2c_transfer(s_axk_touch_i2c, m, 2) == 0) {
+                AXK_LOGI("[touch] dev 0x19 WHO_AM_I=0x%02x %s", (unsigned)id,
+                         (id == 0x11U) ? "(SC7A20 加速度计)" : "(未知)");
+            }
+            if (s_axk_touch_gpio != NULL) {
+                AXK_LOGI("[touch] TP_INT(IO%u)=%d  TP_RST(IO%u)=%d", (unsigned)AXK_TOUCH_PIN_INT,
+                         (int)bflb_gpio_read(s_axk_touch_gpio, AXK_TOUCH_PIN_INT), (unsigned)AXK_TOUCH_PIN_RST,
+                         (int)bflb_gpio_read(s_axk_touch_gpio, AXK_TOUCH_PIN_RST));
+            }
+        }
         return -2;
     }
+
+    AXK_LOGI("[touch] cst820 ack, reg0=0x%02x", (unsigned)probe);
 
     return 0;
 }
@@ -96,23 +205,68 @@ int32_t axk_touch_read(axk_touch_point_t *point)
     point->x = 0U;
     point->y = 0U;
 
-    if (axk_touch_read_raw(AXK_TOUCH_CST820_REG_STATUS, raw, sizeof(raw)) != 0) {
+    /* 从 0x01 起连续读 6 字节：手势 + 触点数 + X/Y */
+    if (axk_touch_read_raw(AXK_TOUCH_CST820_REG_GESTURE, raw, sizeof(raw)) != 0) {
         return -1;
     }
 
-    status = raw[0];
+    status = raw[1]; /* raw[0] 是手势，raw[1] 才是触点数 */
 
 #if (AXK_TOUCH_CST820_USE_CANDIDATE_MAP == 1)
-    /* 候选布局（待确认）：status.低 4 位为触点数；随后 4 字节为 X/Y 的 12 bit 高低位 */
+    /* 0x01 起：raw[1]=触点数，raw[2]=Xh(低4位有效)，raw[3]=Xl，raw[4]=Yh，raw[5]=Yl */
     point->points = (uint8_t)(status & 0x0FU);
     if (point->points != 0U) {
-        point->x = (uint16_t)(((uint16_t)raw[1] << 4) | (raw[3] >> 4));
-        point->y = (uint16_t)(((uint16_t)raw[2] << 4) | (raw[3] & 0x0FU));
+        point->x = (uint16_t)(((uint16_t)(raw[2] & 0x0FU) << 8) | (uint16_t)raw[3]);
+        point->y = (uint16_t)(((uint16_t)(raw[4] & 0x0FU) << 8) | (uint16_t)raw[5]);
     }
 #else
     /* 映射未确认前只暴露原始字节：status 先当作触点数占位，坐标保持 0 */
     point->points = (status != 0U) ? 1U : 0U;
 #endif
 
+    return 0;
+}
+
+/**
+ * @brief LVGL 输入设备读取回调（在 LVGL 任务里被调用）
+ *
+ * @param[in]  indev LVGL 输入设备
+ * @param[out] data  上报数据
+ * @return void
+ * @note LV_OS_NONE 下 LVGL 无内部锁，本回调只在渲染任务上下文执行。
+ */
+static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    static uint32_t s_last_log_ms;
+    axk_touch_point_t p;
+
+    (void)indev;
+
+    if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
+        data->point.x = (int32_t)p.x;
+        data->point.y = (int32_t)p.y;
+        data->state = LV_INDEV_STATE_PRESSED;
+
+        if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 100U) {
+            s_last_log_ms = bflb_mtimer_get_time_ms();
+            AXK_LOGI("[touch] (%u,%u) points=%u", (unsigned)p.x, (unsigned)p.y, (unsigned)p.points);
+        }
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
+int32_t axk_touch_lvgl_init(void)
+{
+    lv_indev_t *indev = lv_indev_create();
+
+    if (indev == NULL) {
+        return -1;
+    }
+
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, axk_touch_indev_cb);
+
+    AXK_LOGI("[touch] lvgl indev registered");
     return 0;
 }

@@ -35,6 +35,7 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_ui.h"
+#include "axk_touch_cst820.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -146,6 +147,16 @@ static void axk_display_init_task(void *arg)
         AXK_LOGE("[lvgl] port init failed");
         vTaskDelete(NULL);
         return;
+    }
+
+    /* 触摸：TP_VDD 由面板 FPC 供电，必须在上电之后初始化 */
+    {
+        int32_t touch_ret = axk_touch_init();
+
+        AXK_LOGI("[touch] init %s (ret=%d)", (touch_ret == 0) ? "ok" : "FAIL", (int)touch_ret);
+        if (touch_ret == 0) {
+            (void)axk_touch_lvgl_init();
+        }
     }
 
     if (axk_ui_init() != 0) {
