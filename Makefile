@@ -42,12 +42,12 @@ preflight:
 # 先按默认板编译再升级，避免下发旧镜像
 ota:
 	$(MAKE) CHIP=bl618dg BOARD=board/magicv1 build
-	$(PYTHON) tools/axk_ota.py --port $(if $(COMX),$(COMX),/dev/ttyACM0) --baud $(if $(BAUDRATE),$(BAUDRATE),2000000) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
+	$(PYTHON) tools/axk_ota.py --port $(if $(COMX),$(COMX),/dev/ttyACM0) --baud $(if $(BAUDRATE),$(BAUDRATE),1500000) --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --count $(if $(COUNT),$(COUNT),1)
 .PHONY: ota
 
 # UART OTA 说明：make ota 不需要 BOOT，脚本在 tools/axk_ota.py
 
 # 板子姿态本地预览：浏览器打开 http://127.0.0.1:8090
 attitude:
-	$(PYTHON) tools/attitude/server.py --port $(if $(COMX),$(COMX),auto) --baud $(if $(BAUDRATE),$(BAUDRATE),2000000) --http $(if $(HTTP_PORT),$(HTTP_PORT),8090)
+	$(PYTHON) tools/attitude/server.py --port $(if $(COMX),$(COMX),auto) --baud $(if $(BAUDRATE),$(BAUDRATE),1500000) --http $(if $(HTTP_PORT),$(HTTP_PORT),8090)
 .PHONY: attitude

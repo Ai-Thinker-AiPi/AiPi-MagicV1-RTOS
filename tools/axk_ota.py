@@ -110,7 +110,7 @@ def one_cycle(port, baud, image, no_reset):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyACM0")
-    ap.add_argument("--baud", type=int, default=2000000)
+    ap.add_argument("--baud", type=int, default=1500000)
     ap.add_argument("--image", required=True)
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--no-reset", action="store_true")

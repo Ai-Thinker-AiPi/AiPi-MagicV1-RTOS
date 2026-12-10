@@ -11,9 +11,14 @@
 
 ```bash
 cd tools/attitude
-python3 server.py --port /dev/ttyACM0 --http 8090
+python3 server.py --http 8090        # 端口自动识别、波特率默认 1.5 Mbaud
 # 浏览器打开 http://127.0.0.1:8090
 ```
+
+串口这边不用传参数：`--port` 默认 `auto`（优先 `/dev/serial/by-id/*`，其次
+`ttyACM*` / `ttyUSB*`，每次重连重新解析），`--baud` 默认 `1500000`——与固件
+`defconfig` 里的 `CONFIG_CONSOLE_UART_BAUDRATE=1500000` 对应。板载 CH340 在
+2 Mbaud 下收不稳，所以两边都定在 1.5 Mbaud；换波特率时**两边必须一起改**。
 
 依赖：`pyserial`。`vendor/` 里的 three.js 与 `model.glb` 随仓库提交，不需要联网。
 服务端可以在任意工作目录启动（内部按脚本自身路径找静态文件）。

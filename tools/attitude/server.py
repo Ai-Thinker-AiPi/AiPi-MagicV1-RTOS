@@ -182,7 +182,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="auto",
                     help="串口设备；auto 表示自动扫描 ttyACM*/ttyUSB*/by-id")
-    ap.add_argument("--baud", type=int, default=2000000)
+    ap.add_argument("--baud", type=int, default=1500000)
     ap.add_argument("--http", type=int, default=8090)
     args = ap.parse_args()
     HERE = os.path.dirname(os.path.abspath(__file__))

@@ -9,5 +9,8 @@ CONFIG_OVERRIDE_DTSFILE="board/magicv1/config/bl_factory_params_IoTKitA_auto.dts
 CONFIG_FREERTOS=y
 CONFIG_FREERTOS_STACK_HIGH_WATER_MARK=y
 
+# 控制台/OTA 串口波特率：板载 CH340 在 2 Mbaud 下收不稳，改 1.5 Mbaud
+CONFIG_CONSOLE_UART_BAUDRATE=1500000
+
 # UART OTA 需要读/写分区表
 CONFIG_PARTITION=y
