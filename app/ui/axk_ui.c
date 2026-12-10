@@ -232,6 +232,37 @@ static void axk_ui_timer_cb(lv_timer_t *timer)
     lv_bar_set_value(s_ui_bar, (int32_t)(s_ui_tick % 101U), LV_ANIM_OFF);
 }
 
+
+#if defined(AXK_UI_DEMO_BENCHMARK) && (AXK_UI_DEMO_BENCHMARK == 1)
+/**
+ * @brief benchmark 跑完全部场景后的汇总回调：把每个场景的 FPS/CPU 打到日志
+ */
+static void axk_bench_end_cb(const lv_demo_benchmark_summary_t *summary)
+{
+    int32_t i;
+
+    if (summary == NULL) {
+        return;
+    }
+
+    /* 数组以 create_cb == NULL 的哨兵结尾；name 在哨兵上不可靠，不能用它判终止 */
+    for (i = 0; (i < 64) && (summary->scenes[i].create_cb != NULL); i++) {
+        const lv_demo_benchmark_scene_dsc_t *sc = &summary->scenes[i];
+
+        if ((sc->name == NULL) || (sc->measurement_cnt == 0U)) {
+            continue;
+        }
+        AXK_LOGI("[bench] %-24s fps=%u cpu=%u%% render=%uus flush=%uus n=%u", sc->name, (unsigned)sc->fps_avg,
+                 (unsigned)sc->cpu_avg_usage, (unsigned)sc->render_avg_time, (unsigned)sc->flush_avg_time,
+                 (unsigned)sc->measurement_cnt);
+    }
+
+    AXK_LOGI("[bench] TOTAL scenes=%d fps=%d cpu=%d%% render=%dus flush=%dus", (int)summary->valid_scene_cnt,
+             (int)summary->total_avg_fps, (int)summary->total_avg_cpu, (int)summary->total_avg_render_time,
+             (int)summary->total_avg_flush_time);
+}
+#endif
+
 int32_t axk_ui_init(void)
 {
     lv_obj_t *screen = lv_screen_active();
@@ -244,6 +275,7 @@ int32_t axk_ui_init(void)
     /* demo 模式：必须在创建任何自有对象之前切换，否则会盖在 demo 上面 */
 #if defined(AXK_UI_DEMO_BENCHMARK) && (AXK_UI_DEMO_BENCHMARK == 1)
     lv_obj_clean(screen);
+    lv_demo_benchmark_set_end_cb(axk_bench_end_cb);
     lv_demo_benchmark();
     AXK_LOGI("[ui] official lv_demo_benchmark started");
     return 0;
