@@ -29,6 +29,7 @@
 
 #define AXK_LVGL_TASK_STACK (8U * 1024U)
 #define AXK_LVGL_PERIOD_MS  5U
+#define AXK_LVGL_MAX_SLEEP_MS 50U
 #define AXK_LVGL_WAIT_MS    500U
 
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
@@ -154,9 +155,14 @@ static void axk_lvgl_task(void *param)
         static uint32_t s_log_ms;
         static uint32_t s_busy_us;
         static uint32_t s_win_start_us;
+        static uint32_t s_wakes;
         uint32_t t0 = (uint32_t)bflb_mtimer_get_time_us();
+        uint32_t next_ms;
 
-        lv_task_handler();
+        /* LVGL 返回「距离下一个定时器到期还有多少 ms」，没有定时器时返回 LV_NO_TIMER_READY。
+         * 按它睡可以把空闲唤醒从 200 次/秒降到个位数量级。 */
+        next_ms = lv_timer_handler();
+        s_wakes++;
 
         s_busy_us += (uint32_t)bflb_mtimer_get_time_us() - t0;
 
@@ -166,9 +172,11 @@ static void axk_lvgl_task(void *param)
                 uint32_t now = (uint32_t)bflb_mtimer_get_time_us();
                 uint32_t win = now - s_win_start_us;
 
-                AXK_LOGI("[lvgl] render duty=%u%% busy=%uus window=%uus", (unsigned)((s_busy_us * 100U) / (win ? win : 1U)),
-                         (unsigned)s_busy_us, (unsigned)win);
+                AXK_LOGI("[lvgl] render duty=%u%% busy=%uus wakes=%u win=%uus",
+                         (unsigned)((s_busy_us * 100U) / (win ? win : 1U)), (unsigned)s_busy_us, (unsigned)s_wakes,
+                         (unsigned)win);
                 s_busy_us = 0U;
+                s_wakes = 0U;
                 s_win_start_us = now;
             }
             AXK_LOGI("[lvgl] dma2d_blits=%u", (unsigned)axk_lvgl_dma2d_blit_count());
@@ -177,7 +185,10 @@ static void axk_lvgl_task(void *param)
                      (unsigned)s_cnt_first, (unsigned)s_cnt_retired, (unsigned)s_cnt_vsync, (int)s_last_rc);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(AXK_LVGL_PERIOD_MS));
+        if ((next_ms == 0U) || (next_ms > AXK_LVGL_MAX_SLEEP_MS)) {
+            next_ms = AXK_LVGL_MAX_SLEEP_MS;
+        }
+        vTaskDelay(pdMS_TO_TICKS(next_ms));
     }
 }
 

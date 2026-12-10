@@ -71,7 +71,7 @@ static void axk_ui_img_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
 
-    s_ui_img_x += 4;
+    s_ui_img_x += 16;
     if (s_ui_img_x > 280) {
         s_ui_img_x = 8;
     }
@@ -137,7 +137,7 @@ int32_t axk_ui_init(void)
     }
 
     axk_ui_build_image(screen);
-    if (lv_timer_create(axk_ui_img_timer_cb, 100U, NULL) == NULL) {
+    if (lv_timer_create(axk_ui_img_timer_cb, 200U, NULL) == NULL) {
         return -1;
     }
 
