@@ -94,6 +94,14 @@ typedef struct {
 } axk_stress_obj_t;
 
 static axk_stress_obj_t s_stress[AXK_STRESS_OBJ_CNT];
+/* 大位图：运行时生成到 PSRAM（.psram_noinit 不占 Flash），演示"静态资源不进 Flash" */
+#define AXK_STRESS_BG_W 320
+#define AXK_STRESS_BG_H 320
+__attribute__((section(".psram_noinit"), aligned(64)))
+static uint16_t s_stress_bg_pixels[AXK_STRESS_BG_W * AXK_STRESS_BG_H];
+static lv_image_dsc_t s_stress_bg_dsc;
+static lv_obj_t *s_stress_bg;
+
 static lv_obj_t *s_stress_arc_a;
 static lv_obj_t *s_stress_arc_b;
 static lv_obj_t *s_stress_fps;
@@ -129,6 +137,9 @@ static void axk_ui_stress_timer_cb(lv_timer_t *timer)
         lv_obj_set_style_bg_color(o, colors[(i + (s_stress_frames / 8U)) % 6U], LV_PART_MAIN);
     }
 
+    /* 大图缓慢移动，制造整块重绘压力 */
+    lv_obj_set_pos(s_stress_bg, (int32_t)(20 + (s_stress_frames / 4U) % 100U), (int32_t)(20 + (s_stress_frames / 6U) % 80U));
+
     lv_arc_set_rotation(s_stress_arc_a, (int16_t)((s_stress_frames * 7U) % 360U));
     lv_arc_set_value(s_stress_arc_b, (int32_t)(s_stress_frames % 101U));
 
@@ -143,6 +154,30 @@ static void axk_ui_stress_timer_cb(lv_timer_t *timer)
 static void axk_ui_build_stress(lv_obj_t *screen)
 {
     int32_t i;
+    int32_t x;
+    int32_t y;
+
+    /* 生成渐变 + 棋盘纹理到 PSRAM */
+    for (y = 0; y < AXK_STRESS_BG_H; y++) {
+        for (x = 0; x < AXK_STRESS_BG_W; x++) {
+            uint16_t r = (uint16_t)((x * 31) / AXK_STRESS_BG_W);
+            uint16_t g = (uint16_t)((y * 63) / AXK_STRESS_BG_H);
+            uint16_t b = (uint16_t)((((x >> 5) + (y >> 5)) & 1) ? 0x1FU : 0x08U);
+
+            s_stress_bg_pixels[y * AXK_STRESS_BG_W + x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+    s_stress_bg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_stress_bg_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_stress_bg_dsc.header.w = AXK_STRESS_BG_W;
+    s_stress_bg_dsc.header.h = AXK_STRESS_BG_H;
+    s_stress_bg_dsc.header.stride = AXK_STRESS_BG_W * 2;
+    s_stress_bg_dsc.data_size = sizeof(s_stress_bg_pixels);
+    s_stress_bg_dsc.data = (const uint8_t *)s_stress_bg_pixels;
+
+    s_stress_bg = lv_image_create(screen);
+    lv_image_set_src(s_stress_bg, &s_stress_bg_dsc);
+    lv_obj_set_pos(s_stress_bg, 20, 20);
 
     for (i = 0; i < AXK_STRESS_OBJ_CNT; i++) {
         lv_obj_t *o = lv_obj_create(screen);
