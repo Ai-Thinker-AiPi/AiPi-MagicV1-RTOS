@@ -27,3 +27,6 @@ CONFIG_FREERTOS_TOTAL_HEAP_KB=320
 
 # 调试期关闭整片 PSRAM 的 coredump（6MB 会冲爆串口），只保留崩溃头
 CONFIG_COREDUMP=n
+
+# 渲染性能优先：-Os -> -O2（分区 7MB，不缺空间）
+CONFIG_GCC_OPTIMISE_LEVEL="-O2"
