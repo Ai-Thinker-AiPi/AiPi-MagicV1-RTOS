@@ -70,11 +70,19 @@
 <script src="/vendor/three.min.js"></script>
 <script src="/vendor/GLTFLoader.js"></script>
 <script>
+/* 旋转方向修正后，旧的手动补偿（轴向/X 反向/反向倾斜/模型基准）是围着错误公式
+   调的，留着会把结果再推翻一次；用一次性版本键清掉，从干净基线重来。 */
+if (localStorage.getItem('att_store_ver') !== '2') {
+  for (const k of ['att_model_rot', 'att_cal_q', 'att_cal_done']) {
+    localStorage.removeItem(k);
+  }
+  localStorage.setItem('att_store_ver', '2');
+}
+
 const state = {x:0,y:0,z:-1000,seq:0};
 let smooth = {x:0,y:0,z:-1000};
 let zero = null;
 let lastRaw = {r:0, p:0};
-let warm = 0;
 let shownRoll = 0;
 let shownPitch = 0;
 let dirNow = 'flat';
@@ -92,15 +100,16 @@ const MODEL_UP = new THREE.Vector3(0, 0, 1);
 const GROUND_Z = -42;                        // 参考面高度
 const modelExtent = new THREE.Vector3(260, 260, 260);  // 缩放后模型的三轴尺寸
 let dirCnt = 0;
-/* 引导期间模型固定显示的目标姿态（世界 up = +Z）：
-   屏幕朝上 = 单位阵；顶部朝上 = x→x, y→z, z→-y；右侧朝上 = x→z, y→-x, z→-y */
-const POSE_QUAT = [
-  new THREE.Quaternion(),
-  new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0))),
-  new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0)))
+/* 引导期间固定的目标姿态：用与 render 完全相同的公式算，
+   保证“引导时看到的姿势”和“结束后跟出来的姿势”一致。
+   三种摆放对应的设备系“上”分别是 +Z / +Y / +X。 */
+const POSE_UP = [
+  new THREE.Vector3(0, 0, 1),   // 平放，屏幕朝上
+  new THREE.Vector3(0, 1, 0),   // 竖放，顶部朝上
+  new THREE.Vector3(1, 0, 0)    // 横放，右侧朝上
 ];
+const POSE_QUAT = POSE_UP.map((u) =>
+  new THREE.Quaternion().setFromUnitVectors(u, MODEL_UP));
 let guidePose = -1;   // >=0：引导中，模型停在该步的目标姿态
 let lastUp = MODEL_UP.clone();
 let lastSeq = -1;
@@ -294,15 +303,11 @@ function render() {
     .applyAxisAngle(new THREE.Vector3(0, 0, 1), mapDeg);
   const up = gv.clone().negate().normalize();
   lastUp = up.clone();
-  const qNow = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, up);
+  /* 设备系的“上”对上世界的 +Z：R·up = +Z */
+  const qNow = new THREE.Quaternion().setFromUnitVectors(up, MODEL_UP);
 
-  if (qZero === null) {
-    warm++;
-    if (warm > 25) {
-      qZero = qNow.clone();
-      document.getElementById('cal').textContent = '重新校准为 0°';
-    }
-  }
+  /* 不再“启动 25 帧后自动置零”：那会把开机时的摆放当成 0°，竖着开机就永远显示平放。
+     现在直接显示绝对方位（平放就是平放、竖着就是竖着）；需要相对零点时点「校准为 0°」。 */
 
   if (guidePose >= 0) {
     /* 引导中：模型停在目标姿态，用户照着摆；这段不跟 IMU，避免边看边乱转 */
@@ -385,8 +390,8 @@ function render() {
 }
 document.getElementById('cal').onclick = () => {
   gRef = Math.hypot(smooth.x, smooth.y, smooth.z);
-  /* 直接用渲染里算出的 up，保证零点与显示同源 */
-  qZero = new THREE.Quaternion().setFromUnitVectors(MODEL_UP, lastUp.clone());
+  /* 直接用渲染里算出的 up，保证零点与显示同源（方向必须与 render 一致） */
+  qZero = new THREE.Quaternion().setFromUnitVectors(lastUp.clone(), MODEL_UP);
 };
 
 (function initModelSettings() {
@@ -409,8 +414,8 @@ document.getElementById('cal').onclick = () => {
   sx.value = (saved.x === undefined) ? 0 : saved.x;
   sy.value = (saved.y === undefined) ? 0 : saved.y;
   sz.value = (saved.z === undefined) ? 0 : saved.z;
-  smap.value = (saved.map === undefined) ? 90 : saved.map;
-  invx.checked = (saved.invx === undefined) ? true : !!saved.invx;
+  smap.value = (saved.map === undefined) ? 0 : saved.map;
+  invx.checked = (saved.invx === undefined) ? false : !!saved.invx;
   inv.checked = !!saved.inv;
   zmove.checked = !!saved.zmove;
   zBase = saved.zbase || 0;
@@ -490,8 +495,8 @@ document.getElementById('cal').onclick = () => {
     }
     document.getElementById('yaw').value = 0;
     document.getElementById('yawn').value = 0;
-    document.getElementById('smap').value = 90;
-    document.getElementById('invx').checked = true;
+    document.getElementById('smap').value = 0;
+    document.getElementById('invx').checked = false;
     document.getElementById('inv').checked = false;
   });
 
