@@ -79,3 +79,52 @@ LVGL：v9.5.0，两块 DIRECT 缓冲直接当扫描缓冲，零拷贝；flush �
 [dsi] raw=0x00000080 underrun=0 small=0 large=0 fifo=0          ← 稳态链路无错误
 目视：白底 + 黑色标题/计数，每秒跳字，无横纹
 ```
+
+## 6. 终态架构与实测基线（阶段 3 完成）
+
+### 6.1 为什么必须换到 DPU Base 层
+
+同一颗芯片里两种换址语义：
+
+| 层 | 换址方式 | 帧边界原子 |
+|---|---|---|
+| OSD0 / OSD1 | `bflb_osd_blend_set_layer_buffer()`，单地址寄存器 | **否**（写下去立刻生效，当前帧被切成"上旧下新"） |
+| **Base / DPI** | `START/SWAP` 双地址槽 + 翻 `SWV`（`bflb_dpi.c:369-387`） | **是**（硬件在下一个帧边界整体换址） |
+
+我们最初把 LVGL 放在 OSD0 上 → 每次 flip 都在帧中搬地址 → 撕裂/发花，
+这就是长期"小范围刷新也花"的**结构性根因**。迁到 Base 后画质问题消失。
+
+### 6.2 端口形态（`bsp/lcd/axk_lcd_lvgl.c`）
+
+```
+LVGL 软件渲染 ──► 扫描缓冲 A/B（PSRAM，RGB565）
+                        │  DIRECT 双缓冲
+                        ▼
+        flush(last)：提交刚渲染完的缓冲（不 ready）
+                        ▼
+   flush_wait：等 Base 换址真正生效（layer_get_info().current == 刚提交的缓冲）后 ready
+                        ▼
+   LVGL 原生 refr_sync_areas()：把本帧失效区同步到另一块（此刻已不被扫描）
+                        ▼
+                 Base/DPI 硬件在帧边界换址 → DSI → 屏
+```
+
+要点：
+- **不要自己写脏区同步**（试过三种时机，全部错在"写到了正在扫描的缓冲"）；
+- LVGL 的同步只在 `LV_DISPLAY_RENDER_MODE_DIRECT` + 双缓冲时启用（`core/lv_refr.c:657`）；
+- `flush_wait` 必须等到硬件换址生效，否则 LVGL 会把失效区写进正在显示的缓冲。
+
+### 6.3 实测基线（官方 lv_demo_benchmark）
+
+```text
+fps 44~53，duty 34~49%，无 flip 错误
+画质：无撕裂、无局部闪、无残影（用户确认）
+```
+
+对比：改造前（OSD0 + FULL/脏区同步尝试）26~28 fps 且发花。
+
+### 6.4 指标可达性（团队评估结论）
+
+- **FPS ≥54 可达**（需 16 ms 刷新周期，已设置；重场景受渲染成本限制在 44~53）；
+- **54 fps 下 CPU ≤40% 不可达**：预算 22.4 cycles/px，而软件渲染本身 24~45 cycles/px；
+- 本芯片无混合加速器（DMA2D 无 alpha），第二核（NP）跑闭源无线栈，不可用于渲染。
