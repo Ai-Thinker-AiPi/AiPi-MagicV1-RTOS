@@ -67,4 +67,33 @@ void axk_lcd_reset(void);
  */
 const void *axk_lcd_module_co5300(void);
 
+/**
+ * @brief 建立屏的视频通路并点亮（上电 -> display_init -> 首帧）
+ *
+ * @return int32_t 初始化结果
+ *              - 0: 通路就绪，首帧已送出
+ *              - -1: 屏侧 GPIO 不可用
+ *              - -2: display_init 失败（DSI/面板/扫描都没起来）
+ *              - -3: 首帧 display_flip 失败
+ * @note 必须在调度器上下文之外调用（display_init 内部会做总线加锁与延时）。
+ */
+int32_t axk_lcd_display_init(void);
+
+/**
+ * @brief 整屏填充一种 RGB565 颜色
+ *
+ * @param[in] rgb565 颜色值（RGB565）
+ * @return int32_t 0 成功；-1 通路未初始化或 flip 失败
+ */
+int32_t axk_lcd_fill(uint16_t rgb565);
+
+/**
+ * @brief 画四象限测试图（左上红 / 右上绿 / 左下蓝 / 右下白）
+ *
+ * @return int32_t 0 成功；-1 通路未初始化或 flip 失败
+ * @note 用来一眼验证分辨率、方向与像素格式；不带进度条，整屏一次提交。
+ */
+int32_t axk_lcd_test_pattern(void);
+
+
 #endif /* AXK_LCD_CO5300_H */

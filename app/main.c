@@ -32,6 +32,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_imu.h"
+#include "axk_lcd_co5300.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -172,6 +173,16 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
+
+    /* 屏：上电时序 + DSI/DPU 视频通路。失败不阻塞启动，只留一行日志。 */
+    {
+        int32_t lcd_ret = axk_lcd_display_init();
+
+        AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
+        if (lcd_ret == 0) {
+            (void)axk_lcd_test_pattern(); /* 四象限配色，方便肉眼确认方向/分辨率 */
+        }
+    }
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。
      * 默认不在启动时跑：20000 x 10 ms 约 200 s，会把后面的每秒时钟打印顶到三分钟后。

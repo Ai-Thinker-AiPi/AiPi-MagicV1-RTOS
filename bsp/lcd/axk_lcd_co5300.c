@@ -138,7 +138,7 @@ static const display_video_mode_t s_axk_lcd_co5300_video[] = {
         .vbp = 4,
         .vfp = 6,
         .clock_hz = 16000000,
-        .dsi = { .lanes = 1, .lane_mbps = 330, .format = DISPLAY_DSI_FMT_RGB565 },
+        .dsi = { .lanes = 1, .lane_mbps = 400, .format = DISPLAY_DSI_FMT_RGB565 },  /* PLL 只支持 400/500/550/650/750/850 */
     },
 };
 
