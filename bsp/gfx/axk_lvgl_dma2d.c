@@ -10,6 +10,7 @@
 
 #include "draw/lv_draw_private.h"
 #include "draw/lv_draw_image_private.h"
+#include "draw/lv_draw_rect.h"
 #include "draw/lv_image_decoder_private.h"
 #include "misc/lv_area_private.h"
 
@@ -21,6 +22,8 @@ typedef struct {
 } axk_dma2d_unit_t;
 
 static axk_dma2d_unit_t *s_unit;
+/* FILL 的颜色源：DMA2D 没有颜色寄存器，FILL = 用 1x1 源（零步进）刷满目标 */
+__attribute__((aligned(64))) static uint16_t s_fill_px;
 static struct bflb_device_s *s_dev;
 static volatile uint32_t s_blits;
 
@@ -38,7 +41,7 @@ static volatile uint32_t s_blits;
  * @return void
  */
 static void axk_dma2d_copy(uint32_t dst, uint32_t dst_stride, uint32_t src, uint32_t src_stride, int32_t w, int32_t h,
-                           int32_t dx, int32_t dy)
+                           int32_t dx, int32_t dy, uint32_t mode)
 {
     struct bflb_dma2d_channel_config_s cfg = { 0 };
     struct bflb_dma2d_image_s img = { 0 };
@@ -63,10 +66,19 @@ static void axk_dma2d_copy(uint32_t dst, uint32_t dst_stride, uint32_t src, uint
     img.dst_x_start = (uint32_t)dx;
     img.dst_y_start = (uint32_t)dy;
 
-    bflb_dma2d_image_geometric_transfor_calculate(s_dev, &cfg, &img, DMA2D_IMAGE_TRANSLATE);
+    uint32_t deadline;
+
+    bflb_dma2d_image_geometric_transfor_calculate(s_dev, &cfg, &img, mode);
     bflb_dma2d_channel_init(s_dev, &cfg);
     bflb_dma2d_channel_start(s_dev);
+
+    /* isbusy 读的是 0x7C.bit0（start 位），依赖硬件自清，必须有超时兜底 */
+    deadline = bflb_mtimer_get_time_ms() + 50U;
     while (bflb_dma2d_channel_isbusy(s_dev)) {
+        if (bflb_mtimer_get_time_ms() > deadline) {
+            AXK_LOGW("[dma2d] transfer timeout");
+            break;
+        }
     }
     bflb_dma2d_channel_tcint_clear(s_dev);
     bflb_dma2d_channel_stop(s_dev);
@@ -78,6 +90,20 @@ static void axk_dma2d_copy(uint32_t dst, uint32_t dst_stride, uint32_t src, uint
 static int32_t axk_dma2d_evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *task)
 {
     (void)draw_unit;
+
+    if (task->type == LV_DRAW_TASK_TYPE_FILL) {
+        lv_draw_fill_dsc_t *f = (lv_draw_fill_dsc_t *)task->draw_dsc;
+
+        if ((f->opa < LV_OPA_MAX) || (f->radius != 0)) {
+            return 0;
+        }
+        if (f->base.layer->color_format != LV_COLOR_FORMAT_RGB565) {
+            return 0;
+        }
+        task->preferred_draw_unit_id = (int8_t)draw_unit->idx;
+        task->preference_score = 0;
+        return 0;
+    }
 
     if (task->type != LV_DRAW_TASK_TYPE_IMAGE) {
         return 0;
@@ -123,12 +149,56 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
     if (t == NULL) {
         return LV_DRAW_UNIT_IDLE;
     }
+    lv_area_t clipped;
+
+    if (t->type == LV_DRAW_TASK_TYPE_FILL) {
+        lv_draw_fill_dsc_t *f = (lv_draw_fill_dsc_t *)t->draw_dsc;
+
+        if (!lv_area_intersect(&clipped, &t->area, &t->clip_area)) {
+            return LV_DRAW_UNIT_IDLE;
+        }
+
+        void *base = lv_draw_layer_go_to_xy(layer, 0, 0);
+        int32_t dxf = clipped.x1 - layer->buf_area.x1;
+        int32_t dyf = clipped.y1 - layer->buf_area.y1;
+        int32_t wf = lv_area_get_width(&clipped);
+        int32_t hf = lv_area_get_height(&clipped);
+        uint32_t stridef = (uint32_t)(lv_area_get_width(&layer->buf_area));
+        int32_t rowf;
+
+        s_fill_px = lv_color_to_u16(f->color);
+        bflb_l1c_dcache_clean_range(&s_fill_px, sizeof(s_fill_px));
+
+        t->state = LV_DRAW_TASK_STATE_IN_PROGRESS;
+        t->draw_unit = draw_unit;
+
+        for (rowf = 0; rowf < hf; rowf++) {
+            void *line = (uint8_t *)base + (((uint32_t)(dyf + rowf) * stridef) + (uint32_t)dxf) * 2U;
+
+            bflb_l1c_dcache_clean_range(line, (uint32_t)wf * 2U);
+        }
+
+        axk_dma2d_copy((uint32_t)(uintptr_t)base, stridef, (uint32_t)(uintptr_t)&s_fill_px, 1U, wf, hf, dxf, dyf,
+                       DMA2D_IMAGE_FILL);
+
+        for (rowf = 0; rowf < hf; rowf++) {
+            void *line = (uint8_t *)base + (((uint32_t)(dyf + rowf) * stridef) + (uint32_t)dxf) * 2U;
+
+            bflb_l1c_dcache_invalidate_range(line, (uint32_t)wf * 2U);
+        }
+
+        s_blits++;
+        t->state = LV_DRAW_TASK_STATE_FINISHED;
+        t->draw_unit = NULL;
+        lv_draw_dispatch_request();
+        return 1;
+    }
+
     if (t->type != LV_DRAW_TASK_TYPE_IMAGE) {
         return LV_DRAW_UNIT_IDLE;
     }
 
     lv_draw_image_dsc_t *dsc = (lv_draw_image_dsc_t *)t->draw_dsc;
-    lv_area_t clipped;
 
     if (!lv_area_intersect(&clipped, &t->area, &t->clip_area)) {
         return LV_DRAW_UNIT_IDLE;
@@ -159,7 +229,8 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
         bflb_l1c_dcache_clean_range(line, (uint32_t)w * 2U);
     }
 
-    axk_dma2d_copy((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)img->data, src_stride, w, h, dx, dy);
+    axk_dma2d_copy((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)img->data, src_stride, w, h, dx, dy,
+                   DMA2D_IMAGE_TRANSLATE);
 
     for (row = 0; row < h; row++) {
         void *line = (uint8_t *)layer_base + (((uint32_t)(dy + row) * dst_stride) + (uint32_t)dx) * 2U;
