@@ -108,3 +108,19 @@ make CHIP=bl618dg BOARD=board/magicv1 PYTHON=python3
 2026-12-08 追加：改用项目自有板后重新构建通过，配置期打印 `Select board: <repo>/magicv1`，分区表取自 `board/magicv1/config/partition_cfg_4M.toml`，`board.c` 编译自 `board/magicv1/`。
 
 > 同一份工程在 **Windows + 中文路径** 下停在配置期（见上表最后两条），换 ASCII 路径即可；WSL 下路径含中文不受影响。
+
+## Flash 分区表
+
+板载 Flash 为 **8 MiB**，使用 `board/magicv1/config/partition_cfg_8M.toml`（双 bank）：
+
+| 分区 | 起始 | 大小 |
+|---|---|---|
+| Boot2 | 0x0 | 0xE000 |
+| FW (bank0) | 0x10000 | 2 MiB |
+| mfg | 0x210000 | 1.4 MiB |
+| media | 0x378000 | 452 KiB |
+| **FW (bank1)** | **0x400000** | **2 MiB** |
+| PSM / KEY / DATA / factory | 0x3E9000 起 | 见 toml |
+
+切换分区表必须用 `make flash`（ISP，写 0xE000/0xF000 的分区表），之后 `make ota` 才会落到另一个 bank。
+实测：`make flash COMX=/dev/ttyACM0` → `Verification succeeded`；随后 `make ota COMX=/dev/ttyACM0` → PASS 并成功切 bank 启动。
