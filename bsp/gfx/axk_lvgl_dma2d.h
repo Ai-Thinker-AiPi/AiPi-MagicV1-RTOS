@@ -37,6 +37,23 @@ int32_t axk_lvgl_dma2d_init(void);
  */
 uint32_t axk_lvgl_dma2d_blit_count(void);
 
+/**
+ * @brief 用 DMA2D 把一块矩形从 src 拷到 dst（同格式 RGB565）
+ *
+ * @param[in] dst           目标基址
+ * @param[in] dst_stride_px 目标行跨度（像素）
+ * @param[in] src           源基址
+ * @param[in] src_stride_px 源行跨度（像素）
+ * @param[in] w             宽度（像素）
+ * @param[in] h             高度（行）
+ * @param[in] dx            目标起始 x
+ * @param[in] dy            目标起始 y
+ * @return void
+ * @note 调用者负责 DMA 前后的 cache 维护。
+ */
+void axk_dma2d_blit_pixels(void *dst, uint32_t dst_stride_px, const void *src, uint32_t src_stride_px, int32_t w, int32_t h,
+                           int32_t dx, int32_t dy);
+
 #ifdef __cplusplus
 }
 #endif

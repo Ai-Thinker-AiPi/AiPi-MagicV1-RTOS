@@ -50,7 +50,7 @@ static volatile uint32_t s_blits;
  * @param[in] dy         目标起始 y
  * @return void
  */
-static void axk_dma2d_copy(uint32_t dst, uint32_t dst_stride, uint32_t src, uint32_t src_stride, int32_t w, int32_t h,
+void axk_dma2d_blit(uint32_t dst, uint32_t dst_stride, uint32_t src, uint32_t src_stride, int32_t w, int32_t h,
                            int32_t dx, int32_t dy, uint32_t mode)
 {
     struct bflb_dma2d_channel_config_s cfg = { 0 };
@@ -216,7 +216,7 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
             bflb_l1c_dcache_clean_range(line, (uint32_t)wf * 2U);
         }
 
-        axk_dma2d_copy((uint32_t)(uintptr_t)base, stridef, (uint32_t)(uintptr_t)&s_fill_px, 1U, wf, hf, dxf, dyf,
+        axk_dma2d_blit((uint32_t)(uintptr_t)base, stridef, (uint32_t)(uintptr_t)&s_fill_px, 1U, wf, hf, dxf, dyf,
                        DMA2D_IMAGE_FILL);
 
         for (rowf = 0; rowf < hf; rowf++) {
@@ -225,8 +225,7 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
             bflb_l1c_dcache_invalidate_range(line, (uint32_t)wf * 2U);
         }
 
-        s_blits++;
-        t->state = LV_DRAW_TASK_STATE_FINISHED;
+            t->state = LV_DRAW_TASK_STATE_FINISHED;
         t->draw_unit = NULL;
         lv_draw_dispatch_request();
         return 1;
@@ -279,7 +278,7 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
         bflb_l1c_dcache_clean_range(line, (uint32_t)w * 2U);
     }
 
-    axk_dma2d_copy((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)src_px, src_stride, w, h, dx, dy,
+    axk_dma2d_blit((uint32_t)(uintptr_t)layer_base, dst_stride, (uint32_t)(uintptr_t)src_px, src_stride, w, h, dx, dy,
                    DMA2D_IMAGE_TRANSLATE);
 
     for (row = 0; row < h; row++) {
@@ -288,7 +287,6 @@ static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
         bflb_l1c_dcache_invalidate_range(line, (uint32_t)w * 2U);
     }
 
-    s_blits++;
     t->state = LV_DRAW_TASK_STATE_FINISHED;
     t->draw_unit = NULL;
     lv_draw_dispatch_request();
@@ -314,6 +312,32 @@ int32_t axk_lvgl_dma2d_init(void)
 
     AXK_LOGI("[dma2d] draw unit registered");
     return 0;
+}
+
+void axk_dma2d_blit_pixels(void *dst, uint32_t dst_stride_px, const void *src, uint32_t src_stride_px, int32_t w, int32_t h,
+                           int32_t dx, int32_t dy)
+{
+    /* 懒初始化：未注册 draw unit 时也能用 DMA2D 做搬运 */
+    if (s_dev == NULL) {
+        s_dev = bflb_device_get_by_name(BFLB_NAME_DMA2D_CH0);
+    }
+
+    if (s_dev == NULL) {
+        /* 设备不可用则退回 CPU 拷贝，保证功能不缺失 */
+        int32_t row;
+
+        for (row = 0; row < h; row++) {
+            const uint8_t *s = (const uint8_t *)src + (size_t)row * src_stride_px * 2U;
+            uint8_t *d = (uint8_t *)dst + (((size_t)(dy + row)) * dst_stride_px + (size_t)dx) * 2U;
+
+            memcpy(d, s, (size_t)w * 2U);
+        }
+        return;
+    }
+
+    axk_dma2d_blit((uint32_t)(uintptr_t)dst, dst_stride_px, (uint32_t)(uintptr_t)src, src_stride_px, w, h, dx, dy,
+                   DMA2D_IMAGE_TRANSLATE);
+    s_blits++;
 }
 
 uint32_t axk_lvgl_dma2d_blit_count(void)

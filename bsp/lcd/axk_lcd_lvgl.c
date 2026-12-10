@@ -114,21 +114,28 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_flush++;
 
+    /* 源在内部 RAM：先写回 cache，DMA 才能读到刚渲染的像素 */
     for (y = area->y1; y <= area->y2; y++) {
-        uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)area->x1) * 2U;
         const uint8_t *src = px_map + ((uint32_t)(y - area->y1) * src_stride);
 
-        memcpy((uint8_t *)s_lvgl_frames[0] + off, src, row_bytes);
-        memcpy((uint8_t *)s_lvgl_frames[1] + off, src, row_bytes);
+        bflb_l1c_dcache_clean_range((void *)src, row_bytes);
     }
 
-    /* 只把本次脏区的行写回 cache（两块缓冲各一次），不整帧 clean */
+    /* 目标：DMA 直接写 PSRAM，先失效对应 cache 行避免旧数据回写覆盖 */
     for (y = area->y1; y <= area->y2; y++) {
         uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)area->x1) * 2U;
 
-        bflb_l1c_dcache_clean_range((uint8_t *)s_lvgl_frames[0] + off, row_bytes);
-        bflb_l1c_dcache_clean_range((uint8_t *)s_lvgl_frames[1] + off, row_bytes);
+        bflb_l1c_dcache_invalidate_range((uint8_t *)s_lvgl_frames[0] + off, row_bytes);
+        bflb_l1c_dcache_invalidate_range((uint8_t *)s_lvgl_frames[1] + off, row_bytes);
     }
+
+    /* 脏区搬运交给 DMA2D（两块扫描缓冲各一次），CPU 不再参与拷贝 */
+    axk_dma2d_blit_pixels(s_lvgl_frames[0], AXK_LCD_WIDTH, px_map, src_stride / 2U,
+                          (int32_t)lv_area_get_width(area), (int32_t)lv_area_get_height(area),
+                          (int32_t)area->x1, (int32_t)area->y1);
+    axk_dma2d_blit_pixels(s_lvgl_frames[1], AXK_LCD_WIDTH, px_map, src_stride / 2U,
+                          (int32_t)lv_area_get_width(area), (int32_t)lv_area_get_height(area),
+                          (int32_t)area->x1, (int32_t)area->y1);
 
     if (!lv_display_flush_is_last(disp)) {
         lv_display_flush_ready(disp);
