@@ -12,6 +12,7 @@
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_mtimer.h"
+#include "hardware/glb_reg.h"
 
 #include "panel/dcs/display_panel_dcs.h"
 
@@ -51,6 +52,34 @@ static int32_t axk_lcd_gpio_init(void)
     return 0;
 }
 
+/**
+ * @brief 直接把某个 GPIO 驱到高/低（寄存器级）
+ *
+ * @param[in] pin   GPIO 编号
+ * @param[in] high  true 高，false 低
+ * @return void
+ * @note  bflb_gpio_set()/reset() 走的是 SET/CLR 寄存器，实测对 GPIO32 及以上的高位脚
+ *        不生效（GPIO32 的 LDO2 EN 因此一直没拉起来，屏不上电）。这里直接改每脚配置
+ *        寄存器里的 OE(bit6) 与 O(bit24)，对高位脚同样有效。
+ */
+static void axk_lcd_pin_write(uint8_t pin, bool high)
+{
+    uint32_t regval;
+
+    if (s_axk_lcd_gpio == NULL) {
+        return;
+    }
+
+    regval = getreg32(s_axk_lcd_gpio->reg_base + GLB_GPIO_CFG0_OFFSET + ((uint32_t)pin << 2));
+    regval |= GLB_REG_GPIO_0_OE_MSK;
+    if (high) {
+        regval |= GLB_REG_GPIO_0_O_MSK;
+    } else {
+        regval &= ~GLB_REG_GPIO_0_O_MSK;
+    }
+    putreg32(regval, s_axk_lcd_gpio->reg_base + GLB_GPIO_CFG0_OFFSET + ((uint32_t)pin << 2));
+}
+
 int32_t axk_lcd_power_on(void)
 {
     if (axk_lcd_gpio_init() != 0) {
@@ -58,10 +87,13 @@ int32_t axk_lcd_power_on(void)
     }
 
     /* VBAT -> POWER -> VCI，顺序按模组规格；每级之间留出建立时间 */
-    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN);
+    axk_lcd_pin_write(AXK_LCD_PIN_VBAT_EN, true);
     bflb_mtimer_delay_ms(AXK_LCD_VBAT_DELAY_MS);
-    bflb_gpio_set(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
+    AXK_LOGI("[lcd] vbat_en -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN));
+    axk_lcd_pin_write(AXK_LCD_PIN_PWR_EN, true);
     bflb_mtimer_delay_ms(AXK_LCD_PWR_DELAY_MS);
+    AXK_LOGI("[lcd] power_en -> %d (cfg=0x%08x)", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN),
+             (unsigned)getreg32(s_axk_lcd_gpio->reg_base + GLB_GPIO_CFG0_OFFSET + (AXK_LCD_PIN_PWR_EN << 2)));
     bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
 
     axk_lcd_reset();
@@ -83,12 +115,11 @@ void axk_lcd_reset(void)
 
     /* 开漏模拟：GPIO48 同其他 >=32 的脚一样拉不高（写高位寄存器组不生效），
      * 所以「驱动低」用输出模式，「放开为高」靠上拉 —— 输入+上拉实测能读到 1。 */
-    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_3);
-    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
+    axk_lcd_pin_write(AXK_LCD_PIN_RST, false);
     bflb_mtimer_delay_ms(AXK_LCD_RST_LOW_MS);
-
-    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+    axk_lcd_pin_write(AXK_LCD_PIN_RST, true);
     bflb_mtimer_delay_ms(AXK_LCD_RST_WAIT_MS);
+    AXK_LOGI("[lcd] rst -> %d", (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_RST));
 }
 
 void axk_lcd_power_off(void)

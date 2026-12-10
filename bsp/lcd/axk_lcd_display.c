@@ -55,6 +55,17 @@ int32_t axk_lcd_display_init(void)
         }
     }
 
+    /* 读面板 ID（RDDID 0x04）：能读回就说明 DSI 的 LP 命令通道双向可用 */
+    {
+        uint8_t id[3] = { 0U, 0U, 0U };
+
+        if (display_io_read(&s_axk_lcd_io.base, 0x04U, id, sizeof(id)) == 0) {
+            AXK_LOGI("[lcd] panel id %02x %02x %02x", id[0], id[1], id[2]);
+        } else {
+            AXK_LOGI("[lcd] panel id read failed");
+        }
+    }
+
     /* 首帧：先整屏清黑，确认扫描通路已经跑起来 */
     for (i = 0U; i < (uint32_t)(AXK_LCD_WIDTH * AXK_LCD_HEIGHT); i++) {
         s_axk_lcd_fb[i] = 0x0000U;
