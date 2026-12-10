@@ -36,7 +36,8 @@ make ninja CHIP=bl618dg BOARD=board/magicv1             # 用 ninja
 |---|---|
 | `make` / `make ninja` | 编译，产物在 `build/build_out/`（`*.elf`、`*.bin`、`*.map`） |
 | `make menuconfig CHIP=bl618dg BOARD=board/magicv1` | 图形化改 Kconfig，结果落 `build/generated/`（**仅 Linux / macOS**：Windows 下 SDK 不提供该目标） |
-| `make flash ... COMX=COM5` | 烧录（默认 1.5 Mbaud，见下方波特率表） |
+| `make flash` | **仅**首次装机 / 救砖（需 BOOT 进 ISP）；**日常固件更新只走 `make ota`** |
+| `make ota` | 编译默认板 + 串口升级（免 BOOT），参数与 `make flash` 同一套 `COMX`/`BAUDRATE` |
 | `make size` | 段大小报告 |
 | `make clean` | 删 `build/` |
 

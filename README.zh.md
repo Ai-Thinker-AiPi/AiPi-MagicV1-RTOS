@@ -141,17 +141,17 @@ Windows 下工程路径必须是纯 ASCII：SDK 自带的 mingw `make` 无法在
 2. 通过串口烧录：
 
 ```bash
-make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=1500000
+make flash            # 默认值：CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyUSB0 BAUDRATE=1500000
 ```
 
-*后续升级 —— 不需要 BOOT，也不需要进 ISP：*
+*后续更新 —— **只走 `make ota`**，不需要 BOOT，也不需要进 ISP：*
 
 ```bash
-make ota COMX=/dev/ttyACM0          # 自动编译默认板，然后走串口升级
-make ota COMX=/dev/ttyACM0 COUNT=50 # 压测：连续升级 50 次
+make ota              # 自动编译默认板，然后走串口升级
+make ota COUNT=50     # 压测：连续升级 50 次
 ```
 
-`make ota` 会用 DTR 复位板子、下发镜像、写入**非活动** FW bank、回读校验 CRC32，再翻分区表并重启进入新
+`make ota` 会用 RTS 复位板子、下发镜像、写入**非活动** FW bank、回读校验 CRC32，再翻分区表并重启进入新
 bank。前提：当前固件带 OTA 宿主（`app/boot/axk_boot_ota.c`）、串口独占（先停 Seahi Serial 监控）、
 已装 `python3` + `pyserial`。升级过程显示绿色进度条（百分比 / 字节 / 速率）。
 

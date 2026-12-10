@@ -163,17 +163,17 @@ a real interpreter — the Microsoft Store stub exits silently and breaks flash-
 2. Flash over the console UART:
 
 ```bash
-make flash CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyACM0 BAUDRATE=1500000
+make flash            # defaults: CHIP=bl618dg BOARD=board/magicv1 COMX=/dev/ttyUSB0 BAUDRATE=1500000
 ```
 
-*Subsequent updates — no BOOT, no ISP:*
+*Subsequent updates — **always** `make ota`, no BOOT, no ISP:*
 
 ```bash
-make ota COMX=/dev/ttyACM0          # builds the default board, then upgrades over UART
-make ota COMX=/dev/ttyACM0 COUNT=50 # soak: 50 consecutive upgrades
+make ota              # builds the default board, then upgrades over UART
+make ota COUNT=50     # soak: 50 consecutive upgrades
 ```
 
-`make ota` resets the board over DTR, sends the image, writes the **inactive** FW bank, verifies CRC32 by
+`make ota` resets the board over RTS, sends the image, writes the **inactive** FW bank, verifies CRC32 by
 read-back, flips the partition table and reboots into the new bank. Requirements: the running firmware
 contains the OTA host (`app/boot/axk_boot_ota.c`), the serial port is exclusive (stop Seahi Serial monitoring
 first), and `python3` + `pyserial` are installed. The green progress bar shows percentage, bytes and throughput.
