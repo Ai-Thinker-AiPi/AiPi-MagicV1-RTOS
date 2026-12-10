@@ -95,5 +95,14 @@ int32_t axk_lcd_fill(uint16_t rgb565);
  */
 int32_t axk_lcd_test_pattern(void);
 
+/**
+ * @brief 视频面板持续刷新：有帧完成事件时再提交同一帧
+ *
+ * @return void
+ * @note 放在主循环里周期调用（建议 20-50 ms）。DSI 视频面板每次 flip 送一帧，
+ *       不续帧的话画面上只出现一下就会黑。
+ */
+void axk_lcd_refresh(void);
+
 
 #endif /* AXK_LCD_CO5300_H */
