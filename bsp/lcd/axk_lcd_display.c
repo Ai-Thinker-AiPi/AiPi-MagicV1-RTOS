@@ -81,3 +81,22 @@ int32_t axk_lcd_display_init(void)
 
     return 0;
 }
+
+int32_t axk_lcd_panel_reenable(void)
+{
+    uint8_t brightness = 0xFFU;
+    int ret;
+
+    ret = display_io_write(&s_axk_lcd_io.base, 0x11U, NULL, 0U); /* Sleep Out */
+    if (ret != 0) {
+        return ret;
+    }
+    bflb_mtimer_delay_ms(120U);
+
+    ret = display_io_write(&s_axk_lcd_io.base, 0x29U, NULL, 0U); /* Display On */
+    if (ret != 0) {
+        return ret;
+    }
+
+    return display_io_write(&s_axk_lcd_io.base, 0x51U, &brightness, 1U); /* 亮度拉满 */
+}

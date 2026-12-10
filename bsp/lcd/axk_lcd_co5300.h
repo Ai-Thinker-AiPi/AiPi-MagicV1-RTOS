@@ -100,6 +100,14 @@ display_t *axk_lcd_get_display(void);
  */
 void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes);
 
+/**
+ * @brief 重新发送 Sleep Out / Display On / 亮度命令
+ *
+ * @return int32_t 0 成功；负数为 DSI 命令通道错误
+ * @note 用于验证「视频启动后面板内部状态被复位」这类问题。
+ */
+int32_t axk_lcd_panel_reenable(void);
+
 const void *axk_lcd_module_co5300(void);
 
 /**

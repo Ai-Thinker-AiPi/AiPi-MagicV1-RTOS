@@ -10,7 +10,7 @@
 #include "axk_ui.h"
 
 /** @brief 界面刷新周期（毫秒） */
-#define AXK_UI_PERIOD_MS  200U
+#define AXK_UI_PERIOD_MS  1000U
 
 static lv_obj_t *s_ui_counter;
 static lv_obj_t *s_ui_bar;

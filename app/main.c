@@ -189,7 +189,11 @@ static int32_t run_os_boot_task(void *arg)
                 int32_t ui_ret = axk_ui_init();
 
                 AXK_LOGI("[ui] init %s (ret=%d)", (ui_ret == 0) ? "ok" : "FAIL", (int)ui_ret);
-                (void)axk_lcd_lvgl_task_start();
+                {
+                    int32_t t_ret = axk_lcd_lvgl_task_start();
+
+                    AXK_LOGI("[lvgl] task start %s (ret=%d)", (t_ret == 0) ? "ok" : "FAIL", (int)t_ret);
+                }
             }
         }
     }
