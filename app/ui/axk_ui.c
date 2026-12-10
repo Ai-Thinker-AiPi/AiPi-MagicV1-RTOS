@@ -8,6 +8,7 @@
 
 #include "axk/common/axk_log.h"
 #include "lv_demo_stress.h"
+#include "lv_demo_widgets.h"
 #include "axk_lcd_co5300.h"
 #include "axk_ui.h"
 
@@ -137,9 +138,6 @@ static void axk_ui_stress_timer_cb(lv_timer_t *timer)
         lv_obj_set_pos(o, s_stress[i].x, s_stress[i].y);
         lv_obj_set_style_bg_color(o, colors[(i + (s_stress_frames / 8U)) % 6U], LV_PART_MAIN);
     }
-
-    /* 大图缓慢移动，制造整块重绘压力 */
-    lv_obj_set_pos(s_stress_bg, (int32_t)(20 + (s_stress_frames / 4U) % 100U), (int32_t)(20 + (s_stress_frames / 6U) % 80U));
 
     lv_arc_set_rotation(s_stress_arc_a, (int16_t)((s_stress_frames * 7U) % 360U));
     lv_arc_set_value(s_stress_arc_b, (int32_t)(s_stress_frames % 101U));
@@ -272,6 +270,12 @@ int32_t axk_ui_init(void)
     if (lv_timer_create(axk_ui_timer_cb, AXK_UI_PERIOD_MS, NULL) == NULL) {
         return -1;
     }
+
+#if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
+    lv_demo_widgets();
+    AXK_LOGI("[ui] official lv_demo_widgets started");
+    return 0;
+#endif
 
 #if defined(AXK_UI_DEMO_STRESS) && (AXK_UI_DEMO_STRESS == 1)
     lv_demo_stress();

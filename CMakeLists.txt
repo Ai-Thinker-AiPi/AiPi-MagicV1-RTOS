@@ -72,7 +72,10 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_dma2d.c
 # 界面层（LVGL 控件），只依赖 lvgl.h
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets)
 target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demo_stress.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demo_stress.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demos.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_analytics.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_components.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_profile.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_shop.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_clothes.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_demo_widgets_avatar.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_demo_widgets_needle.c ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_lvgl_logo.c)
 # 刷屏压力 demo
-target_compile_definitions(app PRIVATE AXK_UI_DEMO_STRESS=1)
+target_compile_definitions(app PRIVATE AXK_UI_DEMO_WIDGETS=1)
