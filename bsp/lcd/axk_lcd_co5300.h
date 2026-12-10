@@ -108,6 +108,13 @@ void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes);
  */
 int32_t axk_lcd_panel_reenable(void);
 
+/**
+ * @brief 画非对称静态测试图案并启动乒乓（排查行级故障用）
+ *
+ * @return int32_t 0 成功；-1 首帧提交失败
+ */
+int32_t axk_lcd_show_test_pattern(void);
+
 const void *axk_lcd_module_co5300(void);
 
 /**

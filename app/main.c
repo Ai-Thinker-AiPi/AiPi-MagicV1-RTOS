@@ -182,6 +182,11 @@ static int32_t run_os_boot_task(void *arg)
 
         AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
         if (lcd_ret == 0) {
+#if defined(AXK_LCD_PATTERN_TEST) && (AXK_LCD_PATTERN_TEST == 1)
+            AXK_LOGI("[lcd] pattern test mode, LVGL disabled");
+            (void)axk_lcd_show_test_pattern();
+            g_axk_osal->task_delay(0xFFFFFFFFU);
+#endif
             int32_t lv_ret = axk_lcd_lvgl_init();
 
             AXK_LOGI("[lvgl] port init %s (ret=%d)", (lv_ret == 0) ? "ok" : "FAIL", (int)lv_ret);

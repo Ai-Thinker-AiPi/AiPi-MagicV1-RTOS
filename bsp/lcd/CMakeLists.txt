@@ -5,3 +5,5 @@ target_sources(app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_co5300.c
     ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_display.c
     ${CMAKE_CURRENT_SOURCE_DIR}/axk_lcd_lvgl.c)
+# 图案模式开关要对 SDK 主目标（main.c）可见，用 sdk_add_compile_definitions
+sdk_add_compile_definitions(AXK_LCD_PATTERN_TEST=1)

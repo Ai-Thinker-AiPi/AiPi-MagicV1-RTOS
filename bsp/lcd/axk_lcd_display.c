@@ -11,6 +11,7 @@
  */
 #include "bflb_core.h"
 #include "bflb_mtimer.h"
+#include "bflb_l1c.h"
 
 #include "bus/dsi/display_dsi.h"
 #include "display.h"
@@ -99,4 +100,88 @@ int32_t axk_lcd_panel_reenable(void)
     }
 
     return display_io_write(&s_axk_lcd_io.base, 0x51U, &brightness, 1U); /* 亮度拉满 */
+}
+
+/**
+ * @brief 帧事件回调：测试图案模式下帧锁定乒乓
+ *
+ * @param[in] display 显示对象
+ * @param[in] event   事件
+ * @param[in] ctx     未使用
+ * @return void
+ */
+static void axk_lcd_pattern_event_cb(display_t *display, const display_event_t *event, void *ctx)
+{
+    static uint8_t idx;
+    display_fb_t fb;
+
+    (void)ctx;
+
+    if ((event->type != DISPLAY_EVT_FB_FIRST) && (event->type != DISPLAY_EVT_FB_RETIRED)) {
+        return;
+    }
+
+    idx ^= 1U;
+    fb.data = s_axk_lcd_frames[idx];
+    fb.stride = 0U;
+    fb.format = DISPLAY_FMT_RGB565;
+    fb.uv = NULL;
+    fb.uv_stride = 0U;
+    (void)display_flip(display, &fb);
+}
+
+/**
+ * @brief 画非对称静态测试图案并启动帧锁定乒乓
+ *
+ * @return int32_t 0 成功
+ * @note 图案形态用于定位行级故障：
+ *       - 等距多条固定横纹 -> 470/460 行宽映射
+ *       - 单条缓慢移动横带   -> 与面板 60 Hz 拍频
+ *       - 位置每帧随机       -> DSI 链路丢/错数据
+ */
+int32_t axk_lcd_show_test_pattern(void)
+{
+    display_fb_t fb;
+    uint32_t page;
+    uint32_t x;
+    uint32_t y;
+
+    for (page = 0U; page < 2U; page++) {
+        uint16_t *buf = (uint16_t *)s_axk_lcd_frames[page];
+
+        for (y = 0U; y < AXK_LCD_HEIGHT; y++) {
+            /* 上半白、下半黑，每 16 行一条反色 1px 线 */
+            uint16_t base = (y < (AXK_LCD_HEIGHT / 2U)) ? 0xFFFFU : 0x0000U;
+            uint16_t line = (y < (AXK_LCD_HEIGHT / 2U)) ? 0x0000U : 0xFFFFU;
+            uint16_t color = ((y % 16U) == 0U) ? line : base;
+
+            for (x = 0U; x < AXK_LCD_WIDTH; x++) {
+                uint16_t px = color;
+
+                if (x < 4U) {
+                    px = 0xF800U; /* 左 4px 红：映射/偏移检查 */
+                } else if (x >= (AXK_LCD_WIDTH - 4U)) {
+                    px = 0x001FU; /* 右 4px 蓝 */
+                } else if ((y < 8U) && (x < 40U)) {
+                    px = 0x07E0U; /* 左上角绿块：确认原点 */
+                }
+                buf[y * AXK_LCD_WIDTH + x] = px;
+            }
+        }
+        bflb_l1c_dcache_clean_range(buf, AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U);
+    }
+
+    (void)display_set_callback(&s_axk_lcd_display, axk_lcd_pattern_event_cb, NULL);
+
+    fb.data = s_axk_lcd_frames[0];
+    fb.stride = 0U;
+    fb.format = DISPLAY_FMT_RGB565;
+    fb.uv = NULL;
+    fb.uv_stride = 0U;
+    if (display_flip(&s_axk_lcd_display, &fb) != 0) {
+        return -1;
+    }
+
+    AXK_LOGI("[lcd] test pattern submitted (400Mbps/16bit baseline)");
+    return 0;
 }
