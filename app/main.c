@@ -200,6 +200,22 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
 
+        /* 纯色刷屏测试：每秒换一个颜色，用来验证颜色顺序与整屏一致性 */
+        if ((tick % 20U) == 0U) {
+            static const struct {
+                uint16_t rgb565;
+                const char *name;
+            } s_colors[] = {
+                { 0xF800U, "红" }, { 0x07E0U, "绿" }, { 0x001FU, "蓝" },
+                { 0xFFFFU, "白" }, { 0x0000U, "黑" }, { 0x8410U, "灰" },
+            };
+            static uint32_t s_color_index;
+
+            AXK_LOGI("[lcd] solid %s", s_colors[s_color_index].name);
+            (void)axk_lcd_fill(s_colors[s_color_index].rgb565);
+            s_color_index = (s_color_index + 1U) % (sizeof(s_colors) / sizeof(s_colors[0]));
+        }
+
         if ((tick % 20U) == 0U) {
             if (axk_rtc_read(&tm) == 0) {
                 AXK_LOGI("[rtc] %04d-%02d-%02d %02d:%02d:%02d",
