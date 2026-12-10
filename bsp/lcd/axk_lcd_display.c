@@ -32,9 +32,28 @@ static display_bl618dg_dpu_scanout_t s_axk_lcd_scanout =
     DISPLAY_BL618DG_DPU_SCANOUT(DISPLAY_FMT_RGB565, .dsi = &s_axk_lcd_dsi);
 static display_t s_axk_lcd_display = DISPLAY_FB(&s_axk_lcd_panel, &s_axk_lcd_scanout);
 
+/** @brief 每帧字节数（460*460*2，向上取到 64 字节整数倍：DPU 要求帧地址 64 字节对齐） */
+#define AXK_LCD_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
+
+__attribute__((section(".psram_noinit"), aligned(64)))
+static uint8_t s_axk_lcd_frames[2][AXK_LCD_FRAME_BYTES];
+
 display_t *axk_lcd_get_display(void)
 {
     return &s_axk_lcd_display;
+}
+
+void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes)
+{
+    if (frame0 != NULL) {
+        *frame0 = s_axk_lcd_frames[0];
+    }
+    if (frame1 != NULL) {
+        *frame1 = s_axk_lcd_frames[1];
+    }
+    if (bytes != NULL) {
+        *bytes = AXK_LCD_FRAME_BYTES;
+    }
 }
 
 int32_t axk_lcd_display_init(void)
@@ -58,6 +77,31 @@ int32_t axk_lcd_display_init(void)
             AXK_LOGI("[lcd] ready kind=%d %dx%d fmt=%d state=%d", (int)info.kind, (int)info.width, (int)info.height,
                      (int)info.format, (int)info.state);
         }
+    }
+
+    /* 首帧：清黑后立刻提交一次。这一帧同时负责把 DSI 的 HS 视频流拉起来；
+     * 之后 LVGL 的第一次 flush 会接管显示。 */
+    {
+        display_fb_t fb;
+        uint32_t n;
+
+        for (n = 0U; n < (AXK_LCD_WIDTH * AXK_LCD_HEIGHT); n++) {
+            ((uint16_t *)s_axk_lcd_frames[1])[n] = 0U;
+        }
+
+        /* 用第二块做首帧：LVGL 的第一次渲染落在第一块，正好不冲突 */
+        fb.data = s_axk_lcd_frames[1];
+        fb.stride = 0U;
+        fb.format = DISPLAY_FMT_RGB565;
+        fb.uv = NULL;
+        fb.uv_stride = 0U;
+
+        ret = display_flip(&s_axk_lcd_display, &fb);
+        if (ret != 0) {
+            AXK_LOGI("[lcd] first flip failed ret=%d", ret);
+            return ret;
+        }
+        AXK_LOGI("[lcd] first frame submitted");
     }
 
     return 0;

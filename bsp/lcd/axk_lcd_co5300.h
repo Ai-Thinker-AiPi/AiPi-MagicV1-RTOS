@@ -90,6 +90,16 @@ int32_t axk_lcd_display_init(void);
  */
 display_t *axk_lcd_get_display(void);
 
+/**
+ * @brief 取显示用的两块整帧缓冲（PSRAM，64 字节对齐）
+ *
+ * @param[out] frame0 第一块
+ * @param[out] frame1 第二块
+ * @param[out] bytes  每块字节数（含尾部对齐填充）
+ * @return void
+ */
+void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes);
+
 const void *axk_lcd_module_co5300(void);
 
 /**

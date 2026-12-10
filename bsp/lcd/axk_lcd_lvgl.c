@@ -31,8 +31,8 @@
 /** @brief 每帧字节数（460*460*2，向上取到 64 字节整数倍：DPU 要求帧地址 64 字节对齐） */
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
 
-__attribute__((section(".psram_noinit"), aligned(64)))
-static uint8_t s_lvgl_frames[2][AXK_LVGL_FRAME_BYTES];
+static void *s_lvgl_frames[2];
+static uint32_t s_lvgl_frame_bytes;
 
 static display_t *s_lvgl_disp;
 static lv_display_t *s_lvgl_display;
@@ -119,6 +119,27 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     do {
         s_lvgl_outstanding = true; /* 完成事件可能早于 display_flip 返回 */
         ret = display_flip(s_lvgl_disp, &fb);
+        {
+            static uint32_t s_probe;
+
+            if (s_probe < 5U) {
+                display_scanout_status_t st;
+                display_scanout_t *so = display_get_scanout(s_lvgl_disp);
+
+                s_probe++;
+                int grc = display_scanout_get_status(so, &st);
+
+                AXK_LOGI("[lvgl] probe so=%p grc=%d rc=%d data=%p cur=%p pend=%p op=%d st=%d", (void *)so, grc, ret,
+                         (void *)fb.data, (void *)(so ? st.current : NULL), (void *)(so ? st.pending : NULL),
+                         so ? (int)st.pending_op : -1, so ? (int)st.state : -1);
+            }
+        }
+        if (ret == -22) {
+            /* -EINVAL：这块正好是正在显示的那块。跳过本次刷新，LVGL 下一轮会换另一块。 */
+            s_lvgl_outstanding = false;
+            AXK_LOGW("[lvgl] frame already current, skip");
+            return;
+        }
         if (ret != 0) {
             s_lvgl_outstanding = false;
             AXK_LOGW("[lvgl] flip rejected rc=%d", ret);
@@ -189,6 +210,12 @@ int32_t axk_lcd_lvgl_init(void)
         return -2;
     }
 
+    axk_lcd_get_frames(&s_lvgl_frames[0], &s_lvgl_frames[1], &s_lvgl_frame_bytes);
+    if (s_lvgl_frame_bytes < AXK_LVGL_FRAME_BYTES) {
+        AXK_LOGE("[lvgl] frames too small: %u < %u", (unsigned)s_lvgl_frame_bytes, (unsigned)AXK_LVGL_FRAME_BYTES);
+        return -2;
+    }
+
     s_lvgl_display = lv_display_create(info.width, info.height);
     if (s_lvgl_display == NULL) {
         vSemaphoreDelete(s_lvgl_flip_sem);
@@ -199,7 +226,7 @@ int32_t axk_lcd_lvgl_init(void)
     lv_display_set_color_format(s_lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
-    lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], AXK_LVGL_FRAME_BYTES,
+    lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
                            LV_DISPLAY_RENDER_MODE_DIRECT);
     (void)display_set_callback(s_lvgl_disp, axk_lvgl_disp_event_cb, NULL);
 
