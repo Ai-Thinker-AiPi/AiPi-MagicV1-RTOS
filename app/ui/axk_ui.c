@@ -7,6 +7,7 @@
 #include "lvgl.h"
 
 #include "axk/common/axk_log.h"
+#include "axk_lcd_co5300.h"
 #include "axk_ui.h"
 
 /** @brief 界面刷新周期（毫秒） */
@@ -78,6 +79,106 @@ static void axk_ui_img_timer_cb(lv_timer_t *timer)
     lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 150);
 }
 
+
+/* ------------------------- 刷屏压力 demo（AXK_UI_STRESS_DEMO=1 时启用） ------------------------- */
+#if defined(AXK_UI_STRESS_DEMO) && (AXK_UI_STRESS_DEMO == 1)
+#define AXK_STRESS_OBJ_CNT 24
+#define AXK_STRESS_PERIOD_MS 33U
+
+typedef struct {
+    lv_obj_t *obj;
+    int32_t x;
+    int32_t y;
+    int32_t dx;
+    int32_t dy;
+} axk_stress_obj_t;
+
+static axk_stress_obj_t s_stress[AXK_STRESS_OBJ_CNT];
+static lv_obj_t *s_stress_arc_a;
+static lv_obj_t *s_stress_arc_b;
+static lv_obj_t *s_stress_fps;
+static uint32_t s_stress_frames;
+
+/**
+ * @brief 压力 demo 定时器：所有对象按速度移动并在边缘反弹
+ */
+static void axk_ui_stress_timer_cb(lv_timer_t *timer)
+{
+    static const lv_color_t colors[6] = { LV_COLOR_MAKE(0xFF, 0x30, 0x30), LV_COLOR_MAKE(0x30, 0xFF, 0x30),
+                                          LV_COLOR_MAKE(0x30, 0x80, 0xFF), LV_COLOR_MAKE(0xFF, 0xD0, 0x30),
+                                          LV_COLOR_MAKE(0xFF, 0x30, 0xD0), LV_COLOR_MAKE(0x30, 0xFF, 0xE0) };
+    char text[32];
+    int32_t i;
+
+    (void)timer;
+
+    for (i = 0; i < AXK_STRESS_OBJ_CNT; i++) {
+        lv_obj_t *o = s_stress[i].obj;
+
+        s_stress[i].x += s_stress[i].dx;
+        s_stress[i].y += s_stress[i].dy;
+        if ((s_stress[i].x < 0) || (s_stress[i].x > (int32_t)AXK_LCD_WIDTH - 40)) {
+            s_stress[i].dx = -s_stress[i].dx;
+            s_stress[i].x += s_stress[i].dx;
+        }
+        if ((s_stress[i].y < 0) || (s_stress[i].y > (int32_t)AXK_LCD_HEIGHT - 40)) {
+            s_stress[i].dy = -s_stress[i].dy;
+            s_stress[i].y += s_stress[i].dy;
+        }
+        lv_obj_set_pos(o, s_stress[i].x, s_stress[i].y);
+        lv_obj_set_style_bg_color(o, colors[(i + (s_stress_frames / 8U)) % 6U], LV_PART_MAIN);
+    }
+
+    lv_arc_set_rotation(s_stress_arc_a, (int16_t)((s_stress_frames * 7U) % 360U));
+    lv_arc_set_value(s_stress_arc_b, (int32_t)(s_stress_frames % 101U));
+
+    s_stress_frames++;
+    lv_snprintf(text, sizeof(text), "frames: %u", (unsigned)s_stress_frames);
+    lv_label_set_text(s_stress_fps, text);
+}
+
+/**
+ * @brief 构建刷屏压力 demo
+ */
+static void axk_ui_build_stress(lv_obj_t *screen)
+{
+    int32_t i;
+
+    for (i = 0; i < AXK_STRESS_OBJ_CNT; i++) {
+        lv_obj_t *o = lv_obj_create(screen);
+
+        lv_obj_set_size(o, 40, 40);
+        lv_obj_set_style_radius(o, 8, LV_PART_MAIN);
+        lv_obj_set_style_border_width(o, 0, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(o, lv_color_hex(0x3080FFU), LV_PART_MAIN);
+        lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+
+        s_stress[i].obj = o;
+        s_stress[i].x = (int32_t)((i * 37) % (AXK_LCD_WIDTH - 40));
+        s_stress[i].y = (int32_t)((i * 53) % (AXK_LCD_HEIGHT - 40));
+        s_stress[i].dx = ((i & 1) != 0) ? 6 : -5;
+        s_stress[i].dy = ((i & 2) != 0) ? 4 : -7;
+        lv_obj_set_pos(o, s_stress[i].x, s_stress[i].y);
+    }
+
+    s_stress_arc_a = lv_arc_create(screen);
+    lv_obj_set_size(s_stress_arc_a, 120, 120);
+    lv_obj_align(s_stress_arc_a, LV_ALIGN_TOP_LEFT, 20, 20);
+
+    s_stress_arc_b = lv_arc_create(screen);
+    lv_obj_set_size(s_stress_arc_b, 120, 120);
+    lv_obj_align(s_stress_arc_b, LV_ALIGN_BOTTOM_RIGHT, -20, -20);
+    lv_arc_set_range(s_stress_arc_b, 0, 100);
+
+    s_stress_fps = lv_label_create(screen);
+    lv_obj_set_style_text_color(s_stress_fps, lv_color_hex(0x000000U), LV_PART_MAIN);
+    lv_obj_align(s_stress_fps, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_stress_fps, "frames: 0");
+
+    (void)lv_timer_create(axk_ui_stress_timer_cb, AXK_STRESS_PERIOD_MS, NULL);
+}
+#endif /* AXK_UI_STRESS_DEMO */
+
 /**
  * @brief 界面定时器：更新计数器文本与进度条
  *
@@ -135,6 +236,12 @@ int32_t axk_ui_init(void)
     if (lv_timer_create(axk_ui_timer_cb, AXK_UI_PERIOD_MS, NULL) == NULL) {
         return -1;
     }
+
+#if defined(AXK_UI_STRESS_DEMO) && (AXK_UI_STRESS_DEMO == 1)
+    axk_ui_build_stress(screen);
+    AXK_LOGI("[ui] stress demo started");
+    return 0;
+#endif
 
     axk_ui_build_image(screen);
     if (lv_timer_create(axk_ui_img_timer_cb, 200U, NULL) == NULL) {
