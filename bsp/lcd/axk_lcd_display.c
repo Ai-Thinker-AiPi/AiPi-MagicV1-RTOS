@@ -84,6 +84,38 @@ static uint16_t *axk_lcd_back_buffer(void)
     return s_axk_lcd_fb[s_axk_lcd_fb_cur ^ 1U];
 }
 
+/**
+ * @brief 提交后缓冲并切换「当前显示」下标
+ *
+ * @return int32_t 0 成功；负数失败（且只打印一次，避免刷屏）
+ * @note 必须每次提交不同的缓冲：框架对「正在显示的那块」返回 -EINVAL。
+ */
+static int32_t axk_lcd_submit(void)
+{
+    display_fb_t fb;
+    int rc;
+
+    fb.data = axk_lcd_back_buffer();
+    fb.stride = 0U;
+    fb.format = DISPLAY_FMT_RGB565;
+    fb.uv = NULL;
+    fb.uv_stride = 0U;
+
+    rc = display_flip(&s_axk_lcd_display, &fb);
+    if (rc == 0) {
+        s_axk_lcd_fb_cur ^= 1U;
+    } else {
+        static bool s_reported;
+
+        if (!s_reported) {
+            s_reported = true;
+            AXK_LOGI("[lcd] flip failed rc=%d", rc);
+        }
+    }
+
+    return rc;
+}
+
 int32_t axk_lcd_display_init(void)
 {
     display_fb_t fb;
@@ -147,15 +179,9 @@ int32_t axk_lcd_display_init(void)
     }
 
     AXK_LOGI("[lcd] first flip");
-    {
-        int rc = display_flip(&s_axk_lcd_display, &fb);
-
-        if (rc != 0) {
-            AXK_LOGI("[lcd] first flip failed rc=%d", rc);
-            return -3;
-        }
+    if (axk_lcd_submit() != 0) {
+        return -3;
     }
-    s_axk_lcd_fb_cur ^= 1U;
 
     return 0;
 }
@@ -177,13 +203,7 @@ int32_t axk_lcd_fill(uint16_t rgb565)
         }
     }
 
-    fb.data = axk_lcd_back_buffer();
-    fb.stride = 0U;
-    fb.format = DISPLAY_FMT_RGB565;
-    fb.uv = NULL;
-    fb.uv_stride = 0U;
-
-    return (display_flip(&s_axk_lcd_display, &fb) == 0) ? 0 : -1;
+    return (axk_lcd_submit() == 0) ? 0 : -1;
 }
 
 int32_t axk_lcd_test_pattern(void)
@@ -215,13 +235,7 @@ int32_t axk_lcd_test_pattern(void)
         }
     }
 
-    fb.data = axk_lcd_back_buffer();
-    fb.stride = 0U;
-    fb.format = DISPLAY_FMT_RGB565;
-    fb.uv = NULL;
-    fb.uv_stride = 0U;
-
-    return (display_flip(&s_axk_lcd_display, &fb) == 0) ? 0 : -1;
+    return (axk_lcd_submit() == 0) ? 0 : -1;
 }
 
 void axk_lcd_refresh(void)
