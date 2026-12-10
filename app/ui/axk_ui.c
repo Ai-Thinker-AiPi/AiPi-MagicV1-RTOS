@@ -16,6 +16,67 @@ static lv_obj_t *s_ui_counter;
 static lv_obj_t *s_ui_bar;
 static uint32_t s_ui_tick;
 
+
+/** @brief 64x64 RGB565 测试图（渐变格子），用于验证 DMA2D 拷贝与动画重绘 */
+#define AXK_UI_IMG_W 64
+#define AXK_UI_IMG_H 64
+static uint16_t s_ui_img_pixels[AXK_UI_IMG_W * AXK_UI_IMG_H];
+static lv_image_dsc_t s_ui_img;
+static lv_obj_t *s_ui_img_obj;
+static int32_t s_ui_img_x;
+
+/**
+ * @brief 生成测试图并创建图像对象
+ *
+ * @return void
+ */
+static void axk_ui_build_image(lv_obj_t *parent)
+{
+    lv_obj_t *bar;
+    int32_t x;
+    int32_t y;
+
+    for (y = 0; y < AXK_UI_IMG_H; y++) {
+        for (x = 0; x < AXK_UI_IMG_W; x++) {
+            uint16_t r = (uint16_t)((x * 31) / AXK_UI_IMG_W);
+            uint16_t g = (uint16_t)((y * 63) / AXK_UI_IMG_H);
+            uint16_t b = (uint16_t)((((x + y) & 15) * 2));
+
+            s_ui_img_pixels[y * AXK_UI_IMG_W + x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+
+    s_ui_img.header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_ui_img.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_ui_img.header.w = AXK_UI_IMG_W;
+    s_ui_img.header.h = AXK_UI_IMG_H;
+    s_ui_img.header.stride = AXK_UI_IMG_W * 2;
+    s_ui_img.data_size = sizeof(s_ui_img_pixels);
+    s_ui_img.data = (const uint8_t *)s_ui_img_pixels;
+
+    s_ui_img_obj = lv_image_create(parent);
+    lv_image_set_src(s_ui_img_obj, &s_ui_img);
+    s_ui_img_x = 8;
+    lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 20);
+
+    bar = s_ui_bar; /* 已有进度条保持不动 */
+    (void)bar;
+}
+
+/**
+ * @brief 图像动画定时器：每 100 ms 右移 4px（制造持续重绘）
+ */
+static void axk_ui_img_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+
+    s_ui_img_x += 4;
+    if (s_ui_img_x > 380) {
+        s_ui_img_x = 8;
+    }
+    lv_obj_set_pos(s_ui_img_obj, s_ui_img_x, 20);
+}
+
 /**
  * @brief 界面定时器：更新计数器文本与进度条
  *
@@ -71,6 +132,11 @@ int32_t axk_ui_init(void)
     lv_bar_set_value(s_ui_bar, 0, LV_ANIM_OFF);
 
     if (lv_timer_create(axk_ui_timer_cb, AXK_UI_PERIOD_MS, NULL) == NULL) {
+        return -1;
+    }
+
+    axk_ui_build_image(screen);
+    if (lv_timer_create(axk_ui_img_timer_cb, 100U, NULL) == NULL) {
         return -1;
     }
 

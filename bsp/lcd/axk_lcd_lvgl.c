@@ -24,6 +24,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_lcd_co5300.h"
+#include "axk_lvgl_dma2d.h"
 #include "axk_lcd_lvgl.h"
 
 #define AXK_LVGL_TASK_STACK (8U * 1024U)
@@ -170,6 +171,7 @@ static void axk_lvgl_task(void *param)
                 s_busy_us = 0U;
                 s_win_start_us = now;
             }
+            AXK_LOGI("[lvgl] dma2d_blits=%u", (unsigned)axk_lvgl_dma2d_blit_count());
             AXK_LOGI("[lvgl] flush=%u last=%u ok=%u bad=%u first=%u ret=%u vsync=%u rc=%d",
                      (unsigned)s_cnt_flush, (unsigned)s_cnt_last, (unsigned)s_cnt_flip_ok, (unsigned)s_cnt_flip_bad,
                      (unsigned)s_cnt_first, (unsigned)s_cnt_retired, (unsigned)s_cnt_vsync, (int)s_last_rc);
@@ -209,6 +211,7 @@ int32_t axk_lcd_lvgl_init(void)
 
     lv_init();
     lv_tick_set_cb(axk_lvgl_tick_cb);
+    (void)axk_lvgl_dma2d_init();
 
     /* 必须在 lv_init() 之后：stride 依赖 LVGL 注册的 draw-buf handler */
     stride = lv_draw_buf_width_to_stride(info.width, LV_COLOR_FORMAT_RGB565);

@@ -1,0 +1,187 @@
+/**
+ * @file    axk_lvgl_dma2d.c
+ * @brief   LVGL v9 自定义绘制单元：DMA2D 加速不透明位图拷贝
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-10
+ */
+#include "bflb_core.h"
+#include "bflb_dma2d.h"
+#include "bflb_l1c.h"
+
+#include "draw/lv_draw_private.h"
+#include "draw/lv_draw_image_private.h"
+#include "draw/lv_image_decoder_private.h"
+#include "misc/lv_area_private.h"
+
+#include "axk/common/axk_log.h"
+#include "axk_lvgl_dma2d.h"
+
+typedef struct {
+    lv_draw_unit_t base;
+} axk_dma2d_unit_t;
+
+static axk_dma2d_unit_t *s_unit;
+static struct bflb_device_s *s_dev;
+static volatile uint32_t s_blits;
+
+/**
+ * @brief 用 DMA2D 做一次同格式 2D 拷贝
+ *
+ * @param[in] dst        目标基址
+ * @param[in] dst_stride 目标行跨度（像素）
+ * @param[in] src        源基址
+ * @param[in] src_stride 源行跨度（像素）
+ * @param[in] w          宽度（像素）
+ * @param[in] h          高度（行）
+ * @param[in] dx         目标起始 x
+ * @param[in] dy         目标起始 y
+ * @return void
+ */
+static void axk_dma2d_copy(uint32_t dst, uint32_t dst_stride, uint32_t src, uint32_t src_stride, int32_t w, int32_t h,
+                           int32_t dx, int32_t dy)
+{
+    struct bflb_dma2d_channel_config_s cfg = { 0 };
+    struct bflb_dma2d_image_s img = { 0 };
+
+    cfg.control.bits.src_burst = DMA2D_BURST_INCR4;
+    cfg.control.bits.dst_burst = DMA2D_BURST_INCR4;
+    cfg.control.bits.src_data_width = DMA2D_DATA_WIDTH_16BIT;
+    cfg.control.bits.dst_data_width = DMA2D_DATA_WIDTH_16BIT;
+    cfg.control.bits.src_incr = 1;
+    cfg.control.bits.dst_incr = 1;
+
+    img.transfer_data_width = DMA2D_DATA_WIDTH_16BIT;
+    img.pixel_data_width = 2; /* RGB565 */
+    img.src_image_addr = src;
+    img.src_image_width = src_stride;
+    img.src_x_start = 0;
+    img.src_y_start = 0;
+    img.src_x_end = (uint32_t)w;
+    img.src_y_end = (uint32_t)h;
+    img.dst_image_addr = dst;
+    img.dst_image_width = dst_stride;
+    img.dst_x_start = (uint32_t)dx;
+    img.dst_y_start = (uint32_t)dy;
+
+    bflb_dma2d_image_geometric_transfor_calculate(s_dev, &cfg, &img, DMA2D_IMAGE_TRANSLATE);
+    bflb_dma2d_channel_init(s_dev, &cfg);
+    bflb_dma2d_channel_start(s_dev);
+    while (bflb_dma2d_channel_isbusy(s_dev)) {
+    }
+    bflb_dma2d_channel_tcint_clear(s_dev);
+    bflb_dma2d_channel_stop(s_dev);
+}
+
+/**
+ * @brief 评估任务：只接受「不透明 + 同格式 + 无变换」的位图拷贝
+ */
+static int32_t axk_dma2d_evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *task)
+{
+    (void)draw_unit;
+
+    if (task->type != LV_DRAW_TASK_TYPE_IMAGE) {
+        return 0;
+    }
+
+    lv_draw_image_dsc_t *dsc = (lv_draw_image_dsc_t *)task->draw_dsc;
+
+    if (dsc->opa < LV_OPA_MAX) {
+        return 0;
+    }
+    if (dsc->header.cf != LV_COLOR_FORMAT_RGB565) {
+        return 0;
+    }
+    if (dsc->base.layer->color_format != LV_COLOR_FORMAT_RGB565) {
+        return 0;
+    }
+    if ((dsc->clip_radius != 0) || (dsc->bitmap_mask_src != NULL) || (dsc->sup != NULL) || (dsc->tile != 0)) {
+        return 0;
+    }
+    if ((dsc->blend_mode != LV_BLEND_MODE_NORMAL) || (dsc->recolor_opa > LV_OPA_MIN)) {
+        return 0;
+    }
+    if ((dsc->skew_x != 0) || (dsc->skew_y != 0) || (dsc->scale_x != 256) || (dsc->scale_y != 256) ||
+        (dsc->rotation != 0)) {
+        return 0;
+    }
+    if (lv_image_src_get_type(dsc->src) != LV_IMAGE_SRC_VARIABLE) {
+        return 0;
+    }
+
+    task->preferred_draw_unit_id = (int8_t)draw_unit->idx;
+    task->preference_score = 0;
+    return 0;
+}
+
+/**
+ * @brief 执行任务：DMA2D 拷贝一张位图
+ */
+static int32_t axk_dma2d_dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
+{
+    lv_draw_task_t *t = lv_draw_get_available_task(layer, NULL, (uint8_t)draw_unit->idx);
+
+    if (t == NULL) {
+        return LV_DRAW_UNIT_IDLE;
+    }
+    if (t->type != LV_DRAW_TASK_TYPE_IMAGE) {
+        return LV_DRAW_UNIT_IDLE;
+    }
+
+    lv_draw_image_dsc_t *dsc = (lv_draw_image_dsc_t *)t->draw_dsc;
+    lv_area_t clipped;
+
+    if (!lv_area_intersect(&clipped, &t->area, &t->clip_area)) {
+        return LV_DRAW_UNIT_IDLE;
+    }
+
+    const lv_image_dsc_t *img = (const lv_image_dsc_t *)dsc->src;
+    void *dest = lv_draw_layer_go_to_xy(layer, clipped.x1 - layer->buf_area.x1, clipped.y1 - layer->buf_area.y1);
+    int32_t w = lv_area_get_width(&clipped);
+    int32_t h = lv_area_get_height(&clipped);
+    uint32_t dst_stride = (uint32_t)(lv_area_get_width(&layer->buf_area));
+    uint32_t src_stride = img->header.stride / 2U;
+
+    /* CPU 写过的行要先写回，DMA 直接读 PSRAM；目标区写回后再让 DMA 覆盖 */
+    bflb_l1c_dcache_clean_range((void *)img->data, (uint32_t)img->header.stride * img->header.h);
+    bflb_l1c_dcache_clean_range(dest, dst_stride * 2U * (uint32_t)(layer->buf_area.y2 - layer->buf_area.y1 + 1));
+
+    t->state = LV_DRAW_TASK_STATE_IN_PROGRESS;
+    t->draw_unit = draw_unit;
+
+    axk_dma2d_copy((uint32_t)(uintptr_t)dest, dst_stride, (uint32_t)(uintptr_t)img->data, src_stride, w, h,
+                   clipped.x1 - layer->buf_area.x1, clipped.y1 - layer->buf_area.y1);
+
+    bflb_l1c_dcache_invalidate_range(dest, dst_stride * 2U * (uint32_t)(layer->buf_area.y2 - layer->buf_area.y1 + 1));
+
+    s_blits++;
+    t->state = LV_DRAW_TASK_STATE_FINISHED;
+    t->draw_unit = NULL;
+    lv_draw_dispatch_request();
+
+    return 1;
+}
+
+int32_t axk_lvgl_dma2d_init(void)
+{
+    s_dev = bflb_device_get_by_name(BFLB_NAME_DMA2D_CH0);
+    if (s_dev == NULL) {
+        AXK_LOGE("[dma2d] device not found");
+        return -1;
+    }
+
+    s_unit = (axk_dma2d_unit_t *)lv_draw_create_unit(sizeof(axk_dma2d_unit_t));
+    if (s_unit == NULL) {
+        return -1;
+    }
+    s_unit->base.name = "axk_dma2d";
+    s_unit->base.evaluate_cb = axk_dma2d_evaluate;
+    s_unit->base.dispatch_cb = axk_dma2d_dispatch;
+
+    AXK_LOGI("[dma2d] draw unit registered");
+    return 0;
+}
+
+uint32_t axk_lvgl_dma2d_blit_count(void)
+{
+    return s_blits;
+}
