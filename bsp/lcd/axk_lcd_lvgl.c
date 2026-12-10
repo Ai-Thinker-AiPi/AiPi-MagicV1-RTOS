@@ -137,6 +137,16 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
+    /* 提交前先等上一次 flip 完成：刷新周期可能短于帧边界，否则会被 -EBUSY/-EINVAL 拒 */
+    if (s_outstanding) {
+        if (xSemaphoreTake(s_done_sem, pdMS_TO_TICKS(AXK_LVGL_WAIT_MS)) != pdTRUE) {
+            s_outstanding = false;
+            s_cnt_flip_bad++;
+            lv_display_flush_ready(disp);
+            return;
+        }
+    }
+
     /* 交替提交：只要不是上次那块，就不会撞 display_flip 的同址拒绝 */
     fb.data = (s_last_submit == s_lvgl_frames[0]) ? s_lvgl_frames[1] : s_lvgl_frames[0];
     fb.stride = 0U;
