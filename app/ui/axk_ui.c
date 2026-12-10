@@ -240,6 +240,28 @@ int32_t axk_ui_init(void)
         return -1;
     }
 
+    /* demo 模式：必须在创建任何自有对象之前切换，否则会盖在 demo 上面 */
+#if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
+    lv_obj_clean(screen);
+    lv_demo_widgets();
+    AXK_LOGI("[ui] official lv_demo_widgets started");
+    return 0;
+#endif
+
+#if defined(AXK_UI_DEMO_STRESS) && (AXK_UI_DEMO_STRESS == 1)
+    lv_obj_clean(screen);
+    lv_demo_stress();
+    AXK_LOGI("[ui] official lv_demo_stress started");
+    return 0;
+#endif
+
+#if defined(AXK_UI_STRESS_DEMO) && (AXK_UI_STRESS_DEMO == 1)
+    lv_obj_clean(screen);
+    axk_ui_build_stress(screen);
+    AXK_LOGI("[ui] stress demo started");
+    return 0;
+#endif
+
     lv_obj_set_style_bg_color(screen, lv_color_hex(0xFFFFFFU), LV_PART_MAIN); /* 白底验证 */
 
     title = lv_label_create(screen);
@@ -270,24 +292,6 @@ int32_t axk_ui_init(void)
     if (lv_timer_create(axk_ui_timer_cb, AXK_UI_PERIOD_MS, NULL) == NULL) {
         return -1;
     }
-
-#if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
-    lv_demo_widgets();
-    AXK_LOGI("[ui] official lv_demo_widgets started");
-    return 0;
-#endif
-
-#if defined(AXK_UI_DEMO_STRESS) && (AXK_UI_DEMO_STRESS == 1)
-    lv_demo_stress();
-    AXK_LOGI("[ui] official lv_demo_stress started");
-    return 0;
-#endif
-
-#if defined(AXK_UI_STRESS_DEMO) && (AXK_UI_STRESS_DEMO == 1)
-    axk_ui_build_stress(screen);
-    AXK_LOGI("[ui] stress demo started");
-    return 0;
-#endif
 
     axk_ui_build_image(screen);
     if (lv_timer_create(axk_ui_img_timer_cb, 200U, NULL) == NULL) {
