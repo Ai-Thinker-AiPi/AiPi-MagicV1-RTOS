@@ -157,6 +157,14 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_flush++;
 
+    if (s_cnt_flush <= 6U) {
+        AXK_LOGI("[flush] area=(%d,%d)-(%d,%d) w=%d h=%d px_map_off=%d stride_assumed=%u",
+                 (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
+                 (int)lv_area_get_width(area), (int)lv_area_get_height(area),
+                 (int)((uint32_t)(uintptr_t)px_map - (uint32_t)(uintptr_t)s_lvgl_draw0),
+                 (unsigned)(AXK_LCD_WIDTH * 2U));
+    }
+
     /* 目标 = 非显示缓冲；显示缓冲在整个 refresh 期间不会变（我们只在 last 时 flip） */
     s_displayed = (s_displayed == NULL) ? (uint8_t *)s_lvgl_frames[0] : s_displayed;
     target = (s_displayed == (uint8_t *)s_lvgl_frames[0]) ? (uint8_t *)s_lvgl_frames[1]
