@@ -47,7 +47,7 @@
   * - LV_STDLIB_RTTHREAD:    RT-Thread implementation
   * - LV_STDLIB_CUSTOM:      Implement the functions externally
   */
-#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB
+#define LV_USE_STDLIB_MALLOC    LV_STDLIB_BUILTIN
 
   /** Possible values
    * - LV_STDLIB_BUILTIN:     LVGL's built in implementation
@@ -76,7 +76,7 @@
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
     /** Size of memory available for `lv_malloc()` in bytes (>= 2kB) */
-#define LV_MEM_SIZE (64 * 1024U)          /**< [bytes] */
+#define LV_MEM_SIZE (512 * 1024U)          /**< [bytes] */
 
 /** Size of the memory expand for `lv_malloc()` in bytes */
 #define LV_MEM_POOL_EXPAND_SIZE 0
@@ -87,6 +87,10 @@
 #if LV_MEM_ADR == 0
 #undef LV_MEM_POOL_INCLUDE
 #undef LV_MEM_POOL_ALLOC
+/* 内存池来自 PSRAM 堆（SDK mm 管理器），不占内部 RAM。
+ * 必须写在上面这两个 #undef 之后，否则会被模板清掉。 */
+#define LV_MEM_POOL_INCLUDE "axk_lvgl_psram.h"
+#define LV_MEM_POOL_ALLOC   axk_lvgl_psram_alloc
 #endif
 #endif  /*LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN*/
 
@@ -1121,7 +1125,7 @@
 
      /** 1: Show CPU usage and FPS count.
       *  - Requires `LV_USE_SYSMON = 1` */
-#define LV_USE_PERF_MONITOR 1
+#define LV_USE_PERF_MONITOR 0
 #if LV_USE_PERF_MONITOR
 #define LV_USE_PERF_MONITOR_POS LV_ALIGN_TOP_RIGHT
 

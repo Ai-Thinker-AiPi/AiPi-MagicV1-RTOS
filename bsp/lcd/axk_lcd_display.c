@@ -37,8 +37,12 @@ static display_t s_axk_lcd_display = DISPLAY_FB(&s_axk_lcd_panel, &s_axk_lcd_sca
 /** @brief 每帧字节数（460*460*2，向上取到 64 字节整数倍：DPU 要求帧地址 64 字节对齐） */
 #define AXK_LCD_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
 
+/* 帧缓冲后面紧跟 __psram_heap_base（LVGL 内存池就在堆里），
+ * 加保护带以便发现/吸收越界写，避免直接踩坏 TLSF 头 */
+#define AXK_LCD_FRAME_GUARD 0x10000U
+
 __attribute__((section(".psram_noinit"), aligned(64)))
-static uint8_t s_axk_lcd_frames[2][AXK_LCD_FRAME_BYTES];
+static uint8_t s_axk_lcd_frames[2][AXK_LCD_FRAME_BYTES + AXK_LCD_FRAME_GUARD];
 
 display_t *axk_lcd_get_display(void)
 {

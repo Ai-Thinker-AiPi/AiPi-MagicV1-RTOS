@@ -66,10 +66,13 @@ add_subdirectory(bsp/touch)
 
 # 图形加速（LVGL 自定义绘制单元）
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx)
-target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_dma2d.c)
+target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_dma2d.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_psram.c)
 
 # 界面层（LVGL 控件），只依赖 lvgl.h
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui)
-target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo)
+target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demo_stress.c)
 # 刷屏压力 demo
-target_compile_definitions(app PRIVATE AXK_UI_STRESS_DEMO=1)
+target_compile_definitions(app PRIVATE AXK_UI_DEMO_STRESS=1)

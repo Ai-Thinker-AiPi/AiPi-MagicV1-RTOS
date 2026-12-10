@@ -27,7 +27,7 @@
 #include "axk_lvgl_dma2d.h"
 #include "axk_lcd_lvgl.h"
 
-#define AXK_LVGL_TASK_STACK (8U * 1024U)
+#define AXK_LVGL_TASK_STACK (32U * 1024U)
 #define AXK_LVGL_PERIOD_MS  5U
 #define AXK_LVGL_MAX_SLEEP_MS 50U
 #define AXK_LVGL_WAIT_MS    500U
@@ -222,7 +222,7 @@ int32_t axk_lcd_lvgl_init(void)
 
     lv_init();
     lv_tick_set_cb(axk_lvgl_tick_cb);
-    (void)axk_lvgl_dma2d_init();
+    /* 隔离实验：暂时不注册 DMA2D 单元 */
 
     /* 必须在 lv_init() 之后：stride 依赖 LVGL 注册的 draw-buf handler */
     stride = lv_draw_buf_width_to_stride(info.width, LV_COLOR_FORMAT_RGB565);

@@ -7,6 +7,7 @@
 #include "lvgl.h"
 
 #include "axk/common/axk_log.h"
+#include "lv_demo_stress.h"
 #include "axk_lcd_co5300.h"
 #include "axk_ui.h"
 
@@ -271,6 +272,12 @@ int32_t axk_ui_init(void)
     if (lv_timer_create(axk_ui_timer_cb, AXK_UI_PERIOD_MS, NULL) == NULL) {
         return -1;
     }
+
+#if defined(AXK_UI_DEMO_STRESS) && (AXK_UI_DEMO_STRESS == 1)
+    lv_demo_stress();
+    AXK_LOGI("[ui] official lv_demo_stress started");
+    return 0;
+#endif
 
 #if defined(AXK_UI_STRESS_DEMO) && (AXK_UI_STRESS_DEMO == 1)
     axk_ui_build_stress(screen);
