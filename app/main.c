@@ -173,43 +173,28 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
 
-    /* 实时性台架：只依赖 g_axk_osal / g_axk_port */
+    /* 实时性台架：只依赖 g_axk_osal / g_axk_port。
+     * 默认不在启动时跑：20000 x 10 ms 约 200 s，会把后面的每秒时钟打印顶到三分钟后。
+     * 需要压测时编译加 -DAXK_RT_BENCH_ON_BOOT=1。 */
+#if defined(AXK_RT_BENCH_ON_BOOT) && (AXK_RT_BENCH_ON_BOOT == 1)
     {
         rt_bench_cfg_t bench_cfg = {20000U, 20U, 10U};
         (void)rt_bench_run_all(&bench_cfg);
     }
-    float fx = 0.0f;
-    float fy = 0.0f;
-    float fz = 0.0f;
-    uint8_t imu_first = 1U;
+#endif
+    /* 主循环：每秒打印一次 RTC 时钟。IMU 只在启动时探测，不再周期输出；
+     * 需要姿态数据时由上层显式调用 axk_imu_read()，避免 20 Hz 刷屏淹没日志。 */
     for (uint32_t tick = 0U; ; tick++) {
         axk_rtc_time_t tm;
-        int16_t ax = 0;
-        int16_t ay = 0;
-        int16_t az = 0;
 
         g_axk_osal->task_delay(50U);
-        if (axk_imu_read(&ax, &ay, &az) == 0) {
-            if (imu_first != 0U) {
-                fx = (float)ax;
-                fy = (float)ay;
-                fz = (float)az;
-                imu_first = 0U;
-            } else {
-                /* 一阶低通：alpha=0.15，抑制 20 Hz 采样抖动 */
-                fx += 0.15f * ((float)ax - fx);
-                fy += 0.15f * ((float)ay - fy);
-                fz += 0.15f * ((float)az - fz);
-            }
-            AXK_LOGI("#imu %d %d %d", (int)fx, (int)fy, (int)fz);
-        }
+
         if ((tick % 20U) == 0U) {
             if (axk_rtc_read(&tm) == 0) {
-                AXK_LOGI("[os] alive %04d-%02d-%02d %02d:%02d:%02d dir=%s",
-                         tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second,
-                         axk_imu_direction(ax, ay, az));
+                AXK_LOGI("[rtc] %04d-%02d-%02d %02d:%02d:%02d",
+                         tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);
             } else {
-                AXK_LOGI("[os] alive, rtc n/a");
+                AXK_LOGI("[rtc] n/a");
             }
         }
     }
