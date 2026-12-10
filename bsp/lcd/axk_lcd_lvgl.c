@@ -40,7 +40,6 @@
 __attribute__((aligned(64))) static uint8_t s_lvgl_draw0[AXK_LVGL_DRAW_BYTES];
 __attribute__((aligned(64))) static uint8_t s_lvgl_draw1[AXK_LVGL_DRAW_BYTES];
 /** @brief 上一次提交的扫描缓冲（用于下次换另一块提交，避免同址被拒） */
-static void *s_last_submit;
 
 static display_t *s_lvgl_disp;
 static lv_display_t *s_lvgl_display;
@@ -52,6 +51,7 @@ static SemaphoreHandle_t s_done_sem;
 
 /* 通过判据用的计数 */
 static volatile uint32_t s_cnt_flush;
+static volatile uint32_t s_copy_us;
 static volatile uint32_t s_cnt_last;
 static volatile uint32_t s_cnt_flip_ok;
 static volatile uint32_t s_cnt_flip_bad;
@@ -98,44 +98,76 @@ static void axk_lvgl_disp_event_cb(display_t *display, const display_event_t *ev
     portYIELD_FROM_ISR(woken);
 }
 
+/** @brief 本帧累积的脏区（翻转后补到另一块缓冲） */
+#define AXK_LVGL_MAX_RECTS 16
+
+static lv_area_t s_rects[AXK_LVGL_MAX_RECTS];
+static int32_t s_rect_cnt;
+static bool s_rect_overflow;
+/** @brief 当前正在被 DPU 扫描的缓冲（我们自己记账） */
+static uint8_t *s_displayed;
+
 /**
- * @brief LVGL flush：把脏区同步进两块扫描缓冲，最后一个区段提交非上次那块
+ * @brief 累积脏区；超过上限退化为整屏
+ */
+static void axk_lvgl_track_rect(const lv_area_t *area)
+{
+    if (s_rect_cnt < AXK_LVGL_MAX_RECTS) {
+        s_rects[s_rect_cnt++] = *area;
+    } else {
+        s_rect_overflow = true;
+    }
+}
+
+/**
+ * @brief 把一个矩形从 src 拷到 dst 并写回 cache
+ */
+static void axk_lvgl_copy_rect(const lv_area_t *r, const uint8_t *src, uint8_t *dst)
+{
+    int32_t y;
+    uint32_t row_bytes = (uint32_t)lv_area_get_width(r) * 2U;
+
+    for (y = r->y1; y <= r->y2; y++) {
+        uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)r->x1) * 2U;
+
+        memcpy(dst + off, src + off, row_bytes);
+        bflb_l1c_dcache_clean_range(dst + off, row_bytes);
+    }
+}
+
+/**
+ * @brief LVGL flush：只写「非显示」的那块扫描缓冲，翻转后再补另一块
  *
- * PARTIAL 模式下 px_map 指向绘制缓冲里该区域的起点，行跨度是整屏宽度。
- * 两块扫描缓冲都写，保证任何时刻切缓冲都不会露出陈旧像素。
+ * 关键不变量：任何写入都落在当前没有被 DPU 扫描的缓冲上。
+ * 写显示中的缓冲哪怕几个像素也会被扫到 → 画面撕裂/发花。
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     display_fb_t fb;
+    uint8_t *target;
+    uint8_t *other;
+    int32_t i;
     int32_t y;
-    int32_t w = (int32_t)lv_area_get_width(area);
-    uint32_t row_bytes = (uint32_t)w * 2U;
+    uint32_t row_bytes = (uint32_t)lv_area_get_width(area) * 2U;
     uint32_t src_stride = (uint32_t)AXK_LCD_WIDTH * 2U;
 
     s_cnt_flush++;
 
-    /* 源在内部 RAM：先写回 cache，DMA 才能读到刚渲染的像素 */
-    for (y = area->y1; y <= area->y2; y++) {
-        const uint8_t *src = px_map + ((uint32_t)(y - area->y1) * src_stride);
+    /* 目标 = 非显示缓冲；显示缓冲在整个 refresh 期间不会变（我们只在 last 时 flip） */
+    s_displayed = (s_displayed == NULL) ? (uint8_t *)s_lvgl_frames[0] : s_displayed;
+    target = (s_displayed == (uint8_t *)s_lvgl_frames[0]) ? (uint8_t *)s_lvgl_frames[1]
+                                                          : (uint8_t *)s_lvgl_frames[0];
 
-        bflb_l1c_dcache_clean_range((void *)src, row_bytes);
-    }
-
-    /* 目标：DMA 直接写 PSRAM，先失效对应 cache 行避免旧数据回写覆盖 */
+    /* 把本区段像素从内部绘制缓冲拷到目标扫描缓冲（安全：目标不在显示） */
     for (y = area->y1; y <= area->y2; y++) {
         uint32_t off = ((uint32_t)y * AXK_LCD_WIDTH + (uint32_t)area->x1) * 2U;
+        const uint8_t *src = px_map + ((uint32_t)(y - area->y1) * src_stride);
 
-        bflb_l1c_dcache_invalidate_range((uint8_t *)s_lvgl_frames[0] + off, row_bytes);
-        bflb_l1c_dcache_invalidate_range((uint8_t *)s_lvgl_frames[1] + off, row_bytes);
+        memcpy(target + off, src, row_bytes);
+        bflb_l1c_dcache_clean_range(target + off, row_bytes);
     }
 
-    /* 脏区搬运交给 DMA2D（两块扫描缓冲各一次），CPU 不再参与拷贝 */
-    axk_dma2d_blit_pixels(s_lvgl_frames[0], AXK_LCD_WIDTH, px_map, src_stride / 2U,
-                          (int32_t)lv_area_get_width(area), (int32_t)lv_area_get_height(area),
-                          (int32_t)area->x1, (int32_t)area->y1);
-    axk_dma2d_blit_pixels(s_lvgl_frames[1], AXK_LCD_WIDTH, px_map, src_stride / 2U,
-                          (int32_t)lv_area_get_width(area), (int32_t)lv_area_get_height(area),
-                          (int32_t)area->x1, (int32_t)area->y1);
+    axk_lvgl_track_rect(area);
 
     if (!lv_display_flush_is_last(disp)) {
         lv_display_flush_ready(disp);
@@ -144,18 +176,19 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
-    /* 提交前先等上一次 flip 完成：刷新周期可能短于帧边界，否则会被 -EBUSY/-EINVAL 拒 */
+    /* 等上一次 flip 完成，避免 -EBUSY / -EINVAL */
     if (s_outstanding) {
         if (xSemaphoreTake(s_done_sem, pdMS_TO_TICKS(AXK_LVGL_WAIT_MS)) != pdTRUE) {
             s_outstanding = false;
             s_cnt_flip_bad++;
+            s_rect_cnt = 0;
+            s_rect_overflow = false;
             lv_display_flush_ready(disp);
             return;
         }
     }
 
-    /* 交替提交：只要不是上次那块，就不会撞 display_flip 的同址拒绝 */
-    fb.data = (s_last_submit == s_lvgl_frames[0]) ? s_lvgl_frames[1] : s_lvgl_frames[0];
+    fb.data = target;
     fb.stride = 0U;
     fb.format = DISPLAY_FMT_RGB565;
     fb.uv = NULL;
@@ -167,11 +200,32 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
         s_outstanding = false;
         s_last_rc = -1;
         AXK_LOGW("[lvgl] flip rejected");
-    } else {
-        s_cnt_flip_ok++;
-        s_last_submit = fb.data;
-        s_last_rc = 0;
+        s_rect_cnt = 0;
+        s_rect_overflow = false;
+        lv_display_flush_ready(disp);
+        return;
     }
+
+    s_cnt_flip_ok++;
+    s_last_rc = 0;
+    s_displayed = target; /* 已提交，之后由 DPU 扫描 */
+
+    /* 现在 target 在显示；把同样的脏区补到另一块（它已不在显示，写它安全） */
+    other = (target == (uint8_t *)s_lvgl_frames[0]) ? (uint8_t *)s_lvgl_frames[1] : (uint8_t *)s_lvgl_frames[0];
+
+    if (s_rect_overflow) {
+        memcpy(other, target, AXK_LVGL_FRAME_BYTES);
+        bflb_l1c_dcache_clean_range(other, AXK_LVGL_FRAME_BYTES);
+    } else {
+        for (i = 0; i < s_rect_cnt; i++) {
+            axk_lvgl_copy_rect(&s_rects[i], target, other);
+        }
+    }
+
+    s_rect_cnt = 0;
+    s_rect_overflow = false;
+
+    /* last 区段不 ready：留到 flush_wait（等 flip 完成）再释放，保持官方语义 */
 }
 
 /**
