@@ -115,6 +115,13 @@ int32_t axk_lcd_panel_reenable(void);
  */
 int32_t axk_lcd_show_test_pattern(void);
 
+/**
+ * @brief 启动 DSI 错误观测任务（仅测试模式下生效）
+ *
+ * @return int32_t 0 成功；-1 任务创建失败
+ */
+int32_t axk_lcd_start_dsi_monitor(void);
+
 const void *axk_lcd_module_co5300(void);
 
 /**

@@ -12,6 +12,7 @@
 #include "bflb_core.h"
 #include "bflb_mtimer.h"
 #include "bflb_l1c.h"
+#include "bflb_dsi.h"
 
 #include "bus/dsi/display_dsi.h"
 #include "display.h"
@@ -183,5 +184,58 @@ int32_t axk_lcd_show_test_pattern(void)
     }
 
     AXK_LOGI("[lcd] test pattern submitted (400Mbps/24bit wire)");
+    return 0;
+}
+
+#if defined(AXK_LCD_PATTERN_TEST) && (AXK_LCD_PATTERN_TEST == 1)
+#include "FreeRTOS.h"
+#include "task.h"
+
+/**
+ * @brief DSI 错误观测任务：每秒读一次 DSI 中断状态并清零
+ *
+ * @param[in] param 未使用
+ * @return void
+ * @note 用于客观判断链路是否丢数据：underrun / 像素计数错误 / FIFO 错误。
+ */
+static void axk_lcd_dsi_err_monitor(void *param)
+{
+    struct bflb_device_s *dsi = bflb_device_get_by_name("dsi");
+    uint32_t last_underrun = 0U;
+    uint32_t last_small = 0U;
+    uint32_t last_large = 0U;
+    uint32_t last_fifo = 0U;
+
+    (void)param;
+
+    for (;;) {
+        uint32_t flags = bflb_dsi_int_get(dsi);
+        uint32_t underrun = ((flags & BFLB_DSI_INT_DATA_UNDERRUN_ERR) != 0U) ? 1U : 0U;
+        uint32_t small = ((flags & BFLB_DSI_INT_PIXEL_COUNT_SMALL_ERR) != 0U) ? 1U : 0U;
+        uint32_t large = ((flags & BFLB_DSI_INT_PIXEL_COUNT_LARGE_ERR) != 0U) ? 1U : 0U;
+        uint32_t fifo = ((flags & BFLB_DSI_INT_FIFO_ERROR) != 0U) ? 1U : 0U;
+
+        if ((underrun != last_underrun) || (small != last_small) || (large != last_large) || (fifo != last_fifo)) {
+            AXK_LOGI("[dsi] raw=0x%08x underrun=%u small=%u large=%u fifo=%u", (unsigned)flags, (unsigned)underrun,
+                     (unsigned)small, (unsigned)large, (unsigned)fifo);
+            last_underrun = underrun;
+            last_small = small;
+            last_large = large;
+            last_fifo = fifo;
+        }
+
+        bflb_dsi_int_clear(dsi, flags);
+        vTaskDelay(pdMS_TO_TICKS(1000U));
+    }
+}
+#endif
+
+int32_t axk_lcd_start_dsi_monitor(void)
+{
+#if defined(AXK_LCD_PATTERN_TEST) && (AXK_LCD_PATTERN_TEST == 1)
+    if (xTaskCreate(axk_lcd_dsi_err_monitor, "dsi_mon", 2048, NULL, 1, NULL) != pdPASS) {
+        return -1;
+    }
+#endif
     return 0;
 }

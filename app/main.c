@@ -185,6 +185,7 @@ static int32_t run_os_boot_task(void *arg)
 #if defined(AXK_LCD_PATTERN_TEST) && (AXK_LCD_PATTERN_TEST == 1)
             AXK_LOGI("[lcd] pattern test mode, LVGL disabled");
             (void)axk_lcd_show_test_pattern();
+            (void)axk_lcd_start_dsi_monitor();
             g_axk_osal->task_delay(0xFFFFFFFFU);
 #endif
             int32_t lv_ret = axk_lcd_lvgl_init();
