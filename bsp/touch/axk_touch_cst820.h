@@ -17,9 +17,9 @@
 /** @brief CST820 7 bit I2C 地址 */
 #define AXK_TOUCH_CST820_ADDR        0x15U
 
-/** @brief 触摸侧引脚（Core 板网表：TP_RST=IO43、TP_INT=IO25） */
-#define AXK_TOUCH_PIN_RST            43U
-#define AXK_TOUCH_PIN_INT            25U
+/** @brief 触摸侧引脚（EasyEDA PCB 实测：CN1-17=IO43=CTP_INT、CN1-18=IO45=CTP_RST） */
+#define AXK_TOUCH_PIN_RST            45U   /**< TP_RST（CN1 第 18 脚） */
+#define AXK_TOUCH_PIN_INT            43U   /**< TP_INT（CN1 第 17 脚） */
 
 /** @brief 触摸坐标上限，与面板分辨率一致 */
 #define AXK_TOUCH_X_MAX              (460U - 1U)

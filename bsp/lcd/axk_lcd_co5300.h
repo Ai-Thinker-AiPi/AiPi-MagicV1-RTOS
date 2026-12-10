@@ -26,17 +26,20 @@
 
 /** @brief 屏侧控制脚（GPIO 编号，非封装脚号）
  *
- * 依据：AiPi-MagicV1 转接板原理图网表（AM200MT460460FLS2，24 pin FPC）
- *       + AiPi-MagicV1_Core_GPIO分配表_v1.0（EasyEDA 网表导出）
- *   IO45 = DSI_POWER_EN  屏 3V3/5V 使能（LDO2-CE + U2-EN）
- *   IO44 = VCI_EN        面板 PMIC 使能（FPC 第 1 脚）
- *   IO48 = LCD_RST       面板复位（FPC 第 10 脚）
- *   IO22 = TE            撕裂同步（FPC 第 9 脚）
- *   IO43 = TP_RST        触摸复位（归触摸驱动所有，不在屏时序里）
- *   IO25 = TP_INT        触摸中断
- *   IO32 / IO29          空闲，不得再驱动
+ * 依据：EasyEDA 工程 AiPi-MagicV1 的 PCB 网络实测（CN1 焊盘 ↔ 模组焊盘）：
+ *   CN1-1  = VCI_EN      -> GPIO44
+ *   CN1-9  = TE          -> GPIO22
+ *   CN1-10 = LCD_RST     -> GPIO48
+ *   CN1-17 = TP_INT      -> GPIO43
+ *   CN1-18 = TP_RST      -> GPIO45
+ *   CN1-19 = CTP_SCL     -> GPIO47 (I2C1，与 CS7A/加速度计共用)
+ *   CN1-20 = CTP_SDA     -> GPIO46
+ *   模组脚31 = DSI_POWER_EN -> GPIO32
+ *   模组脚28 = DSI_VBAT_EN  -> GPIO29
+ * 注意：GPIO 分配表 v1.0 里 TP_RST/TP_INT/DSI_POWER_EN 三行与 PCB 不符，以本表为准。
  */
-#define AXK_LCD_PIN_PWR_EN     45U   /**< DSI_POWER_EN：屏 3V3/5V 使能 */
+#define AXK_LCD_PIN_VBAT_EN    29U   /**< DSI_VBAT_EN：屏 VBAT 升压使能 */
+#define AXK_LCD_PIN_PWR_EN     32U   /**< DSI_POWER_EN：屏 3V3/5V 使能 */
 #define AXK_LCD_PIN_VCI_EN     44U   /**< VCI_EN：屏 PMIC 使能 */
 #define AXK_LCD_PIN_RST        48U   /**< LCD_RST：低有效复位 */
 #define AXK_LCD_PIN_TE         22U   /**< TE：撕裂同步输入 */

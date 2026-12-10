@@ -36,12 +36,14 @@ static int32_t axk_lcd_gpio_init(void)
         return -1;
     }
 
+    bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN, GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN, GPIO_OUTPUT | GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
     /* IO44 = 面板座 CN1 第 1 脚 VCI_EN（网表里没有单独命名的 VCI 网络，就是这条） */
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN, GPIO_OUTPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_3);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_RST, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_gpio_init(s_axk_lcd_gpio, AXK_LCD_PIN_TE, GPIO_INPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
 
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN);
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN);
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
@@ -82,15 +84,21 @@ int32_t axk_lcd_power_on(void)
         return -1;
     }
 
-    /* 上电顺序（依模组规格 §5.6.2 与网表）：
-     *   1) DSI_POWER_EN(IO45) 拉高：屏 3V3 / 5V（LDO2-CE + U2-EN）
-     *   2) VCI_EN(IO44) 拉高：面板 PMIC 使能（FPC 第 1 脚）
-     *   3) LCD_RST(IO48) 复位脉冲
-     * 触摸复位 TP_RST(IO43) 归触摸驱动，不在这里动。 */
+    /* 上电顺序（依模组规格 §5.6.2 与 PCB 网络）：
+     *   1) DSI_POWER_EN(IO32) 拉高：屏 3V3 / 5V
+     *   2) DSI_VBAT_EN(IO29) 拉高：屏 VBAT 升压
+     *   3) VCI_EN(IO44) 拉高：面板 PMIC 使能（FPC 第 1 脚）
+     *   4) LCD_RST(IO48) 复位脉冲
+     * 触摸复位 TP_RST(IO45) 归触摸驱动，不在这里动。 */
     axk_lcd_pin_write(AXK_LCD_PIN_PWR_EN, true);
     bflb_mtimer_delay_ms(AXK_LCD_PWR_DELAY_MS);
     AXK_LOGI("[lcd] dsi_power_en(IO%u) -> %d", (unsigned)AXK_LCD_PIN_PWR_EN,
              (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN));
+
+    axk_lcd_pin_write(AXK_LCD_PIN_VBAT_EN, true);
+    bflb_mtimer_delay_ms(AXK_LCD_VBAT_DELAY_MS);
+    AXK_LOGI("[lcd] dsi_vbat_en(IO%u) -> %d", (unsigned)AXK_LCD_PIN_VBAT_EN,
+             (int)bflb_gpio_read(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN));
 
     axk_lcd_pin_write(AXK_LCD_PIN_VCI_EN, true);
     bflb_mtimer_delay_ms(AXK_LCD_VCI_DELAY_MS);
@@ -131,6 +139,7 @@ void axk_lcd_power_off(void)
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_RST);
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VCI_EN);
     bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_PWR_EN);
+    bflb_gpio_reset(s_axk_lcd_gpio, AXK_LCD_PIN_VBAT_EN);
 }
 
 /*
