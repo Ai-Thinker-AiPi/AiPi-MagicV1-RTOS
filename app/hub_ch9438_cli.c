@@ -1,0 +1,227 @@
+/**
+ * @file    app/hub_ch9438_cli.c
+ * @brief   CH9438 低功耗命令 + 空闲自动休眠
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-11
+ *
+ * 低功耗两级（见 CH9438DS1.PDF）：
+ *   芯片级 4AH[2:0]：0=不休眠 1=IDLE（时钟不停，几 µs 唤醒）2=SLEEP 3=SHUT
+ *   单串口 IER.bit6 LOWPOWER：关该路内部基准时钟
+ * 唤醒源：SPI 的 CS 下降沿（任意寄存器访问都会先唤醒芯片）。
+ *
+ * 命令：ch9438 status | sleep <0-3> | lp <port> on|off | alllp on|off | auto on|off
+ */
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+#include "shell.h"
+
+#include "axk/common/axk_log.h"
+#include "axk_ch9438.h"
+
+/** @brief 空闲多久进入低功耗 */
+#define AXK_CH9438_IDLE_MS 10000U
+/** @brief 低功耗期间的唤醒探测间隔（靠 CS 唤醒 + 读 FIFO） */
+#define AXK_CH9438_POLL_MS 500U
+
+static volatile bool s_ch_auto;
+static TaskHandle_t s_ch_task;
+
+/**
+ * @brief 八路全开/全关单串口低功耗
+ *
+ * @param[in] en true=进低功耗
+ * @return void
+ */
+static void axk_ch9438_all_lp(bool en)
+{
+    for (uint8_t p = 0U; p < 8U; p++) {
+        (void)axk_ch9438_uart_lowpower(p, en);
+    }
+}
+
+/**
+ * @brief 是否有任何端口收到数据
+ *
+ * @return bool true=有数据
+ */
+static bool axk_ch9438_any_rx(void)
+{
+    for (uint8_t p = 0U; p < 8U; p++) {
+        uint16_t cnt = 0U;
+
+        if ((axk_ch9438_fifo_count(p, false, &cnt) == 0) && (cnt > 0U)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief 自动休眠任务
+ *
+ * @param[in] arg 未使用
+ * @return void
+ */
+static void axk_ch9438_lp_task(void *arg)
+{
+    uint32_t last_bytes = 0U;
+    uint32_t idle_ms = 0U;
+    bool sleeping = false;
+
+    (void)arg;
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(AXK_CH9438_POLL_MS));
+
+        if (!s_ch_auto) {
+            continue;
+        }
+
+        if (sleeping) {
+            /* 睡眠中：这次 SPI 访问本身就会把芯片唤醒（CS 下降沿），
+             * 读完 FIFO 若没数据就再睡回去。 */
+            if (axk_ch9438_any_rx()) {
+                axk_ch9438_all_lp(false);
+                sleeping = false;
+                idle_ms = 0U;
+                last_bytes = axk_ch9438_rx_bytes(0U) + axk_ch9438_rx_bytes(1U);
+                AXK_LOGI("[ch9438] lp wake (rx)");
+            }
+            continue;
+        }
+
+        {
+            uint32_t bytes = axk_ch9438_rx_bytes(0U) + axk_ch9438_rx_bytes(1U);
+
+            if (bytes != last_bytes) {
+                last_bytes = bytes;
+                idle_ms = 0U;
+            } else {
+                idle_ms += AXK_CH9438_POLL_MS;
+            }
+        }
+
+        if (idle_ms >= AXK_CH9438_IDLE_MS) {
+            /* 只用单串口 LOWPOWER（IER bit6）：关掉 8 路 UART 的基准时钟来省电。
+             * 不动芯片级 4AH 睡眠：实测芯片级睡眠是"粘住"的，每次 SPI 访问后又会
+             * 重新睡下去，导致后续读回 0xFF、SPI 无法恢复（SLEEP 唤醒要几 ms，
+             * SHUT 唤醒会复位芯片必须重新初始化）。 */
+            axk_ch9438_all_lp(true);
+            sleeping = true;
+            AXK_LOGI("[ch9438] lp sleep (uart lowpower, idle %u ms)", (unsigned)idle_ms);
+        }
+    }
+}
+
+/**
+ * @brief ch9438 命令入口
+ *
+ * @param[in] argc 参数个数
+ * @param[in] argv 参数
+ * @return int 0
+ */
+static int cmd_ch9438(int argc, char **argv)
+{
+    if (argc < 2) {
+        AXK_LOGI("ch9438 status | sleep <0-3> | recover | lp <port> on|off | alllp on|off | auto on|off");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "status") == 0) {
+        axk_ch9438_version_t ver;
+        uint8_t cfg = 0U;
+
+        /* 睡眠后必须先唤醒再读，否则读到 0xFF */
+        (void)axk_ch9438_wake();
+        if (axk_ch9438_version(&ver) == 0) {
+            AXK_LOGI("ch9438 ver %02x%02x check=%02x", (unsigned)ver.ver1, (unsigned)ver.ver0,
+                     (unsigned)ver.check);
+        } else {
+            AXK_LOGW("ch9438 no response");
+        }
+        if (axk_ch9438_reg_read(0x4AU, &cfg) == 0) {
+            AXK_LOGI("ch9438 sleep_cfg=0x%02x (mode=%u) auto=%s", (unsigned)cfg, (unsigned)(cfg & 7U),
+                     s_ch_auto ? "on" : "off");
+        }
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "sleep") == 0) && (argc >= 3)) {
+        int m = atoi(argv[2]);
+
+        if ((m < 0) || (m > 3)) {
+            AXK_LOGE("ch9438 sleep <0-3> force");
+            return 0;
+        }
+        /* 芯片级睡眠是"粘住"的：实测写入后 SPI 持续读回 0xFF，
+         * 长 CS 脉冲也唤醒不回来，必须给 Hub 板断电重启。
+         * 因此非 0 值必须显式加 force。 */
+        if ((m != 0) && ((argc < 4) || (strcmp(argv[3], "force") != 0))) {
+            AXK_LOGW("ch9438 芯片级睡眠会让 SPI 无法恢复（需给 Hub 断电）。"
+                     "确实要试请用: ch9438 sleep %d force", m);
+            return 0;
+        }
+        (void)axk_ch9438_set_sleep_mode((uint8_t)m);
+        AXK_LOGW("ch9438 sleep mode -> %d（注意：芯片级睡眠会持续生效，"
+                 "SPI 可能读回 0xFF；用 ch9438 recover 恢复）", m);
+        return 0;
+    }
+
+    if (strcmp(argv[1], "recover") == 0) {
+        int32_t r = axk_ch9438_init();
+
+        AXK_LOGI("ch9438 recover -> %d", (int)r);
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "lp") == 0) && (argc >= 4)) {
+        int port = atoi(argv[2]);
+        bool on = (strcmp(argv[3], "on") == 0);
+
+        if ((port < 0) || (port > 7)) {
+            AXK_LOGE("ch9438 lp <0-7> on|off");
+            return 0;
+        }
+        (void)axk_ch9438_uart_lowpower((uint8_t)port, on);
+        AXK_LOGI("ch9438 uart%d lowpower %s", port, on ? "on" : "off");
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "alllp") == 0) && (argc >= 3)) {
+        bool on = (strcmp(argv[2], "on") == 0);
+
+        axk_ch9438_all_lp(on);
+        AXK_LOGI("ch9438 all uart lowpower %s", on ? "on" : "off");
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "auto") == 0) && (argc >= 3)) {
+        s_ch_auto = (strcmp(argv[2], "on") == 0);
+        AXK_LOGI("ch9438 auto lowpower %s (idle %u ms)", s_ch_auto ? "on" : "off",
+                 (unsigned)AXK_CH9438_IDLE_MS);
+        return 0;
+    }
+
+    AXK_LOGI("ch9438 status | sleep <0-3> | recover | lp <port> on|off | alllp on|off | auto on|off");
+    return 0;
+}
+
+SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438 low power: status|sleep|lp|alllp|auto");
+
+int32_t axk_ch9438_cli_start(void)
+{
+    if (s_ch_task != NULL) {
+        return 0;
+    }
+    if (xTaskCreate(axk_ch9438_lp_task, "axk_ch9438lp", (4U * 1024U) / sizeof(StackType_t), NULL,
+                    tskIDLE_PRIORITY + 1U, &s_ch_task) != pdPASS) {
+        s_ch_task = NULL;
+        return -1;
+    }
+    return 0;
+}

@@ -189,4 +189,31 @@ void axk_ch9438_rx_stats(uint32_t *irq, uint32_t *bytes0, uint32_t *bytes1);
  */
 uint32_t axk_ch9438_rx_bytes(uint8_t port);
 
+/**
+ * @brief 单串口低功耗开关（IER bit6 = LOWPOWER）
+ *
+ * @param[in] port 串口号 0..7
+ * @param[in] en   true=关闭该串口基准时钟（省电），false=恢复
+ * @return int32_t 0 成功；-1 参数/总线错误
+ * @note 该路低功耗期间收不到数据，恢复后需重新使能。
+ */
+int32_t axk_ch9438_uart_lowpower(uint8_t port, bool en);
+
+/**
+ * @brief 芯片级睡眠模式
+ *
+ * @param[in] mode 0=不休眠 1=IDLE（时钟不停，几 µs 唤醒）2=SLEEP（停时钟）3=SHUT（掉电）
+ * @return int32_t 0 成功；-1 参数/总线错误
+ * @note 唤醒源是 SPI 的 CS 引脚下降沿；写 1/2 后芯片很快进睡眠，
+ *       之后的任意寄存器访问都会先唤醒芯片。
+ */
+int32_t axk_ch9438_set_sleep_mode(uint8_t mode);
+
+/**
+ * @brief 唤醒芯片（发一次 SPI 访问，CS 下降沿唤醒）
+ *
+ * @return int32_t 0 成功；-1 无响应
+ */
+int32_t axk_ch9438_wake(void);
+
 #endif /* AXK_CH9438_H */

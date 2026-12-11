@@ -44,6 +44,7 @@
 #include "axk_power_cli.h"
 
 int32_t axk_backlight_start(void);
+int32_t axk_ch9438_cli_start(void);
 #include "axk_ws2812.h"
 #include "axk_power_local_plugin.h"
 #include "rt_bench.h"
@@ -189,7 +190,8 @@ static void axk_display_init_task(void *arg)
     if (axk_diag_app_start() != AXK_OK) {
         AXK_LOGE("[diag] runtime start failed");
     }
-    (void)axk_power_cli_start(); /* log 口指令：pwr list/all/scan/... */
+    (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
+    (void)axk_ch9438_cli_start(); /* CH9438 低功耗命令与自动休眠 */
 
     /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
     if (axk_ws2812_init(8U) == 0) {

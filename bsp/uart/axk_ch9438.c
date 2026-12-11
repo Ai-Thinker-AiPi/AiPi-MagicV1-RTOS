@@ -29,6 +29,8 @@
 #define AXK_CH9438_REG_IO_SEL_FUN  0x45U /**< 引脚功能复用（4 字节协议） */
 #define AXK_CH9438_REG_CLK_CTRL    0x48U /**< [7:6] 时钟源：x1=外部晶振 */
 #define AXK_CH9438_REG_CHIP_VER    0x65U /**< 版本（读 4 字节，末字节 0x7C） */
+#define AXK_CH9438_REG_SLEEP_CFG   0x4AU /**< [2:0] 0=不休眠 1=IDLE 2=SLEEP 3=SHUT，CS 下降沿唤醒 */
+#define AXK_CH9438_REG_IER_OFF     0x01U /**< IER：bit6=LOWPOWER 关该串口基准时钟 */
 #define AXK_CH9438_REG_FIFO_CTRL   0x42U
 #define AXK_CH9438_REG_FIFO_CNT_L  0x43U
 #define AXK_CH9438_REG_FIFO_CNT_H  0x44U
@@ -596,4 +598,59 @@ uint32_t axk_ch9438_rx_bytes(uint8_t port)
         return 0U;
     }
     return s_ch_rx_bytes[port];
+}
+
+int32_t axk_ch9438_uart_lowpower(uint8_t port, bool en)
+{
+    uint8_t ier = 0U;
+
+    if (port >= AXK_CH9438_PORTS) {
+        return -1;
+    }
+    /* IER bit6 = LOWPOWER：置 1 关闭该串口内部基准时钟，进入低功耗 */
+    if (axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_REG_IER_OFF), &ier) != 0) {
+        return -1;
+    }
+    if (en) {
+        ier |= 0x40U;
+    } else {
+        ier &= (uint8_t)~0x40U;
+    }
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_REG_IER_OFF), ier);
+    return 0;
+}
+
+int32_t axk_ch9438_set_sleep_mode(uint8_t mode)
+{
+    uint8_t v = 0U;
+
+    if (mode > 3U) {
+        return -1;
+    }
+    if (axk_ch9438_reg_read(AXK_CH9438_REG_SLEEP_CFG, &v) != 0) {
+        return -1;
+    }
+    v = (uint8_t)((v & 0xF8U) | (mode & 0x07U));
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SLEEP_CFG, v);
+    return 0;
+}
+
+int32_t axk_ch9438_wake(void)
+{
+    uint8_t v = 0U;
+
+    /* 唤醒引脚是 SPI 的 CS 下降沿。手册：IDLE 唤醒几 µs，SLEEP 需要几 ms，
+     * SHUT 唤醒会复位芯片（必须重新初始化）。
+     * 实测普通读写不足以唤醒，需要一次"长 CS 低脉冲"把芯片叫醒。 */
+    axk_ch9438_cs(true);
+    bflb_mtimer_delay_us(200U);
+    axk_ch9438_cs(false);
+    bflb_mtimer_delay_ms(3U); /* 覆盖 SLEEP 的电源/时钟启动时间 */
+
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_CHIP_VER, &v); /* 空访问，数据无效 */
+    bflb_mtimer_delay_us(500U);
+    if (axk_ch9438_reg_read(AXK_CH9438_REG_CHIP_VER, &v) != 0) {
+        return -1;
+    }
+    return (v == 0xFFU) ? -1 : 0;
 }
