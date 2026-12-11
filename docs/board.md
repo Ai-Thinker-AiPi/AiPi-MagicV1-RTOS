@@ -105,3 +105,25 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
    期间启动 shell，就会争抢导致丢包。
 3. 失败重试顺序：关面板 → `make ota`（最多重试 5~6 次，间隔 ≥10 s）→ 仍失败时手动
    断电再上电，让 OTA 落在刚启动的窗口。
+
+### 4.1 Seahi MCP 端点怎么找回（endpoint 文件被删时）
+
+`%APPDATA%\seahi-serial\mcp-endpoint.json` 可能被删（应用重启/清理）。
+端点其实也写在 DSH profile 里：
+
+```
+%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml
+  - id: mcp-seahi-serial
+    serverName: seahi-serial
+    url: "http://127.0.0.1:7777/mcp?token=<token>"
+```
+
+用这个带 token 的 URL 直接走 MCP：
+
+```bash
+# 1) initialize，记下响应头 mcp-session-id
+# 2) tools/call serial_close {"pane":"wsl"}     # 关 /dev/ttyUSB0 的监控
+#    tools/call serial_close {"pane":"wsl-x1"}  # 关 /dev/ttyACM0 的监控
+```
+
+坑：**不带 token 会 404/400**；端口 51854 是另一个服务（回 `{"error":"未握手"}`），不是 MCP。
