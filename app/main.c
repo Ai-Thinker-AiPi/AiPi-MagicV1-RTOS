@@ -250,8 +250,8 @@ static int32_t run_os_boot_task(void *arg)
 
     AXK_LOGI("[os] scheduler running, osal checks done");
     (void)axk_osal_selftest_run();
-    /* WiFi：先以“只扫描”模式验证协议栈（拿到凭据后再填 SSID/KEY） */
-    (void)axk_wifi_start(NULL, NULL);
+    /* WiFi：连 FAE@Seahi，依次测 2.4G 与 5G */
+    (void)axk_wifi_start("FAE@Seahi", "fae12345678");
 
     /* RTC/IMU 探测移到显示任务里：面板上电（IO32 开关 3V3）之后 I2C1 才可靠 */
 

@@ -9,6 +9,9 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "lwip/ip4_addr.h"
+#include "lwip/netif.h"
+
 #include "async_event.h"
 #include "wifi_mgmr_ext.h"
 
@@ -23,6 +26,25 @@ static TaskHandle_t s_axk_wifi_task;
 
 static void axk_wifi_connect(void);
 
+/** @brief 频段选择：0 = 2.4G，1 = 5G */
+static volatile uint8_t s_axk_wifi_band;
+
+/**
+ * @brief 打印当前 IPv4 地址与网关
+ *
+ * @return void
+ */
+static void axk_wifi_log_ip(void)
+{
+    struct netif *n;
+
+    for (n = netif_list; n != NULL; n = n->next) {
+        if ((netif_is_up(n) != 0U) && !ip4_addr_isany_val(*netif_ip4_addr(n))) {
+            AXK_LOGI("[wifi] ip=%s gw=%s", ip4addr_ntoa(netif_ip4_addr(n)), ip4addr_ntoa(netif_ip4_gw(n)));
+        }
+    }
+}
+
 /**
  * @brief WiFi 后台任务：等 mgmr 就绪 → 扫描 → 有凭据则连接并保活
  *
@@ -36,24 +58,72 @@ static void axk_wifi_task(void *arg)
     (void)arg;
 
     vTaskDelay(pdMS_TO_TICKS(6000)); /* 等 rfparam + mgmr 初始化完成 */
+    AXK_LOGI("[wifi] mgmr state=%d", wifi_mgmr_state_get());
 
-    AXK_LOGI("[wifi] mgmr state=%d, scanning", wifi_mgmr_state_get());
-    {
-        wifi_mgmr_scan_params_t scan;
+    if (s_axk_wifi_ssid[0] == '\0') {
+        AXK_LOGW("[wifi] no credentials, scan only");
+        for (;;) {
+            wifi_mgmr_scan_params_t scan;
 
-        memset(&scan, 0, sizeof(scan));
-        if (wifi_mgmr_sta_scan(&scan) != 0) {
-            AXK_LOGW("[wifi] scan call failed");
+            memset(&scan, 0, sizeof(scan));
+            (void)wifi_mgmr_sta_scan(&scan);
+            vTaskDelay(pdMS_TO_TICKS(30000));
         }
     }
 
+    /* 自动跟随 AP 频段：
+     *   1) 优先 5G（同 SSID 双频广播时吞吐更好）
+     *   2) 5G 连不上（超时/失败）→ 回落 2.4G
+     *   3) 任一频段断开 → 重新按 1) 的顺序评估，实现随 AP 频段跟随 */
     for (;;) {
-        if ((s_axk_wifi_ssid[0] != '\0') && !s_axk_wifi_ip) {
-            axk_wifi_connect();
+        if (s_axk_wifi_ip) {
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
         }
-        vTaskDelay(pdMS_TO_TICKS(3000));
+
+        static const uint8_t band_order[2] = { 1U, 0U }; /* 5G 优先，其次 2.4G */
+
+        for (uint8_t idx = 0U; idx < 2U; idx++) {
+            uint8_t band = band_order[idx];
+            uint8_t ch = 0U;
+            int rssi = 0;
+
+            if (s_axk_wifi_ip) {
+                break;
+            }
+
+            s_axk_wifi_band = (band == 1U) ? 1U : 0U; /* 先 5G 后 2.4G */
+            s_axk_wifi_connecting = false;
+            s_axk_wifi_ip = false;
+
+            AXK_LOGI("[wifi] try %s ...", (band == 1U) ? "5G" : "2.4G");
+            axk_wifi_connect();
+
+            for (uint32_t i = 0U; (i < 24U) && !s_axk_wifi_ip; i++) {
+                vTaskDelay(pdMS_TO_TICKS(500)); /* 每档最多等 12 s */
+            }
+
+            if (s_axk_wifi_ip) {
+                (void)wifi_mgmr_sta_channel_get(&ch);
+                (void)wifi_mgmr_sta_rssi_get(&rssi);
+                AXK_LOGI("[wifi] online on %s (ch=%u, %d dBm)", (ch <= 14U) ? "2.4G" : "5G", (unsigned)ch, rssi);
+                axk_wifi_log_ip();
+                break;
+            }
+
+            AXK_LOGW("[wifi] %s not joined, fallback", (band == 1U) ? "5G" : "2.4G");
+            (void)wifi_sta_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+
+        if (!s_axk_wifi_ip) {
+            AXK_LOGE("[wifi] no band joined, retry in 5 s");
+            vTaskDelay(pdMS_TO_TICKS(5000));
+        }
     }
 }
+
+
 
 /**
  * @brief 发起连接
@@ -74,7 +144,17 @@ static void axk_wifi_connect(void)
     cfg.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
     cfg.key_len = (uint8_t)strlen(s_axk_wifi_key);
     cfg.use_dhcp = 1U;
-    cfg.timeout_ms = 15000;
+    cfg.timeout_ms = 20000;
+
+    /* 用频段范围把扫描/关联限制在目标频段：
+     * 同一个 SSID 双频广播时，靠这个区分 2.4G / 5G */
+    if (s_axk_wifi_band == 0U) {
+        cfg.freq1 = 2412U;
+        cfg.freq2 = 2484U;
+    } else {
+        cfg.freq1 = 5180U;
+        cfg.freq2 = 5825U;
+    }
 
     s_axk_wifi_connecting = true;
     AXK_LOGI("[wifi] connecting to \"%s\" ...", s_axk_wifi_ssid);
