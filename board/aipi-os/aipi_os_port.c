@@ -39,6 +39,46 @@ static uint32_t s_axk_tx_len;
 static uint8_t s_axk_tx_ovf;
 static volatile uint8_t s_axk_tx_busy;
 
+/* UART2 接收走中断 + 环形缓冲：chan_recv 只从内存取，不再轮询硬件寄存器。
+ * 单生产者（ISR 写 head）/单消费者（任务读 tail），无需加锁。 */
+#define AXK_PORT_RX_RING 1024U
+static uint8_t s_axk_rx_ring[AXK_PORT_RX_RING];
+static volatile uint16_t s_axk_rx_head;
+static volatile uint16_t s_axk_rx_tail;
+static volatile uint32_t s_axk_rx_drop;
+
+/**
+ * @brief UART2 接收中断：把 FIFO 中的字节搬进环形缓冲
+ *
+ * @param[in] irq 中断号（未使用）
+ * @param[in] arg 设备指针（未使用）
+ * @return void
+ */
+static void axk_port_plugin_uart_isr(int irq, void *arg)
+{
+    uint32_t st = bflb_uart_get_intstatus(s_axk_plugin_uart);
+
+    (void)irq;
+    (void)arg;
+
+    if ((st & (UART_INTSTS_RX_FIFO | UART_INTSTS_RTO)) != 0U) {
+        while (bflb_uart_rxavailable(s_axk_plugin_uart)) {
+            uint8_t b = (uint8_t)bflb_uart_getchar(s_axk_plugin_uart);
+            uint16_t next = (uint16_t)((s_axk_rx_head + 1U) % AXK_PORT_RX_RING);
+
+            if (next != s_axk_rx_tail) {
+                s_axk_rx_ring[s_axk_rx_head] = b;
+                s_axk_rx_head = next;
+            } else {
+                s_axk_rx_drop++; /* 满则丢弃并计数，不能覆盖未取走的数据 */
+            }
+        }
+    }
+    if ((st & UART_INTSTS_RTO) != 0U) {
+        bflb_uart_int_clear(s_axk_plugin_uart, UART_INTCLR_RTO);
+    }
+}
+
 /* 调试用软件回环：把插件通道的收发改成本机内存环路（不接外部插件时自测 DDCP） */
 #define AXK_PORT_LOOP_RING 1024U
 static volatile bool s_axk_plugin_loopback;
@@ -190,7 +230,14 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
         cfg.stop_bits = UART_STOP_BITS_1;
         cfg.parity = UART_PARITY_NONE;
         cfg.bit_order = UART_LSB_FIRST;
+        cfg.rx_fifo_threshold = 1; /* 收到 1 字节就进中断，降低响应延迟 */
         bflb_uart_init(s_axk_plugin_uart, &cfg);
+
+        /* 中断接收：RxFIFO 阈值 + 接收超时（RTO）两路都开，避免半帧滞留 */
+        bflb_uart_rxint_mask(s_axk_plugin_uart, false);
+        bflb_irq_attach(s_axk_plugin_uart->irq_num, axk_port_plugin_uart_isr, NULL);
+        bflb_irq_enable(s_axk_plugin_uart->irq_num);
+        AXK_LOGI("[uart2] rx irq enabled (ring %u B)", (unsigned)AXK_PORT_RX_RING);
     }
 
     return AXK_OK;
@@ -266,8 +313,13 @@ static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
         return AXK_ERROR;
     }
 
-    ret = bflb_uart_get(s_axk_plugin_uart, buf, len);
-    return (ret < 0) ? AXK_ERROR : ret;
+    /* 从环形缓冲取数据（中断已搬好），CPU 不再轮询外设寄存器 */
+    ret = 0;
+    while ((ret < (int)len) && (s_axk_rx_tail != s_axk_rx_head)) {
+        buf[ret++] = s_axk_rx_ring[s_axk_rx_tail];
+        s_axk_rx_tail = (uint16_t)((s_axk_rx_tail + 1U) % AXK_PORT_RX_RING);
+    }
+    return ret;
 }
 
 /** @brief 6/9 Flash 读 */
