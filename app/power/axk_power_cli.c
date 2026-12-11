@@ -298,18 +298,27 @@ static int cmd_cpu(int argc, char **argv)
     uint32_t mhz;
 
     if (argc < 2) {
-        AXK_LOGI("cpu <320|106>  (current: 320 MHz default)");
+        AXK_LOGI("cpu 320 | cpu 106 force   (default 320 MHz)");
         return 0;
     }
 
     mhz = (uint32_t)atoi(argv[1]);
+
     if (mhz >= 300U) {
         GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_CPUPLL_DIV1);
         AXK_LOGI("cpu -> CPUPLL_DIV1 (320 MHz)");
-    } else {
-        GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_CPUPLL_DIV3);
-        AXK_LOGI("cpu -> CPUPLL_DIV3 (~106 MHz)");
+        return 0;
     }
+
+    /* 降频会改到 DSI 像素时钟所在的 PLL，亮屏时画面会劣化（抖动/撕裂/刷新不稳），
+     * 因此默认拒绝，必须显式加 force 才执行。 */
+    if ((argc < 3) || (strcmp(argv[2], "force") != 0)) {
+        AXK_LOGW("cpu 106 会劣化屏幕效果（DSI 时序受影响）。确认要测功耗请用: cpu 106 force");
+        return 0;
+    }
+
+    GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_CPUPLL_DIV3);
+    AXK_LOGW("cpu -> CPUPLL_DIV3 (~106 MHz)，画面会变差；恢复: cpu 320");
     return 0;
 }
 
