@@ -8,6 +8,9 @@
  * 320 MHz 下约 400 个周期；用 __asm__ volatile("nop") 做粗调。
  * 发送期间关中断，避免被其他 ISR 打断导致时序错乱。
  */
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 
@@ -92,7 +95,9 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
         return -1;
     }
 
-    bflb_irq_disable(s_ws_gpio->irq_num);
+    /* 必须关全局中断：只关 GPIO 外设中断时，tick/UART/WiFi 中断会把
+     * 0.4~0.85 µs 的高/低电平拉长，颜色直接错乱。整帧约 200 µs，可接受。 */
+    taskENTER_CRITICAL();
 
     for (uint8_t i = 0U; i < s_ws_leds; i++) {
         axk_ws_byte(g); /* WS2812 是 GRB 顺序 */
@@ -100,7 +105,7 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
         axk_ws_byte(b);
     }
 
-    bflb_irq_enable(s_ws_gpio->irq_num);
+    taskEXIT_CRITICAL();
 
     /* 复位：拉低 > 50 µs */
     bflb_gpio_reset(s_ws_gpio, AXK_WS2812_PIN_DIN);

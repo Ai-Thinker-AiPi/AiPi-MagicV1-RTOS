@@ -37,6 +37,7 @@ static struct bflb_device_s *s_axk_plugin_uart;
 static char s_axk_tx_line[AXK_PORT_TXLINE_MAX];
 static uint32_t s_axk_tx_len;
 static uint8_t s_axk_tx_ovf;
+static volatile uint8_t s_axk_tx_busy;
 
 /* 调试用软件回环：把插件通道的收发改成本机内存环路（不接外部插件时自测 DDCP） */
 #define AXK_PORT_LOOP_RING 1024U
@@ -217,6 +218,13 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
         int32_t ret = (bflb_uart_put_block(s_axk_plugin_uart, (uint8_t *)buf, len) >= 0) ? AXK_OK : AXK_ERROR;
         const uint8_t *p = (const uint8_t *)buf;
 
+        /* 行缓冲是全局的：并发调用（多个任务同时发）时只让一个进来拼行，
+         * 其余跳过打印，避免两条报文交错成乱码。 */
+        if (s_axk_tx_busy != 0U) {
+            return ret;
+        }
+        s_axk_tx_busy = 1U;
+
         /* 把发往 UART2 的字节按行拼接后打印：一行就是一条完整的 DDCP 报文 */
         for (uint32_t i = 0U; i < len; i++) {
             if (p[i] == (uint8_t)'\n') {
@@ -232,6 +240,7 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
                 s_axk_tx_ovf = 1U; /* 只标记溢出，继续吞字节，避免超长打印 */
             }
         }
+        s_axk_tx_busy = 0U;
         return ret;
     }
 

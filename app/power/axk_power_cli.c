@@ -237,6 +237,10 @@ static int cmd_pwr(int argc, char **argv)
         p = atoi(argv[2]);
         c = atoi(argv[3]);
         v = atoi(argv[4]);
+        if ((p < 0) || (p > 255) || (c < 0) || (c > 255) || (v < -32768) || (v > 32767)) {
+            AXK_LOGE("pwr raw: plugin/cap 0..255, value -32768..32767");
+            return 0;
+        }
         ret = axk_ddcp_app_call((uint8_t)p, (uint8_t)c, (int16_t)v, &out);
         AXK_LOGI("pwr raw %d.%d(%d) -> ret=%d out=%d", (int)p, (int)c, (int)v, (int)ret, (int)out);
     } else {
@@ -264,6 +268,11 @@ static int cmd_led(int argc, char **argv)
         int r = atoi(argv[1]);
         int g = atoi(argv[2]);
         int b = atoi(argv[3]);
+
+        /* 亮度裁剪到 0..255，避免 atoi 溢出后转 uint8_t 绕回 */
+        if (r < 0) { r = 0; } else if (r > 255) { r = 255; }
+        if (g < 0) { g = 0; } else if (g > 255) { g = 255; }
+        if (b < 0) { b = 0; } else if (b > 255) { b = 255; }
 
         (void)axk_ws2812_power(true);
         (void)axk_ws2812_fill((uint8_t)r, (uint8_t)g, (uint8_t)b);

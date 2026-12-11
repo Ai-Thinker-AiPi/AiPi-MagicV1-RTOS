@@ -9,6 +9,9 @@
  *   - 握手在独立任务里做（会阻塞等待应答），失败只影响 DDCP 自身；
  *   - 能力调用统一走 `axk_cap_invoke_id()`，业务侧不直接碰传输层。
  */
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "axk_ddcp_app.h"
 
 #include <string.h>
@@ -197,12 +200,20 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
 
     ret = axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
 
-    /* 连续失败（典型原因：插件侧复位/掉线）→ 标记会话失效，由握手任务重建 */
+    /* 连续失败（典型原因：插件侧复位/掉线）→ 标记会话失效，由握手任务重建。
+     * 计数会被多个任务（shell 命令 / 周期任务）改，必须临界区保护。 */
+    taskENTER_CRITICAL();
     if (ret == AXK_OK) {
         s_fail_streak = 0U;
-    } else if (++s_fail_streak >= 3U) {
-        s_fail_streak = 0U;
-        s_ready = 0U;
+    } else if (s_fail_streak < 3U) {
+        s_fail_streak++;
+        if (s_fail_streak >= 3U) {
+            s_fail_streak = 0U;
+            s_ready = 0U;
+        }
+    } else {
+        /* 已到阈值，等握手任务重建 */
     }
+    taskEXIT_CRITICAL();
     return ret;
 }
