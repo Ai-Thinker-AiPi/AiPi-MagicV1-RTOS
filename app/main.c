@@ -176,6 +176,11 @@ static void axk_display_init_task(void *arg)
     }
 #endif
 
+    /* 通道已就绪，再启动 DDCP 运行时（握手必须发生在 chan_open 之后） */
+    if (axk_ddcp_app_start() != AXK_OK) {
+        AXK_LOGE("[ddcp] runtime start failed");
+    }
+
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");
         vTaskDelete(NULL);
@@ -273,7 +278,7 @@ static int32_t run_os_boot_task(void *arg)
 #endif
     (void)axk_power_test_start(); /* Power 板联调：等 DDCP 就绪后周期调用 power.* */
 
-    if (axk_ddcp_app_start() != AXK_OK) {
+    if (0) { /* DDCP 运行时改到显示任务里、通道打开之后启动 */
         AXK_LOGW("[ddcp] start failed");
     }
     /* WiFi：连 FAE@Seahi，依次测 2.4G 与 5G */
