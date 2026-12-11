@@ -1,17 +1,24 @@
 /**
  * @file    axk_power_cli.c
- * @brief   log 口指令实现：用 DDCP 控制/查询 Power 板
+ * @brief   Power 板控制指令（挂到 SDK shell 上）
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-11
+ *
+ * 不再自建轮询任务：改用 SDK 自带 shell（Cortex-M 风格的命令行编辑器、help、历史）。
+ * 命令：
+ *   pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | seq [ms] | scan [thr] | raw <p> <c> <v>
+ *   led <r> <g> <b> | led off
  */
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "FreeRTOS.h"
 #include "task.h"
 
 #include "bflb_uart.h"
+#include "shell.h"
 
 #include "axk/common/axk_log.h"
 #include "axk_ddcp_app.h"
@@ -19,24 +26,18 @@
 
 #include "axk_power_cli.h"
 
-/** @brief Power 板能力编号（tools/list 实测：1.1~1.6 = ch1~6，1.7 = read，1.8 = mask） */
-#define PWR_CAP_BASE 1U  /* 1.<ch> = 通道开关 */
-#define PWR_CAP_READ 7U  /* 1.7 = 读电流，value = 通道号 */
-#define PWR_CAP_MASK 8U  /* 1.8 = 状态掩码 */
+#define PWR_CAP_BASE 1U
+#define PWR_CAP_READ 7U
+#define PWR_CAP_MASK 8U
 #define PWR_CH_NUM 6U
-
-/** @brief 判定"已接入"的默认电流阈值（mA） */
 #define PWR_PLUG_THRESHOLD_MA 10
-
-static char s_line[96];
-static uint32_t s_rx_seen;
-static uint32_t s_line_len;
-static TaskHandle_t s_cli_task;
+#define PWR_CALL_RETRY 5U
+#define PWR_CALL_GAP_MS 220U
 
 /**
- * @brief 调一条 Power 能力
+ * @brief 调一条 Power 能力（带重试：单次超时 100 ms，Power 板约 1 s 才应答）
  *
- * @param[in]  cap 能力号（插件固定 1）
+ * @param[in]  cap 能力号
  * @param[in]  in  入参
  * @param[out] out 出参，可为 NULL
  * @return int32_t 0 成功
@@ -44,7 +45,15 @@ static TaskHandle_t s_cli_task;
 static int32_t pwr_call(uint8_t cap, int16_t in, int16_t *out)
 {
     int16_t v = 0;
-    int32_t ret = axk_ddcp_app_call(1U, cap, in, &v);
+    int32_t ret = -1;
+
+    for (uint32_t i = 0U; i < PWR_CALL_RETRY; i++) {
+        ret = axk_ddcp_app_call(1U, cap, in, &v);
+        if (ret == 0) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(PWR_CALL_GAP_MS));
+    }
 
     if ((ret == 0) && (out != NULL)) {
         *out = v;
@@ -52,11 +61,6 @@ static int32_t pwr_call(uint8_t cap, int16_t in, int16_t *out)
     return ret;
 }
 
-/**
- * @brief 是否已就绪
- *
- * @return bool true = DDCP 已握手
- */
 static bool pwr_ready(void)
 {
     uint32_t caps = 0U;
@@ -67,34 +71,11 @@ static bool pwr_ready(void)
     return (ready != 0U);
 }
 
-/**
- * @brief 读某路电流
- *
- * @param[in]  ch 通道 1..6
- * @param[out] ma 电流 mA
- * @return int32_t 0 成功
- */
 static int32_t pwr_read_ma(uint8_t ch, int16_t *ma)
 {
     return pwr_call((uint8_t)PWR_CAP_READ, (int16_t)ch, ma);
 }
 
-/**
- * @brief 打印帮助
- *
- * @return void
- */
-static void pwr_help(void)
-{
-    AXK_LOGI("pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | seq [ms] | scan [thr] | led r g b | raw <p> <c> <v>");
-}
-
-/**
- * @brief 六路全开/全关
- *
- * @param[in] on true = 全开
- * @return void
- */
 static void pwr_all(bool on)
 {
     for (uint8_t ch = 1U; ch <= PWR_CH_NUM; ch++) {
@@ -105,17 +86,10 @@ static void pwr_all(bool on)
 }
 
 /**
- * @brief 全开 → 逐路读电流 → 判定是否接入
+ * @brief 逐口上电（只开不关）
  *
- * @param[in] thr 判定阈值 mA
+ * @param[in] hold_ms 每路驻留毫秒
  * @return void
- */
-/**
- * @brief 逐口依次上电：开一路 → 停留 → 读电流 → 关一路
- *
- * @param[in] hold_ms 每路停留时间（毫秒）
- * @return void
- * @note 用于人工逐个确认端口电源/外部插件指示灯。
  */
 static void pwr_seq(int32_t hold_ms)
 {
@@ -128,9 +102,7 @@ static void pwr_seq(int32_t hold_ms)
         hold_ms = 8000;
     }
 
-    AXK_LOGI("pwr seq: 逐口上电，每路 %d ms", (int)hold_ms);
-    pwr_all(false); /* 先全关 */
-    vTaskDelay(pdMS_TO_TICKS(500));
+    AXK_LOGI("pwr seq: 逐口上电（只开不关），每路 %d ms", (int)hold_ms);
 
     for (uint8_t ch = 1U; ch <= PWR_CH_NUM; ch++) {
         int16_t ma = 0;
@@ -149,13 +121,9 @@ static void pwr_seq(int32_t hold_ms)
         } else {
             AXK_LOGE("  ch%u read FAIL", (unsigned)ch);
         }
-
-        (void)pwr_call((uint8_t)(PWR_CAP_BASE + (ch - 1U)), 0, NULL);
-        AXK_LOGI("  ch%u OFF", (unsigned)ch);
-        vTaskDelay(pdMS_TO_TICKS(400));
     }
 
-    AXK_LOGI("pwr seq done: %u/%u port(s) plugged", (unsigned)plugged, (unsigned)PWR_CH_NUM);
+    AXK_LOGI("pwr seq done: 六路保持开启，%u/%u plugged", (unsigned)plugged, (unsigned)PWR_CH_NUM);
 }
 
 static void pwr_scan(int32_t thr)
@@ -164,7 +132,7 @@ static void pwr_scan(int32_t thr)
 
     AXK_LOGI("pwr scan: all on, threshold %d mA", (int)thr);
     pwr_all(true);
-    vTaskDelay(pdMS_TO_TICKS(800)); /* 等负载上电稳定 */
+    vTaskDelay(pdMS_TO_TICKS(800));
 
     for (uint8_t ch = 1U; ch <= PWR_CH_NUM; ch++) {
         int16_t ma = 0;
@@ -184,102 +152,35 @@ static void pwr_scan(int32_t thr)
 }
 
 /**
- * @brief 解析十进制整数
+ * @brief pwr 命令入口
  *
- * @param[in] s 字符串
- * @return int32_t 数值；无数字返回 -1
+ * @param[in] argc 参数个数
+ * @param[in] argv 参数
+ * @return int 0
  */
-static int32_t parse_int(const char *s)
+static int cmd_pwr(int argc, char **argv)
 {
-    int32_t v = 0;
-    bool any = false;
-
-    while ((*s == ' ') || (*s == '\t')) {
-        s++;
-    }
-    while ((*s >= '0') && (*s <= '9')) {
-        v = (v * 10) + (*s - '0');
-        any = true;
-        s++;
-    }
-    return any ? v : -1;
-}
-
-/**
- * @brief 执行一行指令
- *
- * @param[in] line 指令（不含换行）
- * @return void
- */
-static void pwr_exec(char *line)
-{
-    char *arg = line;
-
-    if (strncmp(line, "pwr", 3) != 0) {
-        return; /* 不是本模块指令，静默忽略 */
-    }
-    arg = line + 3;
-    while ((*arg == ' ') || (*arg == '\t')) {
-        arg++;
-    }
+    const char *sub;
 
     if (!pwr_ready()) {
         AXK_LOGW("pwr: ddcp not ready");
-        return;
+        return 0;
+    }
+    if (argc < 2) {
+        AXK_LOGI("pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | seq [ms] | scan [thr] | raw <p> <c> <v>");
+        return 0;
     }
 
-    if (*arg == '\0') {
-        pwr_help();
-        return;
-    }
+    sub = argv[1];
 
-    if (strncmp(arg, "led", 3) == 0) {
-        const char *t = arg + 3;
-        int32_t rgb[3] = { -1, -1, -1 };
-        uint8_t n = 0U;
-
-        while ((*t != '\0') && (n < 3U)) {
-            while ((*t == ' ') || (*t == '\t')) {
-                t++;
-            }
-            if ((*t >= '0') && (*t <= '9')) {
-                int32_t v = 0;
-
-                while ((*t >= '0') && (*t <= '9')) {
-                    v = (v * 10) + (*t - '0');
-                    t++;
-                }
-                rgb[n++] = v;
-            } else if (strncmp(t, "off", 3) == 0) {
-                axk_ws2812_power(false);
-                AXK_LOGI("led off");
-                return;
-            } else {
-                break;
-            }
-        }
-
-        if (n == 3U) {
-            (void)axk_ws2812_power(true);
-            (void)axk_ws2812_fill((uint8_t)rgb[0], (uint8_t)rgb[1], (uint8_t)rgb[2]);
-            AXK_LOGI("led rgb(%d,%d,%d)", (int)rgb[0], (int)rgb[1], (int)rgb[2]);
-        } else {
-            AXK_LOGE("led <r> <g> <b> | led off");
-        }
-        return;
-    }
-
-    if (strncmp(arg, "list", 4) == 0) {
+    if (strcmp(sub, "list") == 0) {
         uint32_t caps = 0U;
         uint8_t ready = 0U;
         uint32_t rx = 0U;
 
         (void)axk_ddcp_app_status(&caps, &ready, &rx);
-        AXK_LOGI("pwr: %u caps  (1.1~1.6=ch1~6, 1.7=read, 1.8=mask)", (unsigned)caps);
-        return;
-    }
-
-    if (strncmp(arg, "mask", 4) == 0) {
+        AXK_LOGI("pwr: %u caps (1.1~1.6=ch1~6, 1.7=read, 1.8=mask)", (unsigned)caps);
+    } else if (strcmp(sub, "mask") == 0) {
         int16_t v = 0;
 
         if (pwr_call((uint8_t)PWR_CAP_MASK, 0, &v) == 0) {
@@ -287,155 +188,105 @@ static void pwr_exec(char *line)
         } else {
             AXK_LOGE("pwr mask FAIL");
         }
-        return;
-    }
-
-    if (strncmp(arg, "all", 3) == 0) {
+    } else if (strcmp(sub, "all") == 0) {
         pwr_all(true);
-        return;
-    }
-
-    if (strncmp(arg, "none", 4) == 0) {
+    } else if (strcmp(sub, "none") == 0) {
         pwr_all(false);
-        return;
-    }
-
-    if (strncmp(arg, "on", 2) == 0) {
-        int32_t ch = parse_int(arg + 2);
+    } else if ((strcmp(sub, "on") == 0) || (strcmp(sub, "off") == 0)) {
+        int32_t ch = (argc >= 3) ? atoi(argv[2]) : -1;
 
         if ((ch < 1) || (ch > (int32_t)PWR_CH_NUM)) {
-            AXK_LOGE("pwr on: channel 1..6");
-            return;
+            AXK_LOGE("pwr %s: channel 1..6", sub);
+            return 0;
         }
-        AXK_LOGI("pwr on %d -> %d", (int)ch, (int)pwr_call((uint8_t)(PWR_CAP_BASE + (uint8_t)ch - 1U), 1, NULL));
-        return;
-    }
-
-    if (strncmp(arg, "off", 3) == 0) {
-        int32_t ch = parse_int(arg + 3);
-
-        if ((ch < 1) || (ch > (int32_t)PWR_CH_NUM)) {
-            AXK_LOGE("pwr off: channel 1..6");
-            return;
-        }
-        AXK_LOGI("pwr off %d -> %d", (int)ch, (int)pwr_call((uint8_t)(PWR_CAP_BASE + (uint8_t)ch - 1U), 0, NULL));
-        return;
-    }
-
-    if (strncmp(arg, "read", 4) == 0) {
-        int32_t ch = parse_int(arg + 4);
+        AXK_LOGI("pwr %s %d -> %d", sub, (int)ch,
+                 (int)pwr_call((uint8_t)(PWR_CAP_BASE + (uint8_t)ch - 1U), (strcmp(sub, "on") == 0) ? 1 : 0,
+                               NULL));
+    } else if (strcmp(sub, "read") == 0) {
+        int32_t ch = (argc >= 3) ? atoi(argv[2]) : -1;
         int16_t ma = 0;
 
         if ((ch < 1) || (ch > (int32_t)PWR_CH_NUM)) {
             AXK_LOGE("pwr read: channel 1..6");
-            return;
+            return 0;
         }
         if (pwr_read_ma((uint8_t)ch, &ma) == 0) {
             AXK_LOGI("pwr read ch%d = %d mA", (int)ch, (int)ma);
         } else {
             AXK_LOGE("pwr read ch%d FAIL", (int)ch);
         }
-        return;
-    }
+    } else if (strcmp(sub, "seq") == 0) {
+        int32_t hold = (argc >= 3) ? atoi(argv[2]) : 1500;
 
-    if (strncmp(arg, "seq", 3) == 0) {
-        int32_t hold = parse_int(arg + 3);
-
-        pwr_seq((hold > 0) ? hold : 1500);
-        return;
-    }
-
-    if (strncmp(arg, "scan", 4) == 0) {
-        int32_t thr = parse_int(arg + 4);
+        pwr_seq(hold);
+    } else if (strcmp(sub, "scan") == 0) {
+        int32_t thr = (argc >= 3) ? atoi(argv[2]) : PWR_PLUG_THRESHOLD_MA;
 
         pwr_scan((thr > 0) ? thr : PWR_PLUG_THRESHOLD_MA);
-        return;
-    }
-
-    if (strncmp(arg, "raw", 3) == 0) {
-        int32_t p = 1;
+    } else if (strcmp(sub, "raw") == 0) {
+        int32_t p;
         int32_t c;
         int32_t v;
-        const char *s = arg + 3;
+        int16_t out = 0;
+        int32_t ret;
 
-        p = parse_int(s);
-        if (p < 0) {
-            p = 1;
-        }
-        s = strchr(s, ' ');
-        c = (s != NULL) ? parse_int(s) : -1;
-        s = (s != NULL) ? strchr(s + 1, ' ') : NULL;
-        v = (s != NULL) ? parse_int(s) : -1;
-        if ((c < 0) || (v < 0)) {
+        if (argc < 5) {
             AXK_LOGE("pwr raw <plugin> <cap> <value>");
-            return;
+            return 0;
         }
-        {
-            int16_t out = 0;
-            int32_t ret = axk_ddcp_app_call((uint8_t)p, (uint8_t)c, (int16_t)v, &out);
-
-            AXK_LOGI("pwr raw %d.%d(%d) -> ret=%d out=%d", (int)p, (int)c, (int)v, (int)ret, (int)out);
-        }
-        return;
+        p = atoi(argv[2]);
+        c = atoi(argv[3]);
+        v = atoi(argv[4]);
+        ret = axk_ddcp_app_call((uint8_t)p, (uint8_t)c, (int16_t)v, &out);
+        AXK_LOGI("pwr raw %d.%d(%d) -> ret=%d out=%d", (int)p, (int)c, (int)v, (int)ret, (int)out);
+    } else {
+        AXK_LOGE("unknown: pwr %s", sub);
     }
 
-    pwr_help();
+    return 0;
 }
 
 /**
- * @brief 指令任务：轮询控制台 UART，行缓冲
+ * @brief led 命令：led <r> <g> <b> | led off
  *
- * @param[in] arg 未使用
- * @return void
+ * @param[in] argc 参数个数
+ * @param[in] argv 参数
+ * @return int 0
  */
-static void axk_power_cli_task(void *arg)
+static int cmd_led(int argc, char **argv)
 {
-    struct bflb_device_s *uart0 = bflb_device_get_by_name("uart0");
-
-    (void)arg;
-
-    if (uart0 == NULL) {
-        AXK_LOGE("pwr cli: uart0 not found");
-        vTaskDelete(NULL);
-        return;
+    if ((argc >= 2) && (strcmp(argv[1], "off") == 0)) {
+        axk_ws2812_power(false);
+        AXK_LOGI("led off");
+        return 0;
     }
-    AXK_LOGI("pwr cli ready (type 'pwr' for help)");
+    if (argc >= 4) {
+        int r = atoi(argv[1]);
+        int g = atoi(argv[2]);
+        int b = atoi(argv[3]);
 
-    for (;;) {
-        uint8_t ch = 0U;
-        int ret = bflb_uart_get(uart0, &ch, 1U);
-
-        if (ret == 1) {
-            s_rx_seen++;
-            if ((s_rx_seen % 32U) == 1U) {
-                AXK_LOGI("pwr cli: rx %u bytes", (unsigned)s_rx_seen);
-            }
-            if ((ch == '\r') || (ch == '\n')) {
-                if (s_line_len > 0U) {
-                    s_line[s_line_len] = '\0';
-                    pwr_exec(s_line);
-                    s_line_len = 0U;
-                }
-            } else if (s_line_len < (sizeof(s_line) - 1U)) {
-                s_line[s_line_len++] = (char)ch;
-            } else {
-                s_line_len = 0U; /* 超长丢弃 */
-            }
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(20));
-        }
+        (void)axk_ws2812_power(true);
+        (void)axk_ws2812_fill((uint8_t)r, (uint8_t)g, (uint8_t)b);
+        AXK_LOGI("led rgb(%d,%d,%d)", r, g, b);
+        return 0;
     }
+    AXK_LOGE("led <r> <g> <b> | led off");
+    return 0;
 }
+
+SHELL_CMD_EXPORT_ALIAS(cmd_pwr, pwr, "Power board control (DDCP): list/mask/on/off/all/none/read/seq/scan/raw");
+SHELL_CMD_EXPORT_ALIAS(cmd_led, led, "WS2812 ring: led <r> <g> <b> | led off");
 
 int32_t axk_power_cli_start(void)
 {
-    if (s_cli_task != NULL) {
-        return 0;
-    }
-    if (xTaskCreate(axk_power_cli_task, "axk_pwrcli", (12U * 1024U) / sizeof(StackType_t), NULL,
-                    tskIDLE_PRIORITY + 2U, &s_cli_task) != pdPASS) {
-        s_cli_task = NULL;
+    struct bflb_device_s *uart0 = bflb_device_get_by_name("uart0");
+
+    if (uart0 == NULL) {
+        AXK_LOGE("shell: uart0 not found");
         return -1;
     }
+
+    shell_init_with_task(uart0);
+    AXK_LOGI("shell ready: try 'help', 'pwr', 'led'");
     return 0;
 }
