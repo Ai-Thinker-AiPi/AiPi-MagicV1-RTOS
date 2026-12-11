@@ -91,11 +91,8 @@ static void axk_wifi_task(void *arg)
         if (len > 0U) {
             memcpy(scan.ssid_array, probe_ssid, len);
             scan.ssid_length = len;
-            /* 只扫目标 SSID + 目标信道，不做全量扫描 */
-            scan.channels[0] = (probe_ssid == s_axk_wifi_ssid_24g) ? (uint8_t)AXK_WIFI_CH_24G
-                                                                   : (uint8_t)AXK_WIFI_CH_5G;
-            scan.channels_cnt = 1;
-            AXK_LOGI("[wifi] scan \"%s\" on ch%u only", probe_ssid, (unsigned)scan.channels[0]);
+            /* 只扫目标 SSID（定向探测），不列全量 AP 列表 */
+            AXK_LOGI("[wifi] directed scan \"%s\"", probe_ssid);
             (void)wifi_mgmr_sta_scan(&scan);
             vTaskDelay(pdMS_TO_TICKS(3000));
             (void)wifi_mgmr_sta_scanlist();
@@ -166,10 +163,10 @@ static bool axk_wifi_begin(void)
     memset(s_axk_wifi_ssid, 0, sizeof(s_axk_wifi_ssid));
     if (s_axk_wifi_band == 1U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_5g, sizeof(s_axk_wifi_ssid) - 1U);
-        freq = AXK_WIFI_FREQ_5G;
+        freq = 0U;
     } else if (s_axk_wifi_band == 2U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_24g, sizeof(s_axk_wifi_ssid) - 1U);
-        freq = AXK_WIFI_FREQ_24G;
+        freq = 0U;
     } else {
         /* 自动：优先 5G SSID，没有则用 2.4G */
         (void)strncpy(s_axk_wifi_ssid,
