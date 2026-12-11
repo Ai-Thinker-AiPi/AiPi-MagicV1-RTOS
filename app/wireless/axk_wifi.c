@@ -81,9 +81,10 @@ static void axk_wifi_task(void *arg)
             continue;
         }
 
-        static const uint8_t band_order[2] = { 1U, 0U }; /* 5G 优先，其次 2.4G */
+        /* 先自动（跟随 AP），再 5G、最后 2.4G */
+        static const uint8_t band_order[3] = { 0U, 1U, 2U };
 
-        for (uint8_t idx = 0U; idx < 2U; idx++) {
+        for (uint8_t idx = 0U; idx < 3U; idx++) {
             uint8_t band = band_order[idx];
             uint8_t ch = 0U;
             int rssi = 0;
@@ -92,11 +93,11 @@ static void axk_wifi_task(void *arg)
                 break;
             }
 
-            s_axk_wifi_band = (band == 1U) ? 1U : 0U; /* 先 5G 后 2.4G */
+            s_axk_wifi_band = band;
             s_axk_wifi_connecting = false;
             s_axk_wifi_ip = false;
 
-            AXK_LOGI("[wifi] try %s ...", (band == 1U) ? "5G" : "2.4G");
+            AXK_LOGI("[wifi] try %s ...", (band == 0U) ? "auto" : ((band == 1U) ? "5G" : "2.4G"));
             axk_wifi_connect();
 
             for (uint32_t i = 0U; (i < 24U) && !s_axk_wifi_ip; i++) {
@@ -111,7 +112,7 @@ static void axk_wifi_task(void *arg)
                 break;
             }
 
-            AXK_LOGW("[wifi] %s not joined, fallback", (band == 1U) ? "5G" : "2.4G");
+            AXK_LOGW("[wifi] %s not joined, next", (band == 0U) ? "auto" : ((band == 1U) ? "5G" : "2.4G"));
             (void)wifi_sta_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
@@ -146,14 +147,21 @@ static void axk_wifi_connect(void)
     cfg.use_dhcp = 1U;
     cfg.timeout_ms = 20000;
 
-    /* 用频段范围把扫描/关联限制在目标频段：
-     * 同一个 SSID 双频广播时，靠这个区分 2.4G / 5G */
-    if (s_axk_wifi_band == 0U) {
-        cfg.freq1 = 2412U;
-        cfg.freq2 = 2484U;
-    } else {
+    /* 目标 AP 是 WPA2-PSK/WPA-PSK（PMF 0）：显式指定 AKM，避免被 SAE/WPA3 握手卡住
+     * （实测：不指定时 key_mgmt 含 SAE，关联成功但收不到 EAPOL 1/4） */
+    (void)strncpy(cfg.akm_str, "WPA2-PSK", sizeof(cfg.akm_str) - 1U);
+    cfg.akm_len = (uint8_t)strlen(cfg.akm_str);
+    cfg.wpa_flags = WIFI_MGMR_STA_PREFER_WPA2;
+    cfg.pmf_cfg = 0U;
+
+    /* 频段提示：0 = 自动（全信道，跟随 AP 实际所在频段）
+     *           1 = 5G 优先  2 = 2.4G */
+    if (s_axk_wifi_band == 1U) {
         cfg.freq1 = 5180U;
         cfg.freq2 = 5825U;
+    } else if (s_axk_wifi_band == 2U) {
+        cfg.freq1 = 2412U;
+        cfg.freq2 = 2484U;
     }
 
     s_axk_wifi_connecting = true;
