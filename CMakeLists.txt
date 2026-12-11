@@ -75,8 +75,8 @@ sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/uart)
-sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/net)
-target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/net/axk_wifi.c
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/wireless)
+target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/uart/axk_ch9438.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
