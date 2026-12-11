@@ -63,4 +63,12 @@ int32_t axk_wifi_listen_set(uint8_t interval);
  */
 uint8_t axk_wifi_listen_get(void);
 
+/**
+ * @brief 主动断开并重连（让新的 listen_interval 等参数立即生效）
+ *
+ * @return void
+ * @note 重连由后台任务完成，约 2~5 s 恢复。
+ */
+void axk_wifi_reconnect(void);
+
 #endif /* AXK_WIFI_H */

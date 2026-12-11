@@ -46,7 +46,14 @@ static int cmd_wifi(int argc, char **argv)
             AXK_LOGE("wifi listen <1..100>");
             return 0;
         }
-        (void)axk_wifi_listen_set((uint8_t)v);
+        if (axk_wifi_listen_set((uint8_t)v) == 0) {
+            axk_wifi_reconnect(); /* 立刻按新参数重连 */
+        }
+        return 0;
+    }
+
+    if (strcmp(argv[1], "reconnect") == 0) {
+        axk_wifi_reconnect();
         return 0;
     }
 
@@ -61,7 +68,7 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("wifi status | wifi ps on|off | wifi listen <1..100>");
+    AXK_LOGI("wifi status | wifi ps on|off | wifi listen <1..100> | wifi reconnect");
     return 0;
 }
 

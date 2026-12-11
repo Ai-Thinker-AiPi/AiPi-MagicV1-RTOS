@@ -384,3 +384,13 @@ int32_t axk_wifi_listen_set(uint8_t interval)
     AXK_LOGI("[wifi] listen_interval -> %u（下次连接生效）", (unsigned)interval);
     return 0;
 }
+
+void axk_wifi_reconnect(void)
+{
+    /* 断开并清掉在线标志：后台任务下一轮会用新的 listen_interval/频段重连 */
+    (void)wifi_sta_disconnect();
+    s_axk_wifi_ip = false;
+    s_axk_wifi_ps = false;
+    s_axk_wifi_ps_wanted = false;
+    AXK_LOGI("[wifi] reconnect requested (listen=%u)", (unsigned)s_axk_wifi_listen);
+}
