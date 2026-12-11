@@ -29,6 +29,7 @@
 #include "task.h"
 
 #include "axk/common/axk_abi.h"
+#include "ddcp/axk_ddcp_app.h"
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_imu.h"

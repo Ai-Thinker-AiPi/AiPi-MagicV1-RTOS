@@ -65,7 +65,7 @@ static int32_t ddcp_tx(void *ctx, const uint8_t *buf, uint16_t len)
  *
  * @param[in] arg 未使用
  */
-static void ddcp_rx_task(void *arg)
+static int32_t ddcp_rx_task(void *arg)
 {
     uint8_t buf[64];
 
@@ -88,7 +88,7 @@ static void ddcp_rx_task(void *arg)
  *
  * @param[in] arg 未使用
  */
-static void ddcp_boot_task(void *arg)
+static int32_t ddcp_boot_task(void *arg)
 {
     int16_t out = 0;
 
@@ -97,7 +97,7 @@ static void ddcp_boot_task(void *arg)
 
     if (axk_ddcp_transport_handshake(&s_tp, &s_reg, &s_cap_count, NULL, 0U) != AXK_OK) {
         AXK_LOGW("[ddcp] handshake failed（插件总线未接线或插件无响应）");
-        return;
+        return AXK_ERROR;
     }
 
     /* 握手成功才把传输层接到能力层：否则远程调用会打到空链路上 */
@@ -115,6 +115,8 @@ static void ddcp_boot_task(void *arg)
     for (;;) {                          /* 握手完成后本任务不再做事，保留给后续命令通道 */
         g_axk_osal->task_delay(1000U);
     }
+
+    return AXK_OK;                      /* 不可达：for(;;) 之前不退出 */
 }
 
 /**
