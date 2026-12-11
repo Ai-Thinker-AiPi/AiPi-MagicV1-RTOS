@@ -148,7 +148,7 @@ SHELL_CMD_EXPORT_ALIAS(cmd_bl, bl, "Panel brightness: bl <0-255> | bl auto on|of
 
 int32_t axk_backlight_start(void)
 {
-    if (lv_timer_create(axk_bl_timer_cb, 1000U, NULL) == NULL) {
+    if (lv_timer_create(axk_bl_timer_cb, 300U, NULL) == NULL) {
         return -1;
     }
     if (lv_timer_create(axk_bl_req_timer_cb, 100U, NULL) == NULL) {

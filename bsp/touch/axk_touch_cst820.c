@@ -42,6 +42,9 @@
 static struct bflb_device_s *s_axk_touch_i2c;
 static struct bflb_device_s *s_axk_touch_gpio;
 
+/** @brief 轮询兜底间隔（ms）：INT 不触发时仍能感知触摸 */
+#define AXK_TOUCH_FALLBACK_MS 50U
+
 /** @brief 触摸 INT 触发标志：ISR 置位，LVGL 读回调消费 */
 static volatile bool s_axk_touch_irq;
 /** @brief 上一次上报是否为按下（按下期间需要持续读，才能抓到抬起） */
@@ -249,9 +252,20 @@ int32_t axk_touch_read(axk_touch_point_t *point)
 #if (AXK_TOUCH_CST820_USE_CANDIDATE_MAP == 1)
     /* 0x01 起：raw[1]=触点数，raw[2]=Xh(低4位有效)，raw[3]=Xl，raw[4]=Yh，raw[5]=Yl */
     point->points = (uint8_t)(status & 0x0FU);
+    /* CST820 最多 2 点；>5 视为噪声（轮询兜底时读到脏数据会误判"有触摸"，
+     * 导致空闲计时一直被重置、自动调光永不触发） */
+    if (point->points > 5U) {
+        point->points = 0U;
+    }
     if (point->points != 0U) {
         point->x = (uint16_t)(((uint16_t)(raw[2] & 0x0FU) << 8) | (uint16_t)raw[3]);
         point->y = (uint16_t)(((uint16_t)(raw[4] & 0x0FU) << 8) | (uint16_t)raw[5]);
+        /* 坐标超出面板（460x460）说明是脏数据，按"无触摸"处理 */
+        if ((point->x >= 460U) || (point->y >= 460U)) {
+            point->points = 0U;
+            point->x = 0U;
+            point->y = 0U;
+        }
     }
 #else
     /* 映射未确认前只暴露原始字节：status 先当作触点数占位，坐标保持 0 */
@@ -272,15 +286,20 @@ int32_t axk_touch_read(axk_touch_point_t *point)
 static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     static uint32_t s_last_log_ms;
+    static uint32_t s_last_poll_ms;
     axk_touch_point_t p;
+    uint32_t now = bflb_mtimer_get_time_ms();
 
     (void)indev;
 
-    /* 无 INT、也没按住 → 直接报抬起，不碰 I2C（省总线与 CPU） */
-    if (!s_axk_touch_irq && !s_axk_touch_pressed) {
+    /* 读取条件：INT 触发 / 正在按住 / 轮询兜底到期。
+     * 兜底必须有：一旦 TP_INT 没接或没触发，纯 INT 方案会让触摸彻底失效
+     * （实测就是这样：自动变暗后触摸无反应，屏幕亮度也回不来）。 */
+    if (!s_axk_touch_irq && !s_axk_touch_pressed && ((now - s_last_poll_ms) < AXK_TOUCH_FALLBACK_MS)) {
         data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
+    s_last_poll_ms = now;
     s_axk_touch_irq = false;
 
     if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
