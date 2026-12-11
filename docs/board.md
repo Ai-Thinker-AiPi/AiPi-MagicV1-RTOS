@@ -91,3 +91,17 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
 [rtc] BM8563 2026-12-09 17:35:01 wday=1 vl=0
 ```
 
+## 四、烧录纪律（OTA）
+
+1. **OTA 前必须关掉 Seahi Serial 的监控面板**（`wsl` / `wsl-x1` 等）。
+   面板会独占 `/dev/ttyUSB0`，OTA 表现为 `no block ACK`、`no SEND`，或
+   `SerialException: multiple access on port`，而不是"端口占用"这种明显报错。
+   `make ota` 的 `serial-release` 前置会自动关，但它依赖
+   `%APPDATA%\seahi-serial\mcp-endpoint.json`；**该文件被删/应用重启后找不到时，
+   必须手动关面板**。
+2. OTA 走 **UART0**（控制台同一路，1500000 8N1）。因此**不要在 uart0 上跑会抢字节的
+   常驻读任务**（我们的 SDK shell `shell_task` 也读 uart0）：OTA 轮的
+   `axk_boot_ota_poll()` 在 shell 启动之前完成，所以正常流程安全；但若在 OTA 传输
+   期间启动 shell，就会争抢导致丢包。
+3. 失败重试顺序：关面板 → `make ota`（最多重试 5~6 次，间隔 ≥10 s）→ 仍失败时手动
+   断电再上电，让 OTA 落在刚启动的窗口。
