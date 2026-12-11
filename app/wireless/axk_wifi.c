@@ -24,6 +24,12 @@ static char s_axk_wifi_ssid[MGMR_SSID_LEN + 1U]; /* 本次尝试使用的 SSID *
 
 /** @brief 2.4G BSSID（该 AP 是中继/扩展器，按 SSID 定向扫描找不到，需锁 BSSID） */
 #define AXK_WIFI_BSSID_24G "EE:26:CA:96:C5:E8"
+
+/** @brief 目标信道/频率：只扫这两个点，不做全量扫描 */
+#define AXK_WIFI_CH_24G  6U
+#define AXK_WIFI_CH_5G   149U
+#define AXK_WIFI_FREQ_24G 2437U
+#define AXK_WIFI_FREQ_5G  5745U
 static char s_axk_wifi_key[MGMR_KEY_LEN + 1U];
 static volatile bool s_axk_wifi_ip;
 static volatile bool s_axk_wifi_connecting;
@@ -45,9 +51,12 @@ static void axk_wifi_log_ip(void)
     struct netif *n;
 
     for (n = netif_list; n != NULL; n = n->next) {
-        if ((netif_is_up(n) != 0U) && !ip4_addr_isany_val(*netif_ip4_addr(n))) {
-            AXK_LOGI("[wifi] ip=%s gw=%s", ip4addr_ntoa(netif_ip4_addr(n)), ip4addr_ntoa(netif_ip4_gw(n)));
+        /* 只报 STA 侧：跳过未 up、无地址、以及软 AP 接口 */
+        if ((netif_is_up(n) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(n))) {
+            continue;
         }
+        AXK_LOGI("[wifi] %c%c%c%c ip=%s gw=%s", n->name[0], n->name[1], n->name[2], n->name[3],
+                 ip4addr_ntoa(netif_ip4_addr(n)), ip4addr_ntoa(netif_ip4_gw(n)));
     }
 }
 
@@ -69,11 +78,7 @@ static void axk_wifi_task(void *arg)
     if ((s_axk_wifi_ssid_24g[0] == '\0') && (s_axk_wifi_ssid_5g[0] == '\0')) {
         AXK_LOGW("[wifi] no credentials, scan only");
         for (;;) {
-            wifi_mgmr_scan_params_t scan;
-
-            memset(&scan, 0, sizeof(scan));
-            (void)wifi_mgmr_sta_scan(&scan);
-            vTaskDelay(pdMS_TO_TICKS(30000));
+            vTaskDelay(pdMS_TO_TICKS(30000)); /* 无目标 SSID 时不做扫描 */
         }
     }
 
@@ -86,9 +91,13 @@ static void axk_wifi_task(void *arg)
         if (len > 0U) {
             memcpy(scan.ssid_array, probe_ssid, len);
             scan.ssid_length = len;
-            AXK_LOGI("[wifi] scan for \"%s\"", probe_ssid);
+            /* 只扫目标 SSID + 目标信道，不做全量扫描 */
+            scan.channels[0] = (probe_ssid == s_axk_wifi_ssid_24g) ? (uint8_t)AXK_WIFI_CH_24G
+                                                                   : (uint8_t)AXK_WIFI_CH_5G;
+            scan.channels_cnt = 1;
+            AXK_LOGI("[wifi] scan \"%s\" on ch%u only", probe_ssid, (unsigned)scan.channels[0]);
             (void)wifi_mgmr_sta_scan(&scan);
-            vTaskDelay(pdMS_TO_TICKS(5000));
+            vTaskDelay(pdMS_TO_TICKS(3000));
             (void)wifi_mgmr_sta_scanlist();
         }
     }
@@ -157,8 +166,10 @@ static bool axk_wifi_begin(void)
     memset(s_axk_wifi_ssid, 0, sizeof(s_axk_wifi_ssid));
     if (s_axk_wifi_band == 1U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_5g, sizeof(s_axk_wifi_ssid) - 1U);
+        freq = AXK_WIFI_FREQ_5G;
     } else if (s_axk_wifi_band == 2U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_24g, sizeof(s_axk_wifi_ssid) - 1U);
+        freq = AXK_WIFI_FREQ_24G;
     } else {
         /* 自动：优先 5G SSID，没有则用 2.4G */
         (void)strncpy(s_axk_wifi_ssid,
