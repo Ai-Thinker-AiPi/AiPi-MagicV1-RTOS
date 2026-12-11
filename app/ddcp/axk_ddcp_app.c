@@ -37,6 +37,9 @@ static axk_cap_reg_t s_reg;
 /** @brief 握手完成标志 */
 static volatile uint8_t s_ready;
 
+/** @brief 连续调用失败计数（达到阈值即重建会话） */
+static volatile uint32_t s_fail_streak;
+
 /** @brief 累计接收字节（诊断用） */
 static volatile uint32_t s_rx_bytes;
 
@@ -95,35 +98,41 @@ static int32_t ddcp_boot_task(void *arg)
     (void)arg;
     g_axk_osal->task_delay(300U);       /* 等 WiFi/外设初始化让出总线 */
 
-    if (axk_ddcp_transport_handshake(&s_tp, &s_reg, &s_cap_count, NULL, 0U) != AXK_OK) {
-        AXK_LOGW("[ddcp] handshake failed（插件总线未接线或插件无响应）");
-        return AXK_ERROR;
+    for (;;) {
+        if (axk_ddcp_transport_handshake(&s_tp, &s_reg, &s_cap_count, NULL, 0U) != AXK_OK) {
+            AXK_LOGW("[ddcp] handshake failed（插件未接线/未响应），2 s 后重试");
+            g_axk_osal->task_delay(2000U);
+            continue;
+        }
+
+        (void)axk_ddcp_transport_attach_cap(&s_tp);
+        s_ready = 1U;
+        AXK_LOGI("[ddcp] ready: %u caps", (unsigned)s_cap_count);
+        for (uint32_t i = 0U; i < s_cap_count; i++) {
+            AXK_LOGI("[ddcp]   cap %u.%u  %s", (unsigned)s_reg.desc[i].plugin_id,
+                     (unsigned)s_reg.desc[i].cap_id, s_reg.desc[i].name);
+        }
+
+        /* 演示一次，验证整条链路 */
+        if ((s_cap_count > 0U) &&
+            (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
+            AXK_LOGI("[ddcp] demo call %u.%u -> %d", (unsigned)s_reg.desc[0].plugin_id,
+                     (unsigned)s_reg.desc[0].cap_id, (int)out);
+        }
+
+        /* 监督：插件复位/掉线后需要重新握手（否则会话永久失效） */
+        for (;;) {
+            g_axk_osal->task_delay(3000U);
+            if (s_ready == 0U) {
+                AXK_LOGW("[ddcp] session lost, re-handshake");
+                break;
+            }
+        }
     }
 
-    /* 握手成功才把传输层接到能力层：否则远程调用会打到空链路上 */
-    (void)axk_ddcp_transport_attach_cap(&s_tp);
-    s_ready = 1U;
-    AXK_LOGI("[ddcp] ready: %u caps", (unsigned)s_cap_count);
-
-    /* 列出插件暴露的能力（plugin.cap + 别名），便于对接对端语义 */
-    for (uint32_t i = 0U; i < s_cap_count; i++) {
-        AXK_LOGI("[ddcp]   cap %u.%u  %s", (unsigned)s_reg.desc[i].plugin_id, (unsigned)s_reg.desc[i].cap_id,
-                 s_reg.desc[i].name);
-    }
-
-    /* 演示：调用第一条能力的入参 1，验证"能力层 → 传输层 → 插件"整条链路 */
-    if ((s_cap_count > 0U) &&
-        (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
-        AXK_LOGI("[ddcp] demo call %u.%u -> %d",
-                 (unsigned)s_reg.desc[0].plugin_id, (unsigned)s_reg.desc[0].cap_id, (int)out);
-    }
-
-    for (;;) {                          /* 握手完成后本任务不再做事，保留给后续命令通道 */
-        g_axk_osal->task_delay(1000U);
-    }
-
-    return AXK_OK;                      /* 不可达：for(;;) 之前不退出 */
+    return AXK_OK;                      /* 不可达 */
 }
+
 
 /**
  * @brief 启动 DDCP 运行时
@@ -180,8 +189,20 @@ int32_t axk_ddcp_app_status(uint32_t *cap_count, uint8_t *ready, uint32_t *rx_by
  */
 int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out)
 {
+    int32_t ret;
+
     if ((s_ready == 0U) || (out == NULL)) {
         return AXK_ERROR;
     }
-    return axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
+
+    ret = axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
+
+    /* 连续失败（典型原因：插件侧复位/掉线）→ 标记会话失效，由握手任务重建 */
+    if (ret == AXK_OK) {
+        s_fail_streak = 0U;
+    } else if (++s_fail_streak >= 3U) {
+        s_fail_streak = 0U;
+        s_ready = 0U;
+    }
+    return ret;
 }
