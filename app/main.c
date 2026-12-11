@@ -241,11 +241,15 @@ static int32_t run_os_boot_task(void *arg)
         if (axk_ch9438_version(&ver) == 0) {
             AXK_LOGI("[ch9438] ver %02x%02x (check %02x)", (unsigned)ver.ver1, (unsigned)ver.ver0,
                      (unsigned)ver.check);
+            /* UART0 与 UART1 都配上：UART1 的 TX1/RX1 引到 USB1 连接器（A7/B7、A6/B6） */
             (void)axk_ch9438_uart_pins_enable(0U);
             (void)axk_ch9438_uart_config(0U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
-            AXK_LOGI("[ch9438] uart0 configured 115200 8N1");
+            (void)axk_ch9438_uart_pins_enable(1U);
+            (void)axk_ch9438_uart_config(1U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+            AXK_LOGI("[ch9438] uart0/uart1 configured 115200 8N1");
         } else {
             AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
+            axk_ch9438_debug_dump();
         }
     } else {
         AXK_LOGE("[ch9438] init failed");
@@ -272,6 +276,27 @@ static int32_t run_os_boot_task(void *arg)
         axk_rtc_time_t tm;
 
         g_axk_osal->task_delay(50U);
+
+        if ((tick % 40U) == 0U) { /* 2 s：UART1 周期发送，便于示波器/USB-TTL 验证 */
+            static const char msg[] = "AiPi-CH9438 UART1 test\r\n";
+            uint16_t rx_cnt = 0U;
+
+            (void)axk_ch9438_uart_write(1U, (const uint8_t *)msg, sizeof(msg) - 1U);
+            if (axk_ch9438_fifo_count(1U, false, &rx_cnt) == 0) {
+                AXK_LOGI("[ch9438] uart1 tx done, rx_fifo=%u", (unsigned)rx_cnt);
+            }
+        }
+
+        if ((tick % 200U) == 0U) { /* 10 s：复查 CH9438 版本（bring-up 用） */
+            axk_ch9438_version_t v;
+
+            if (axk_ch9438_version(&v) == 0) {
+                AXK_LOGI("[ch9438] ver %02x%02x check=%02x", (unsigned)v.ver1, (unsigned)v.ver0,
+                         (unsigned)v.check);
+            } else {
+                AXK_LOGW("[ch9438] no response");
+            }
+        }
 
         if ((tick % 100U) == 0U) { /* 5 s 一次：把 I2C1 让给触摸 */
             if (axk_rtc_read(&tm) == 0) {

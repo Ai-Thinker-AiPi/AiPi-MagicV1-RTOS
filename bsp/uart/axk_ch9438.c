@@ -69,6 +69,31 @@ static void axk_ch9438_cs(bool low)
  * @param[in,out] val 写入值 / 读出值
  * @return void
  */
+/**
+ * @brief 连续读 n 字节（手册 §8.8：发地址后延时 3 µs 再连续读）
+ *
+ * @param[in]  addr 起始寄存器
+ * @param[out] buf  接收缓冲
+ * @param[in]  len  字节数
+ * @return void
+ */
+static void axk_ch9438_read_burst(uint8_t addr, uint8_t *buf, uint32_t len)
+{
+    s_ch_tx[0] = (uint8_t)(addr & 0x7FU);
+
+    axk_ch9438_cs(true);
+    (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 1U);
+    bflb_mtimer_delay_us(3U);
+
+    for (uint32_t i = 0U; i < len; i++) {
+        s_ch_tx[0] = 0xFFU;
+        (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, &buf[i], 1U);
+    }
+
+    axk_ch9438_cs(false);
+    bflb_mtimer_delay_us(3U);
+}
+
 static void axk_ch9438_xfer(uint8_t addr, bool write, uint8_t *val)
 {
     s_ch_tx[0] = (uint8_t)((addr & 0x7FU) | (write ? 0x80U : 0x00U));
@@ -166,6 +191,32 @@ int32_t axk_ch9438_init(void)
     return 0;
 }
 
+void axk_ch9438_debug_dump(void)
+{
+    static const uint32_t freqs[] = { 1000000U, 3000000U, 6000000U };
+    uint8_t raw[4];
+
+    for (uint32_t f = 0U; f < (sizeof(freqs) / sizeof(freqs[0])); f++) {
+        (void)bflb_spi_feature_control(s_ch_spi, SPI_CMD_SET_FREQ, freqs[f]);
+
+        axk_ch9438_read_burst(AXK_CH9438_REG_CHIP_VER, raw, 4U);
+
+        AXK_LOGW("[ch9438] spi=%uHz burst=%02x %02x %02x %02x", (unsigned)freqs[f], (unsigned)raw[0],
+                 (unsigned)raw[1], (unsigned)raw[2], (unsigned)raw[3]);
+    }
+
+    (void)bflb_spi_feature_control(s_ch_spi, SPI_CMD_SET_FREQ, AXK_CH9438_SPI_FREQ);
+
+    /* 寄存器读写回环：SCR(0x07) 写 0xA5 再读回 */
+    {
+        uint8_t rb = 0U;
+
+        (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(0U, 0x07U), 0xA5U);
+        (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(0U, 0x07U), &rb);
+        AXK_LOGW("[ch9438] scr write 0xA5 -> read 0x%02x", (unsigned)rb);
+    }
+}
+
 int32_t axk_ch9438_version(axk_ch9438_version_t *ver)
 {
     uint8_t v[4] = { 0U };
@@ -175,10 +226,8 @@ int32_t axk_ch9438_version(axk_ch9438_version_t *ver)
         return -1;
     }
 
-    for (uint32_t i = 0U; i < 4U; i++) {
-        addr = (uint8_t)(AXK_CH9438_REG_CHIP_VER + i);
-        axk_ch9438_xfer(addr, false, &v[i]);
-    }
+    (void)addr;
+    axk_ch9438_read_burst(AXK_CH9438_REG_CHIP_VER, v, 4U);
 
     if (v[3] != 0x7CU) {
         return -1;

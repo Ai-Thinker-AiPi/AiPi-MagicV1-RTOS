@@ -52,6 +52,13 @@ int32_t axk_ch9438_init(void);
 int32_t axk_ch9438_version(axk_ch9438_version_t *ver);
 
 /**
+ * @brief 诊断：以 1/3/6 MHz 各读一次版本寄存器并打印原始字节（bring-up 用）
+ *
+ * @return void
+ */
+void axk_ch9438_debug_dump(void);
+
+/**
  * @brief 读/写一个寄存器
  *
  * @param[in]  addr 寄存器地址（bit7 由驱动按读写自动填）
