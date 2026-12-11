@@ -37,6 +37,7 @@
 #include "axk_ui.h"
 #include "axk_touch_cst820.h"
 #include "axk_ch9438.h"
+#include "axk_wifi.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -249,6 +250,9 @@ static int32_t run_os_boot_task(void *arg)
 
     AXK_LOGI("[os] scheduler running, osal checks done");
     (void)axk_osal_selftest_run();
+    /* WiFi：先以“只扫描”模式验证协议栈（拿到凭据后再填 SSID/KEY） */
+    (void)axk_wifi_start(NULL, NULL);
+
     /* RTC/IMU 探测移到显示任务里：面板上电（IO32 开关 3V3）之后 I2C1 才可靠 */
 
     /* CH9438：SPI 转 8 路串口（Hub 板 SPI2TTL），探测版本并配置串口 0 */
@@ -310,6 +314,15 @@ static int32_t run_os_boot_task(void *arg)
             if (axk_ch9438_fifo_count(1U, false, &rx_cnt) == 0) {
                 AXK_LOGI("[ch9438] uart1 tx done, rx_fifo=%u", (unsigned)rx_cnt);
             }
+        }
+
+        if ((tick % 60U) == 0U) { /* 3 s：WiFi 状态 */
+            bool conn = false;
+            int rssi = 0;
+            uint8_t ch = 0U;
+
+            axk_wifi_get_status(&conn, &rssi, &ch);
+            AXK_LOGI("[wifi] st=%s rssi=%d ch=%u", conn ? "online" : "offline", rssi, (unsigned)ch);
         }
 
         if ((tick % 100U) == 0U) { /* 5 s：CH9438 中断接收统计 */
