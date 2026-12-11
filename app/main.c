@@ -36,6 +36,7 @@
 #include "axk_lcd_lvgl.h"
 #include "axk_ui.h"
 #include "axk_touch_cst820.h"
+#include "axk_ch9438.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -232,6 +233,23 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
+
+    /* CH9438：SPI 转 8 路串口（Hub 板 SPI2TTL），探测版本并配置串口 0 */
+    if (axk_ch9438_init() == 0) {
+        axk_ch9438_version_t ver;
+
+        if (axk_ch9438_version(&ver) == 0) {
+            AXK_LOGI("[ch9438] ver %02x%02x (check %02x)", (unsigned)ver.ver1, (unsigned)ver.ver0,
+                     (unsigned)ver.check);
+            (void)axk_ch9438_uart_pins_enable(0U);
+            (void)axk_ch9438_uart_config(0U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+            AXK_LOGI("[ch9438] uart0 configured 115200 8N1");
+        } else {
+            AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
+        }
+    } else {
+        AXK_LOGE("[ch9438] init failed");
+    }
 
     /* 屏/LVGL/UI 初始化搬到独立大栈任务（osboot 只有 4 KB，装不下 LVGL 调用链） */
     if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,

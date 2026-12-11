@@ -1,0 +1,331 @@
+/**
+ * @file    axk_ch9438.c
+ * @brief   CH9438 SPI 转 8 路串口驱动实现
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-11
+ */
+#include "bflb_core.h"
+#include "bflb_gpio.h"
+#include "bflb_mtimer.h"
+#include "bflb_spi.h"
+
+#include "axk/common/axk_log.h"
+#include "axk_ch9438.h"
+
+/* TTL 排针（Core 板）：SPI0 + INT */
+#define AXK_CH9438_PIN_CS  0U
+#define AXK_CH9438_PIN_SCK 1U
+#define AXK_CH9438_PIN_MISO 2U
+#define AXK_CH9438_PIN_MOSI 3U
+#define AXK_CH9438_PIN_INT 4U
+
+#define AXK_CH9438_SPI_FREQ (6U * 1000U * 1000U)
+
+/* 接口/扩展寄存器 */
+#define AXK_CH9438_REG_IO_SEL_FUN  0x45U /**< 引脚功能复用（4 字节协议） */
+#define AXK_CH9438_REG_CLK_CTRL    0x48U /**< [7:6] 时钟源：x1=外部晶振 */
+#define AXK_CH9438_REG_CHIP_VER    0x65U /**< 版本（读 4 字节，末字节 0x7C） */
+#define AXK_CH9438_REG_FIFO_CTRL   0x42U
+#define AXK_CH9438_REG_FIFO_CNT_L  0x43U
+#define AXK_CH9438_REG_FIFO_CNT_H  0x44U
+
+/* 串口寄存器（每口 8 字节） */
+#define AXK_CH9438_REG_SP(port, off) ((uint8_t)(((port) * 8U) + (off)))
+#define AXK_CH9438_SP_THR 0U
+#define AXK_CH9438_SP_IER 1U
+#define AXK_CH9438_SP_FCR 2U
+#define AXK_CH9438_SP_LCR 3U
+#define AXK_CH9438_SP_LSR 5U
+#define AXK_CH9438_SP_DLL 0U
+#define AXK_CH9438_SP_DLM 1U
+#define AXK_CH9438_SP_LSR_THRE 0x20U
+#define AXK_CH9438_SP_LSR_TEMT 0x40U
+
+static struct bflb_device_s *s_ch_spi;
+static struct bflb_device_s *s_ch_gpio;
+static uint8_t s_ch_tx[4];
+static uint8_t s_ch_rx[4];
+
+/**
+ * @brief 片选控制
+ *
+ * @param[in] low true 拉低选中
+ * @return void
+ */
+static void axk_ch9438_cs(bool low)
+{
+    if (low) {
+        bflb_gpio_reset(s_ch_gpio, AXK_CH9438_PIN_CS);
+    } else {
+        bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_CS);
+    }
+}
+
+/**
+ * @brief 读/写一个寄存器（手册 §8.7 时序）
+ *
+ * @param[in]  addr  寄存器地址（bit7 忽略）
+ * @param[in]  write true 写
+ * @param[in,out] val 写入值 / 读出值
+ * @return void
+ */
+static void axk_ch9438_xfer(uint8_t addr, bool write, uint8_t *val)
+{
+    s_ch_tx[0] = (uint8_t)((addr & 0x7FU) | (write ? 0x80U : 0x00U));
+
+    axk_ch9438_cs(true);
+    (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 1U);
+
+    if (write) {
+        bflb_mtimer_delay_us(2U);
+        s_ch_tx[0] = *val;
+        (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 1U);
+    } else {
+        bflb_mtimer_delay_us(3U);
+        s_ch_tx[0] = 0xFFU;
+        (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 1U);
+        *val = s_ch_rx[0];
+    }
+
+    axk_ch9438_cs(false);
+    bflb_mtimer_delay_us(3U);
+}
+
+/**
+ * @brief 4 字节命令协议（引脚复用寄存器，需轮询 0x5A 应答）
+ *
+ * @param[in]  cmd 0x01 设置复用 / 0x03 设置默认引脚
+ * @param[in]  idx 引脚地址
+ * @param[in]  en  使能
+ * @return int32_t 0 成功
+ */
+static int32_t axk_ch9438_pin_cmd(uint8_t cmd, uint8_t idx, uint8_t en)
+{
+    uint8_t resp2 = 0U;
+
+    s_ch_tx[0] = cmd;
+    s_ch_tx[1] = idx;
+    s_ch_tx[2] = en;
+    s_ch_tx[3] = 0xA5U;
+
+    axk_ch9438_cs(true);
+    (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 4U);
+    axk_ch9438_cs(false);
+    bflb_mtimer_delay_us(3U);
+
+    /* 执行完后第三字节变 0x5A；读回确认 */
+    for (uint32_t i = 0U; i < 10U; i++) {
+        s_ch_tx[0] = cmd | 0x80U;
+        s_ch_tx[1] = idx;
+        s_ch_tx[2] = 0x00U;
+        s_ch_tx[3] = 0xA5U;
+        axk_ch9438_cs(true);
+        (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 4U);
+        axk_ch9438_cs(false);
+        bflb_mtimer_delay_us(3U);
+
+        resp2 = s_ch_rx[2];
+        if (resp2 == 0x5AU) {
+            return 0;
+        }
+        bflb_mtimer_delay_us(50U);
+    }
+
+    return -1;
+}
+
+int32_t axk_ch9438_init(void)
+{
+    struct bflb_spi_config_s cfg = {
+        .freq = AXK_CH9438_SPI_FREQ,
+        .role = SPI_ROLE_MASTER,
+        .mode = SPI_MODE0,
+        .data_width = SPI_DATA_WIDTH_8BIT,
+        .bit_order = SPI_BIT_MSB,
+        .byte_order = SPI_BYTE_LSB,
+        .tx_fifo_threshold = 0,
+        .rx_fifo_threshold = 0,
+    };
+
+    s_ch_gpio = bflb_device_get_by_name("gpio");
+    s_ch_spi = bflb_device_get_by_name("spi0");
+    if ((s_ch_gpio == NULL) || (s_ch_spi == NULL)) {
+        return -1;
+    }
+
+    /* CS 用软件控制（协议要求地址/数据之间插入延时），其余三线走 SPI0 复用 */
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_CS, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_CS);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_SCK, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MISO, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MOSI, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_INT, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+
+    bflb_spi_init(s_ch_spi, &cfg);
+
+    return 0;
+}
+
+int32_t axk_ch9438_version(axk_ch9438_version_t *ver)
+{
+    uint8_t v[4] = { 0U };
+    uint8_t addr;
+
+    if (ver == NULL) {
+        return -1;
+    }
+
+    for (uint32_t i = 0U; i < 4U; i++) {
+        addr = (uint8_t)(AXK_CH9438_REG_CHIP_VER + i);
+        axk_ch9438_xfer(addr, false, &v[i]);
+    }
+
+    if (v[3] != 0x7CU) {
+        return -1;
+    }
+    if ((uint8_t)(v[0] + v[1]) != v[2]) {
+        return -1;
+    }
+
+    ver->ver0 = v[0];
+    ver->ver1 = v[1];
+    ver->check = v[2];
+    return 0;
+}
+
+int32_t axk_ch9438_reg_read(uint8_t addr, uint8_t *val)
+{
+    if (val == NULL) {
+        return -1;
+    }
+    axk_ch9438_xfer(addr, false, val);
+    return 0;
+}
+
+int32_t axk_ch9438_reg_write(uint8_t addr, uint8_t val)
+{
+    axk_ch9438_xfer(addr, true, &val);
+    return 0;
+}
+
+int32_t axk_ch9438_uart_pins_enable(uint8_t port)
+{
+    if (port >= AXK_CH9438_PORTS) {
+        return -1;
+    }
+
+    /* 默认引脚地址：UART0..7 = 1..8 */
+    return axk_ch9438_pin_cmd(0x03U, (uint8_t)(port + 1U), 1U);
+}
+
+int32_t axk_ch9438_uart_config(uint8_t port, uint32_t baud, uint8_t data_bits, axk_ch9438_parity_t parity,
+                               uint8_t stop_bits)
+{
+    uint32_t div;
+    uint8_t lcr = 0U;
+
+    if ((port >= AXK_CH9438_PORTS) || (baud == 0U)) {
+        return -1;
+    }
+
+    /* 基准时钟 192 MHz：baud = 192M / (16 * div) */
+    div = (192000000U + (baud * 8U)) / (baud * 16U);
+    if ((div == 0U) || (div > 0xFFFFU)) {
+        return -1;
+    }
+
+    if (data_bits < 5U) {
+        data_bits = 5U;
+    }
+    if (data_bits > 8U) {
+        data_bits = 8U;
+    }
+
+    lcr = (uint8_t)(data_bits - 5U);                    /* WORDSZ1:0 */
+    if (stop_bits == 2U) {
+        lcr |= 0x04U;                                   /* STOPBIT */
+    }
+    if (parity != AXK_CH9438_PARITY_NONE) {
+        lcr |= 0x08U;                                   /* PAREN */
+        if (parity == AXK_CH9438_PARITY_EVEN) {
+            lcr |= 0x10U;                               /* PARMODE0：1=偶 */
+        }
+    }
+
+    /* DLAB=1 写波特率分频 */
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR), (uint8_t)(lcr | 0x80U));
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_DLL), (uint8_t)(div & 0xFFU));
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_DLM), (uint8_t)((div >> 8) & 0xFFU));
+
+    /* DLAB=0，帧格式 */
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR), lcr);
+
+    /* FIFO 使能 + 清空收发 FIFO */
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_FCR), 0x07U);
+
+    return 0;
+}
+
+int32_t axk_ch9438_uart_write(uint8_t port, const uint8_t *data, uint32_t len)
+{
+    if ((port >= AXK_CH9438_PORTS) || (data == NULL)) {
+        return -1;
+    }
+
+    for (uint32_t i = 0U; i < len; i++) {
+        uint8_t lsr = 0U;
+        uint32_t retry = 0U;
+
+        do {
+            (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LSR), &lsr);
+            retry++;
+        } while (((lsr & AXK_CH9438_SP_LSR_THRE) == 0U) && (retry < 10000U));
+
+        if ((lsr & AXK_CH9438_SP_LSR_THRE) == 0U) {
+            return (int32_t)i;
+        }
+
+        (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_THR), data[i]);
+    }
+
+    return (int32_t)len;
+}
+
+int32_t axk_ch9438_uart_read(uint8_t port, uint8_t *data, uint32_t len)
+{
+    uint32_t got = 0U;
+
+    if ((port >= AXK_CH9438_PORTS) || (data == NULL)) {
+        return -1;
+    }
+
+    for (uint32_t i = 0U; i < len; i++) {
+        uint8_t lsr = 0U;
+
+        (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LSR), &lsr);
+        if ((lsr & 0x01U) == 0U) { /* DATARDY */
+            break;
+        }
+        (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_THR), &data[got]);
+        got++;
+    }
+
+    return (int32_t)got;
+}
+
+int32_t axk_ch9438_fifo_count(uint8_t port, bool tx, uint16_t *cnt)
+{
+    uint8_t lo = 0U;
+    uint8_t hi = 0U;
+
+    if ((port >= AXK_CH9438_PORTS) || (cnt == NULL)) {
+        return -1;
+    }
+
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_FIFO_CTRL, (uint8_t)((tx ? 0x10U : 0x00U) | (port & 0x0FU)));
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_FIFO_CNT_L, &lo);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_FIFO_CNT_H, &hi);
+
+    *cnt = (uint16_t)(((uint16_t)hi << 8) | lo);
+    return 0;
+}
