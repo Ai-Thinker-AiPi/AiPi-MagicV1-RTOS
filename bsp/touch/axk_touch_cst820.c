@@ -42,6 +42,23 @@
 static struct bflb_device_s *s_axk_touch_i2c;
 static struct bflb_device_s *s_axk_touch_gpio;
 
+/** @brief 触摸 INT 触发标志：ISR 置位，LVGL 读回调消费 */
+static volatile bool s_axk_touch_irq;
+/** @brief 上一次上报是否为按下（按下期间需要持续读，才能抓到抬起） */
+static volatile bool s_axk_touch_pressed;
+
+/**
+ * @brief 触摸 INT 中断回调（IO43 下降沿）
+ *
+ * @param[in] pin 触发引脚
+ * @return void
+ */
+static void axk_touch_int_cb(uint8_t pin)
+{
+    (void)pin;
+    s_axk_touch_irq = true;
+}
+
 /**
  * @brief 把触摸复位脚驱到指定电平
  *
@@ -163,6 +180,11 @@ int32_t axk_touch_init(void)
     if (s_axk_touch_gpio != NULL) {
         bflb_gpio_init(s_axk_touch_gpio, AXK_TOUCH_PIN_RST, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
         bflb_gpio_init(s_axk_touch_gpio, AXK_TOUCH_PIN_INT, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+        /* INT 下降沿触发：有触摸才读 I2C，没触摸时完全不占用总线/CPU */
+        bflb_gpio_int_init(s_axk_touch_gpio, AXK_TOUCH_PIN_INT, GPIO_INT_TRIG_MODE_SYNC_FALLING_EDGE);
+        bflb_gpio_irq_attach(AXK_TOUCH_PIN_INT, axk_touch_int_cb);
+        bflb_gpio_int_clear(s_axk_touch_gpio, AXK_TOUCH_PIN_INT);
+        bflb_gpio_int_mask(s_axk_touch_gpio, AXK_TOUCH_PIN_INT, false);
 
         bflb_mtimer_delay_ms(AXK_TOUCH_POWER_ON_MS);
         axk_touch_pin_write(false);
@@ -252,7 +274,15 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
     (void)indev;
 
+    /* 无 INT、也没按住 → 直接报抬起，不碰 I2C（省总线与 CPU） */
+    if (!s_axk_touch_irq && !s_axk_touch_pressed) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    s_axk_touch_irq = false;
+
     if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
+        s_axk_touch_pressed = true;
         data->point.x = (int32_t)p.x;
         data->point.y = (int32_t)p.y;
         data->state = LV_INDEV_STATE_PRESSED;
@@ -262,6 +292,7 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
             AXK_LOGI("[touch] (%u,%u) points=%u", (unsigned)p.x, (unsigned)p.y, (unsigned)p.points);
         }
     } else {
+        s_axk_touch_pressed = false;
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }

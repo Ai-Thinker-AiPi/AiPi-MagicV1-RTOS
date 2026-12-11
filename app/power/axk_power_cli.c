@@ -18,6 +18,7 @@
 #include "task.h"
 
 #include "bflb_uart.h"
+#include "bl618dg_glb.h"
 #include "shell.h"
 
 #include "axk/common/axk_log.h"
@@ -283,6 +284,36 @@ static int cmd_led(int argc, char **argv)
     return 0;
 }
 
+/**
+ * @brief cpu 命令：降/升 CPU 主频（降温用，手动测试）
+ *
+ * @param[in] argc 参数个数
+ * @param[in] argv 参数（"320" 或 "106"/"low"）
+ * @return int 0
+ * @note BL618DG 只有 CPUPLL_DIV1(320 MHz) 与 DIV3(~106 MHz) 两档；
+ *       降频可能影响 DSI/外设时序，默认不动，请配合功耗实测使用。
+ */
+static int cmd_cpu(int argc, char **argv)
+{
+    uint32_t mhz;
+
+    if (argc < 2) {
+        AXK_LOGI("cpu <320|106>  (current: 320 MHz default)");
+        return 0;
+    }
+
+    mhz = (uint32_t)atoi(argv[1]);
+    if (mhz >= 300U) {
+        GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_CPUPLL_DIV1);
+        AXK_LOGI("cpu -> CPUPLL_DIV1 (320 MHz)");
+    } else {
+        GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_CPUPLL_DIV3);
+        AXK_LOGI("cpu -> CPUPLL_DIV3 (~106 MHz)");
+    }
+    return 0;
+}
+
+SHELL_CMD_EXPORT_ALIAS(cmd_cpu, cpu, "CPU clock: cpu 320 | cpu 106 (thermal test; may affect DSI timing)");
 SHELL_CMD_EXPORT_ALIAS(cmd_pwr, pwr, "Power board control (DDCP): list/mask/on/off/all/none/read/seq/scan/raw");
 SHELL_CMD_EXPORT_ALIAS(cmd_led, led, "WS2812 ring: led <r> <g> <b> | led off");
 
