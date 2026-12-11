@@ -67,11 +67,15 @@ static int axk_rtc_init(void)
 
     /* 不再驱动任何电源脚：网表里 IO32 为空闲脚，BM8563 由 VBAT 纽扣电池维持 */
 
+    axk_i2c1_bus_recover();
+
     bflb_gpio_init(gpio, AXK_RTC_SCL_PIN,
                    GPIO_FUNC_I2C1 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_gpio_init(gpio, AXK_RTC_SDA_PIN,
                    GPIO_FUNC_I2C1 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_i2c_init(s_axk_rtc_i2c, 100000U);
+    /* 总线刚初始化时第一笔传输常失败（外设/上拉尚未稳定），给一点建立时间 */
+    bflb_mtimer_delay_ms(5U);
     s_axk_rtc_inited = 1U;
     return 0;
 }
@@ -101,14 +105,18 @@ static int axk_rtc_read_raw(uint8_t *buf)
     msgs[1].length = 7U;
 
     if (axk_i2c1_bus_lock(AXK_I2C1_PRIO_LOW) != 0) {
-        return -1; /* 总线被触摸占用：跳过本次，RTC 秒级更新丢一拍无影响 */
+        AXK_LOGW("[rtc] bus busy");
+        return -1;
     }
 
     {
-        int ret = (bflb_i2c_transfer(s_axk_rtc_i2c, msgs, 2) == 0) ? 0 : -1;
+        int rc = bflb_i2c_transfer(s_axk_rtc_i2c, msgs, 2);
 
         axk_i2c1_bus_unlock();
-        return ret;
+        if (rc != 0) {
+            AXK_LOGW("[rtc] xfer rc=%d", rc);
+        }
+        return (rc == 0) ? 0 : -1;
     }
 }
 
@@ -195,8 +203,21 @@ int axk_rtc_read(axk_rtc_time_t *tm)
 int axk_rtc_probe(void)
 {
     axk_rtc_time_t tm;
+    bool ok = false;
 
-    if (axk_rtc_read(&tm) != 0) {
+    /* 重试：总线刚初始化时第一笔传输可能失败，不代表芯片不在 */
+    for (uint32_t attempt = 0U; attempt < 10U; attempt++) {
+        if (axk_rtc_read(&tm) == 0) {
+            ok = true;
+            if (attempt > 0U) {
+                AXK_LOGW("[rtc] found after %u retries", (unsigned)attempt);
+            }
+            break;
+        }
+        bflb_mtimer_delay_ms(50U);
+    }
+
+    if (!ok) {
         AXK_LOGE("[rtc] BM8563 not found at 0x%02x", AXK_RTC_I2C_ADDR);
         return -1;
     }
@@ -211,3 +232,4 @@ int axk_rtc_probe(void)
              tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second, tm.wday, tm.vl);
     return 0;
 }
+

@@ -27,6 +27,13 @@ typedef enum {
 int32_t axk_i2c1_bus_init(void);
 
 /**
+ * @brief 总线恢复：9 个 SCL 脉冲 + STOP，用于从机把 SDA 拉住导致超时的场景
+ *
+ * @return void
+ */
+void axk_i2c1_bus_recover(void);
+
+/**
  * @brief 获取总线
  *
  * @param[in] prio 优先级：触摸会重试等待，低优先级拿不到直接失败

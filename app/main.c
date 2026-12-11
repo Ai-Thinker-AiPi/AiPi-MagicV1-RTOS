@@ -144,6 +144,10 @@ static void axk_display_init_task(void *arg)
         return;
     }
 
+    /* 面板上电完成后再探测 I2C1 上的外设（RTC/IMU 的供电与上拉来自开关 3V3） */
+    (void)axk_rtc_probe();
+    (void)axk_imu_probe();
+
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");
         vTaskDelete(NULL);
@@ -231,8 +235,7 @@ static int32_t run_os_boot_task(void *arg)
 
     AXK_LOGI("[os] scheduler running, osal checks done");
     (void)axk_osal_selftest_run();
-    (void)axk_rtc_probe();
-    (void)axk_imu_probe();
+    /* RTC/IMU 探测移到显示任务里：面板上电（IO32 开关 3V3）之后 I2C1 才可靠 */
 
     /* CH9438：SPI 转 8 路串口（Hub 板 SPI2TTL），探测版本并配置串口 0 */
     if (axk_ch9438_init() == 0) {

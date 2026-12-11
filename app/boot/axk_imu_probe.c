@@ -12,8 +12,8 @@
 #include "axk/common/axk_log.h"
 #include "axk_imu.h"
 
-#define AXK_IMU_ADDR_PRIMARY   0x18U
-#define AXK_IMU_ADDR_ALT       0x19U
+#define AXK_IMU_ADDR_PRIMARY   0x19U /* 本板实测 SC7A20 在 0x19（WHO=0x11） */
+#define AXK_IMU_ADDR_ALT       0x18U
 #define AXK_IMU_REG_WHO_AM_I   0x0FU
 #define AXK_IMU_REG_CTRL1      0x20U
 #define AXK_IMU_REG_CTRL4      0x23U
@@ -78,10 +78,21 @@ int axk_imu_probe(void)
         return -1;
     }
 
-    s_axk_imu_addr = AXK_IMU_ADDR_PRIMARY;
-    if (axk_imu_read_regs(AXK_IMU_REG_WHO_AM_I, &who, 1U) != 0) {
+    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
+        s_axk_imu_addr = AXK_IMU_ADDR_PRIMARY;
+        if (axk_imu_read_regs(AXK_IMU_REG_WHO_AM_I, &who, 1U) == 0) {
+            break;
+        }
         s_axk_imu_addr = AXK_IMU_ADDR_ALT;
-        if (axk_imu_read_regs(AXK_IMU_REG_WHO_AM_I, &who, 1U) != 0) {
+        if (axk_imu_read_regs(AXK_IMU_REG_WHO_AM_I, &who, 1U) == 0) {
+            break;
+        }
+        bflb_mtimer_delay_ms(10U);
+        who = 0U;
+    }
+
+    if (who == 0U) {
+        {
             AXK_LOGE("[imu] SC7A20 not found");
             return -1;
         }
