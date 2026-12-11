@@ -99,7 +99,7 @@
  *====================*/
 
  /** Default display refresh, input device read and animation step period. */
-#define LV_DEF_REFR_PERIOD  16     /**< [ms] 降功耗：静态界面基本不刷，交互时 ~60 Hz */
+#define LV_DEF_REFR_PERIOD  4      /**< [ms] 250 Hz 上限（实测约 240 fps）；省电由运行时按状态调低 */
 
 /** Default Dots Per Inch. Used to initialize default sizes such as widgets sized, style paddings.
  * (Not so important, you can adjust it to modify default sizes and spaces.) */

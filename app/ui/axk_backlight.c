@@ -32,6 +32,11 @@
 /** @brief 唤醒判定：空闲小于该值认为刚被触摸 */
 #define AXK_BL_WAKE_MS       800U
 
+/** @brief 各状态下的 LVGL 刷新周期（ms）：交互要 240 fps，暗屏/熄屏时不必 */
+#define AXK_BL_REFR_ACTIVE_MS 4U
+#define AXK_BL_REFR_DIM_MS    33U
+#define AXK_BL_REFR_OFF_MS    100U
+
 /** @brief 休眠等级 */
 typedef enum {
     AXK_BL_STATE_ACTIVE = 0, /**< 活跃：最亮 */
@@ -44,16 +49,27 @@ static volatile bool s_bl_auto = true;
 static volatile uint8_t s_bl_level = AXK_BL_BRIGHT;
 /** @brief 当前休眠等级 */
 static volatile axk_bl_state_t s_bl_state = AXK_BL_STATE_ACTIVE;
-/** @brief 渐变参数：8 级 × 25 ms ≈ 200 ms（渐亮/渐暗共用） */
-#define AXK_BL_RAMP_STEP   45U
-#define AXK_BL_RAMP_PERIOD 25U
-static volatile bool s_ramp_active;
-static volatile uint8_t s_ramp_level;
-static volatile uint8_t s_ramp_target;
-static lv_timer_t *s_ramp_timer;
+/** @brief 渐变时长：用户要求 200 ms 内亮起/暗下 */
+#define AXK_BL_FADE_MS 200U
 
-/** @brief 渐变到目标亮度（前置声明：定时器回调里会用到） */
-static void axk_bl_ramp_to(uint8_t target);
+/** @brief 调暗时黑幕的目标不透明度（模拟 60/255 的观感） */
+#define AXK_BL_DIM_OPA 178U
+
+/** @brief 黑幕对象（LVGL 顶层），用于 240 fps 平滑渐变 */
+static lv_obj_t *s_fade;
+/** @brief 当前黑幕不透明度 0..255 */
+static volatile uint16_t s_fade_opa;
+/** @brief 目标休眠等级（动画结束后落地） */
+static volatile axk_bl_state_t s_bl_target_state;
+
+/** @brief 黑幕对象（前置声明） */
+static lv_obj_t *axk_bl_fade_obj(void);
+
+/** @brief 黑幕渐变（前置声明） */
+static void axk_bl_fade_start(uint16_t from, uint16_t to);
+
+/** @brief 按休眠等级设置 LVGL 刷新周期（前置声明） */
+static void axk_bl_set_refr(uint32_t ms);
 /** @brief 手动请求的亮度（由 LVGL 定时器消费） */
 static volatile uint8_t s_bl_pending = AXK_BL_BRIGHT;
 static volatile bool s_bl_has_pending;
@@ -94,7 +110,7 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         return;
     }
 
-    /* 唤醒优先：只要刚有触摸，直接回到活跃档 */
+    /* 唤醒优先：刚有触摸 → 立刻回亮（用黑幕淡出，200 ms 内完成） */
     if (idle < AXK_BL_WAKE_MS) {
         bool was_dark = (s_bl_state >= AXK_BL_STATE_OFF);
 
@@ -102,95 +118,41 @@ static void axk_bl_timer_cb(lv_timer_t *t)
             (void)axk_lcd_panel_reenable();
             AXK_LOGI("[bl] wake from sleep");
         }
-        s_bl_state = AXK_BL_STATE_ACTIVE;
         if (was_dark) {
-            s_ramp_level = 0U;
-            (void)axk_lcd_set_brightness(0U);
-            axk_bl_ramp_to(AXK_BL_BRIGHT); /* 渐亮，避免突然全亮刺眼 */
+            /* 面板先给到最亮，再让黑幕淡出：观感是"从黑缓缓亮起"，200 ms 内完成 */
+            (void)axk_lcd_set_brightness(AXK_BL_BRIGHT);
+            s_bl_level = AXK_BL_BRIGHT;
+            s_bl_target_state = AXK_BL_STATE_ACTIVE;
+            s_bl_state = AXK_BL_STATE_ACTIVE;
+            axk_bl_fade_start(s_fade_opa, 0U);
+            AXK_LOGI("[bl] wake fade-in (%ums)", (unsigned)AXK_BL_FADE_MS);
         } else {
+            s_bl_target_state = AXK_BL_STATE_ACTIVE;
+            s_bl_state = AXK_BL_STATE_ACTIVE;
             axk_bl_apply(AXK_BL_BRIGHT);
+            axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS);
         }
         return;
     }
 
     if ((idle >= AXK_BL_IDLE_SLEEP_MS) && (s_bl_state < AXK_BL_STATE_SLEEP)) {
+        s_bl_target_state = AXK_BL_STATE_SLEEP;
+        s_bl_state = AXK_BL_STATE_SLEEP;
         if (axk_lcd_panel_sleep() == 0) {
-            s_bl_state = AXK_BL_STATE_SLEEP;
             s_bl_level = 0U;
             AXK_LOGI("[bl] sleep (panel off + sleep in)");
         }
     } else if ((idle >= AXK_BL_IDLE_OFF_MS) && (s_bl_state < AXK_BL_STATE_OFF)) {
-        s_bl_state = AXK_BL_STATE_OFF;
-        axk_bl_ramp_to(0U); /* 渐暗到全黑，不要"啪"一下黑掉 */
-        AXK_LOGI("[bl] off (fade to 0)");
+        s_bl_target_state = AXK_BL_STATE_OFF;
+        axk_bl_fade_start(s_fade_opa, 255U); /* 200 ms 渐暗到全黑 */
+        AXK_LOGI("[bl] off fade-out (%ums)", (unsigned)AXK_BL_FADE_MS);
     } else if ((idle >= AXK_BL_IDLE_DIM_MS) && (s_bl_state < AXK_BL_STATE_DIM)) {
-        s_bl_state = AXK_BL_STATE_DIM;
-        axk_bl_ramp_to(AXK_BL_DIM);
-        AXK_LOGI("[bl] dim (fade to %u)", (unsigned)AXK_BL_DIM);
+        s_bl_target_state = AXK_BL_STATE_DIM;
+        axk_bl_fade_start(s_fade_opa, AXK_BL_DIM_OPA);
+        AXK_LOGI("[bl] dim fade (%ums)", (unsigned)AXK_BL_FADE_MS);
     } else {
         /* 保持当前等级 */
     }
-}
-
-/**
- * @brief 渐亮定时器：逐级把亮度从 0 提到最亮
- *
- * @param[in] t 定时器
- * @return void
- */
-static void axk_bl_ramp_cb(lv_timer_t *t)
-{
-    int32_t cur = (int32_t)s_ramp_level;
-    int32_t tgt = (int32_t)s_ramp_target;
-
-    (void)t;
-
-    if (!s_ramp_active) {
-        lv_timer_pause(s_ramp_timer);
-        return;
-    }
-
-    /* 双向渐变：向目标靠拢，跨过就停在目标值 */
-    if (cur < tgt) {
-        cur += (int32_t)AXK_BL_RAMP_STEP;
-        if (cur > tgt) {
-            cur = tgt;
-        }
-    } else if (cur > tgt) {
-        cur -= (int32_t)AXK_BL_RAMP_STEP;
-        if (cur < tgt) {
-            cur = tgt;
-        }
-    } else {
-        s_ramp_active = false;
-        lv_timer_pause(s_ramp_timer);
-        return;
-    }
-
-    s_ramp_level = (uint8_t)cur;
-    axk_bl_apply(s_ramp_level);
-
-    if (s_ramp_level == s_ramp_target) {
-        s_ramp_active = false;
-        lv_timer_pause(s_ramp_timer);
-    }
-}
-
-/**
- * @brief 渐亮启动（熄屏/深睡唤醒时用）
- *
- * @return void
- */
-static void axk_bl_ramp_to(uint8_t target)
-{
-    if (s_ramp_timer == NULL) {
-        axk_bl_apply(target);
-        return;
-    }
-    s_ramp_target = target;
-    s_ramp_active = true;
-    lv_timer_set_period(s_ramp_timer, AXK_BL_RAMP_PERIOD);
-    lv_timer_resume(s_ramp_timer);
 }
 
 /**
@@ -267,6 +229,125 @@ static int cmd_bl(int argc, char **argv)
 
 SHELL_CMD_EXPORT_ALIAS(cmd_bl, bl, "Panel brightness: bl <0-255> | bl auto on|off | bl status");
 
+
+/**
+ * @brief 按休眠等级设置 LVGL 刷新周期
+ *
+ * @param[in] ms 周期毫秒
+ * @return void
+ */
+static void axk_bl_set_refr(uint32_t ms)
+{
+    lv_display_t *disp = lv_display_get_default();
+    lv_timer_t *t;
+
+    if (disp == NULL) {
+        return;
+    }
+    t = lv_display_get_refr_timer(disp);
+    if (t != NULL) {
+        lv_timer_set_period(t, ms);
+    }
+}
+
+/**
+ * @brief 创建/复用全屏黑幕（顶层，不接收点击）
+ *
+ * @return lv_obj_t* 黑幕对象，失败返回 NULL
+ */
+static lv_obj_t *axk_bl_fade_obj(void)
+{
+    if (s_fade != NULL) {
+        return s_fade;
+    }
+    s_fade = lv_obj_create(lv_layer_top());
+    if (s_fade == NULL) {
+        return NULL;
+    }
+    lv_obj_remove_style_all(s_fade);
+    lv_obj_set_size(s_fade, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_fade, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_fade, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(s_fade, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    s_fade_opa = 0U;
+    return s_fade;
+}
+
+/**
+ * @brief 黑幕动画执行回调
+ *
+ * @param[in] obj 黑幕对象
+ * @param[in] v   当前不透明度 0..255
+ * @return void
+ */
+static void axk_bl_fade_exec(void *obj, int32_t v)
+{
+    uint16_t opa = (uint16_t)((v < 0) ? 0 : ((v > 255) ? 255 : v));
+
+    s_fade_opa = opa;
+    lv_obj_set_style_bg_opa((lv_obj_t *)obj, (lv_opa_t)opa, 0);
+}
+
+/**
+ * @brief 黑幕动画结束：落地目标状态（此时才写面板亮度）
+ *
+ * @param[in] a 动画对象
+ * @return void
+ */
+static void axk_bl_fade_done(lv_anim_t *a)
+{
+    axk_bl_state_t st = s_bl_target_state;
+
+    (void)a;
+
+    switch (st) {
+    case AXK_BL_STATE_DIM:
+        axk_bl_apply(AXK_BL_DIM);
+        lv_obj_set_style_bg_opa(s_fade, LV_OPA_TRANSP, 0);
+        s_fade_opa = 0U;
+        axk_bl_set_refr(AXK_BL_REFR_DIM_MS);
+        break;
+    case AXK_BL_STATE_OFF:
+        axk_bl_apply(0U);
+        axk_bl_set_refr(AXK_BL_REFR_OFF_MS);
+        break;
+    case AXK_BL_STATE_ACTIVE:
+        axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS);
+        break;
+    default:
+        break;
+    }
+    s_bl_state = st;
+}
+
+/**
+ * @brief 启动黑幕渐变（200 ms，纯渲染，240 fps 下平滑无台阶）
+ *
+ * @param[in] from 起始不透明度
+ * @param[in] to   目标不透明度
+ * @return void
+ */
+static void axk_bl_fade_start(uint16_t from, uint16_t to)
+{
+    lv_obj_t *obj = axk_bl_fade_obj();
+    lv_anim_t a;
+
+    if (obj == NULL) {
+        return;
+    }
+
+    axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS); /* 动画期间用高刷，避免台阶 */
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, obj);
+    lv_anim_set_values(&a, (int32_t)from, (int32_t)to);
+    lv_anim_set_time(&a, AXK_BL_FADE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, axk_bl_fade_exec);
+    lv_anim_set_completed_cb(&a, axk_bl_fade_done);
+    (void)lv_anim_start(&a);
+}
+
 int32_t axk_backlight_start(void)
 {
     if (lv_timer_create(axk_bl_timer_cb, 300U, NULL) == NULL) {
@@ -275,11 +356,7 @@ int32_t axk_backlight_start(void)
     if (lv_timer_create(axk_bl_req_timer_cb, 100U, NULL) == NULL) {
         return -1;
     }
-    s_ramp_timer = lv_timer_create(axk_bl_ramp_cb, AXK_BL_RAMP_PERIOD, NULL);
-    if (s_ramp_timer == NULL) {
-        return -1;
-    }
-    lv_timer_pause(s_ramp_timer); /* 只在唤醒时跑 */
+    (void)axk_bl_fade_obj(); /* 提前建好黑幕，唤醒时零延迟 */
     AXK_LOGI("[bl] ready (auto dim after %u ms)", (unsigned)AXK_BL_IDLE_DIM_MS);
     return 0;
 }
