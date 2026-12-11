@@ -141,6 +141,18 @@ int32_t axk_lcd_base_enable(void)
     cfg.dcache_dis = false;
 
     ret = display_bl618dg_dpu_hw_layer_config(&s_axk_lcd_scanout.hw, DISPLAY_BL618DG_DPU_LAYER_BASE, &cfg);
+    if (ret == -EBUSY) {
+        /* 停/启 DSI 视频后 DPU 里的层配置仍在，再次 config 会被拒。
+         * 这不是错误：层已按同样参数在跑，当作"已使能"。
+         * 每次调亮度都会走这条路（渐亮 8 级），所以只打印一次。 */
+        static bool s_logged_once;
+
+        if (!s_logged_once) {
+            s_logged_once = true;
+            AXK_LOGI("[lcd] base layer already configured (EBUSY), treat as enabled");
+        }
+        return 0;
+    }
     if (ret != 0) {
         AXK_LOGE("[lcd] base config ret=%d", ret);
         return ret;
@@ -270,6 +282,27 @@ int32_t axk_lcd_set_brightness(uint8_t level)
     return ret;
 }
 
+int32_t axk_lcd_panel_sleep(void)
+{
+    int ret;
+
+    /* 先 Display Off(0x28) 再 Sleep In(0x10)，最后停 DSI 视频流省电。
+     * 注意：不要断 DSI_POWER_EN/VCI_EN——触摸的 TP_VDD 来自面板 FPC，
+     * 断电会导致触摸 INT 无法唤醒。 */
+    ret = display_io_write(&s_axk_lcd_io.base, 0x28U, NULL, 0U);
+    if (ret != 0) {
+        return ret;
+    }
+    ret = display_io_write(&s_axk_lcd_io.base, 0x10U, NULL, 0U);
+    if (ret != 0) {
+        return ret;
+    }
+    bflb_mtimer_delay_ms(120U);
+    /* 不停 DSI 视频流：停掉后 LVGL 每帧 flush 都会失败，画面与统计都会异常，
+     * 而面板 Sleep In 已能拿到绝大部分省电收益。 */
+    return 0;
+}
+
 int32_t axk_lcd_panel_reenable(void)
 {
     uint8_t brightness = 0xFFU;
@@ -284,6 +317,13 @@ int32_t axk_lcd_panel_reenable(void)
     ret = display_io_write(&s_axk_lcd_io.base, 0x29U, NULL, 0U); /* Display On */
     if (ret != 0) {
         return ret;
+    }
+
+    /* 视频流可能被深睡停掉了，重新拉起并交接 Base 层 */
+    if (!s_axk_lcd_dsi.hs_running) {
+        if (display_dsi_hs_start(&s_axk_lcd_dsi) == 0) {
+            (void)axk_lcd_base_enable();
+        }
     }
 
     return display_io_write(&s_axk_lcd_io.base, 0x51U, &brightness, 1U); /* 亮度拉满 */

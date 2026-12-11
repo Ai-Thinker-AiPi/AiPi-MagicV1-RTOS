@@ -130,6 +130,15 @@ int32_t axk_lcd_panel_reenable(void);
 int32_t axk_lcd_set_brightness(uint8_t level);
 
 /**
+ * @brief 面板深睡：Display Off(0x28) + Sleep In(0x10) + 停 DSI 视频流
+ *
+ * @return int32_t 0 成功；<0 驱动错误
+ * @note 触摸供电(TP_VDD)来自面板 FPC，这里不断电，保证 INT 可唤醒；
+ *       唤醒用 axk_lcd_panel_reenable()。
+ */
+int32_t axk_lcd_panel_sleep(void);
+
+/**
  * @brief 画非对称静态测试图案并启动乒乓（排查行级故障用）
  *
  * @return int32_t 0 成功；-1 首帧提交失败

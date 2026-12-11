@@ -22,14 +22,37 @@
 #include "axk_lcd_co5300.h"
 #include "axk_touch_cst820.h"
 
-/** @brief 最亮/最暗档位（0 是全黑，这里留一点余量便于观察） */
+/** @brief 各档亮度 */
 #define AXK_BL_BRIGHT 0xFFU
-#define AXK_BL_DIM    20U
-/** @brief 空闲多久后变暗 */
-#define AXK_BL_IDLE_DIM_MS 30000U
+#define AXK_BL_DIM    60U
+/** @brief 休眠分级（按空闲时长） */
+#define AXK_BL_IDLE_DIM_MS   30000U  /**< 30 s：调暗 */
+#define AXK_BL_IDLE_OFF_MS   90000U  /**< 90 s：熄屏（亮度 0） */
+#define AXK_BL_IDLE_SLEEP_MS 300000U /**< 300 s：面板 Sleep In */
+/** @brief 唤醒判定：空闲小于该值认为刚被触摸 */
+#define AXK_BL_WAKE_MS       800U
+
+/** @brief 休眠等级 */
+typedef enum {
+    AXK_BL_STATE_ACTIVE = 0, /**< 活跃：最亮 */
+    AXK_BL_STATE_DIM,        /**< 调暗 */
+    AXK_BL_STATE_OFF,        /**< 熄屏：亮度 0 */
+    AXK_BL_STATE_SLEEP,      /**< 深睡：面板 Display Off + Sleep In */
+} axk_bl_state_t;
 
 static volatile bool s_bl_auto = true;
 static volatile uint8_t s_bl_level = AXK_BL_BRIGHT;
+/** @brief 当前休眠等级 */
+static volatile axk_bl_state_t s_bl_state = AXK_BL_STATE_ACTIVE;
+/** @brief 渐亮参数：8 级 × 25 ms ≈ 200 ms，看得出渐变又不频繁停视频 */
+#define AXK_BL_RAMP_STEP   45U
+#define AXK_BL_RAMP_PERIOD 25U
+static volatile bool s_ramp_active;
+static volatile uint8_t s_ramp_level;
+static lv_timer_t *s_ramp_timer;
+
+/** @brief 渐亮启动（前置声明：定时器回调里会用到） */
+static void axk_bl_ramp_start(void);
 /** @brief 手动请求的亮度（由 LVGL 定时器消费） */
 static volatile uint8_t s_bl_pending = AXK_BL_BRIGHT;
 static volatile bool s_bl_has_pending;
@@ -62,16 +85,91 @@ static void axk_bl_apply(uint8_t level)
  */
 static void axk_bl_timer_cb(lv_timer_t *t)
 {
+    uint32_t idle = axk_touch_idle_ms();
+
     (void)t;
 
     if (!s_bl_auto) {
         return;
     }
-    if (axk_touch_idle_ms() >= AXK_BL_IDLE_DIM_MS) {
-        axk_bl_apply(AXK_BL_DIM);
-    } else {
-        axk_bl_apply(AXK_BL_BRIGHT);
+
+    /* 唤醒优先：只要刚有触摸，直接回到活跃档 */
+    if (idle < AXK_BL_WAKE_MS) {
+        bool was_dark = (s_bl_state >= AXK_BL_STATE_OFF);
+
+        if (s_bl_state == AXK_BL_STATE_SLEEP) {
+            (void)axk_lcd_panel_reenable();
+            AXK_LOGI("[bl] wake from sleep");
+        }
+        s_bl_state = AXK_BL_STATE_ACTIVE;
+        if (was_dark) {
+            axk_bl_ramp_start(); /* 渐亮，避免突然全亮刺眼 */
+        } else {
+            axk_bl_apply(AXK_BL_BRIGHT);
+        }
+        return;
     }
+
+    if ((idle >= AXK_BL_IDLE_SLEEP_MS) && (s_bl_state < AXK_BL_STATE_SLEEP)) {
+        if (axk_lcd_panel_sleep() == 0) {
+            s_bl_state = AXK_BL_STATE_SLEEP;
+            s_bl_level = 0U;
+            AXK_LOGI("[bl] sleep (panel off + sleep in)");
+        }
+    } else if ((idle >= AXK_BL_IDLE_OFF_MS) && (s_bl_state < AXK_BL_STATE_OFF)) {
+        s_bl_state = AXK_BL_STATE_OFF;
+        axk_bl_apply(0U); /* 亮度 0：AMOLED 全黑 */
+        AXK_LOGI("[bl] off (brightness 0)");
+    } else if ((idle >= AXK_BL_IDLE_DIM_MS) && (s_bl_state < AXK_BL_STATE_DIM)) {
+        s_bl_state = AXK_BL_STATE_DIM;
+        axk_bl_apply(AXK_BL_DIM);
+        AXK_LOGI("[bl] dim (%u)", (unsigned)AXK_BL_DIM);
+    } else {
+        /* 保持当前等级 */
+    }
+}
+
+/**
+ * @brief 渐亮定时器：逐级把亮度从 0 提到最亮
+ *
+ * @param[in] t 定时器
+ * @return void
+ */
+static void axk_bl_ramp_cb(lv_timer_t *t)
+{
+    uint32_t next = (uint32_t)s_ramp_level + AXK_BL_RAMP_STEP;
+
+    (void)t;
+
+    if (!s_ramp_active) {
+        lv_timer_pause(s_ramp_timer);
+        return;
+    }
+    if (next >= AXK_BL_BRIGHT) {
+        next = AXK_BL_BRIGHT;
+        s_ramp_active = false;
+        lv_timer_pause(s_ramp_timer);
+    }
+    s_ramp_level = (uint8_t)next;
+    axk_bl_apply(s_ramp_level);
+}
+
+/**
+ * @brief 渐亮启动（熄屏/深睡唤醒时用）
+ *
+ * @return void
+ */
+static void axk_bl_ramp_start(void)
+{
+    if (s_ramp_timer == NULL) {
+        axk_bl_apply(AXK_BL_BRIGHT);
+        return;
+    }
+    s_ramp_level = 0U;
+    s_ramp_active = true;
+    axk_bl_apply(0U);
+    lv_timer_set_period(s_ramp_timer, AXK_BL_RAMP_PERIOD);
+    lv_timer_resume(s_ramp_timer);
 }
 
 /**
@@ -118,8 +216,10 @@ static int cmd_bl(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "status") == 0) {
-        AXK_LOGI("bl: level=%u auto=%s idle=%ums", (unsigned)s_bl_level, s_bl_auto ? "on" : "off",
-                 (unsigned)axk_touch_idle_ms());
+        static const char *const names[] = { "active", "dim", "off", "sleep" };
+
+        AXK_LOGI("bl: level=%u auto=%s idle=%ums state=%s", (unsigned)s_bl_level, s_bl_auto ? "on" : "off",
+                 (unsigned)axk_touch_idle_ms(), names[(uint32_t)s_bl_state & 3U]);
         return 0;
     }
 
@@ -154,6 +254,11 @@ int32_t axk_backlight_start(void)
     if (lv_timer_create(axk_bl_req_timer_cb, 100U, NULL) == NULL) {
         return -1;
     }
+    s_ramp_timer = lv_timer_create(axk_bl_ramp_cb, AXK_BL_RAMP_PERIOD, NULL);
+    if (s_ramp_timer == NULL) {
+        return -1;
+    }
+    lv_timer_pause(s_ramp_timer); /* 只在唤醒时跑 */
     AXK_LOGI("[bl] ready (auto dim after %u ms)", (unsigned)AXK_BL_IDLE_DIM_MS);
     return 0;
 }
