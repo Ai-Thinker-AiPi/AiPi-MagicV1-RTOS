@@ -40,6 +40,7 @@
 #include "axk_ch9438.h"
 #include "axk_wifi.h"
 #include "axk_power_test.h"
+#include "axk_power_local_plugin.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -254,6 +255,17 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
 
     /* DDCP：插件总线（MCP over UART）运行时；握手失败只影响 DDCP 自身 */
+    /* 本机插件替身 + 软件回环：仅用于无 Power 板时自测（默认关闭，走真实 UART2） */
+#if defined(AXK_POWER_LOOPBACK_SELFTEST) && (AXK_POWER_LOOPBACK_SELFTEST == 1)
+    (void)axk_power_local_plugin_start();
+#else
+    /* 真实链路：DDCP 运行时自己不开通道，UART2 的引脚/波特率必须在这里初始化 */
+    if (g_axk_port->chan_open((uint8_t)AXK_CHAN_PLUGIN, 115200U) != AXK_OK) {
+        AXK_LOGE("[ddcp] plugin channel open failed (uart2)");
+    } else {
+        AXK_LOGI("[ddcp] plugin channel open (uart2 @115200)");
+    }
+#endif
     (void)axk_power_test_start(); /* Power 板联调：等 DDCP 就绪后周期调用 power.* */
 
     if (axk_ddcp_app_start() != AXK_OK) {
@@ -322,6 +334,16 @@ static int32_t run_os_boot_task(void *arg)
             (void)axk_ch9438_uart_write(1U, (const uint8_t *)msg, sizeof(msg) - 1U);
             if (axk_ch9438_fifo_count(1U, false, &rx_cnt) == 0) {
                 AXK_LOGI("[ch9438] uart1 tx done, rx_fifo=%u", (unsigned)rx_cnt);
+            }
+        }
+
+        if ((tick % 100U) == 0U) { /* 5 s：DDCP 链路诊断（收字节数增长说明 UART2 上有数据） */
+            uint32_t caps = 0U;
+            uint8_t ready = 0U;
+            uint32_t rx = 0U;
+
+            if (axk_ddcp_app_status(&caps, &ready, &rx) == 0) {
+                AXK_LOGI("[ddcp] ready=%u caps=%u rx=%u", (unsigned)ready, (unsigned)caps, (unsigned)rx);
             }
         }
 

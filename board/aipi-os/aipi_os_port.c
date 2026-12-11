@@ -20,14 +20,83 @@
 #include "bl618dg_glb.h"
 
 #include "axk/platform/axk_port.h"
+#include "axk/common/axk_log.h"
 
-/** 插件总线 UART2 引脚（见 docs/board.md） */
-#define AXK_PORT_PLUGIN_TX_PIN 13U
-#define AXK_PORT_PLUGIN_RX_PIN 14U
+/** 插件总线 UART2 引脚（见 docs/board.md）
+ *  @note 与对端是交叉接线：Core 的 EXT_TX 网络接对端 EXT_RX，
+ *        因此 Core 侧 IO14 作 TX、IO13 作 RX（原为 13=TX,14=RX，实测接反）。 */
+#define AXK_PORT_PLUGIN_TX_PIN 14U
+#define AXK_PORT_PLUGIN_RX_PIN 13U
 /** 插件总线默认波特率 */
 #define AXK_PORT_PLUGIN_BAUD   115200U
 
 static struct bflb_device_s *s_axk_plugin_uart;
+
+/* 调试用软件回环：把插件通道的收发改成本机内存环路（不接外部插件时自测 DDCP） */
+#define AXK_PORT_LOOP_RING 1024U
+static volatile bool s_axk_plugin_loopback;
+
+/* 两个方向的环：设备→插件、插件→设备。分开才不会互相抢字节。 */
+static uint8_t s_axk_loop_d2p[AXK_PORT_LOOP_RING];
+static volatile uint32_t s_axk_d2p_head;
+static volatile uint32_t s_axk_d2p_tail;
+static uint8_t s_axk_loop_p2d[AXK_PORT_LOOP_RING];
+static volatile uint32_t s_axk_p2d_head;
+static volatile uint32_t s_axk_p2d_tail;
+
+void axk_port_plugin_loopback(bool on)
+{
+    s_axk_plugin_loopback = on;
+    s_axk_d2p_head = 0U;
+    s_axk_d2p_tail = 0U;
+    s_axk_p2d_head = 0U;
+    s_axk_p2d_tail = 0U;
+}
+
+static int32_t axk_port_loop_push(uint8_t *ring, volatile uint32_t *head, volatile uint32_t *tail,
+                                  const uint8_t *buf, uint16_t len)
+{
+    uint16_t i;
+
+    for (i = 0U; i < len; i++) {
+        uint32_t next = (*head + 1U) % AXK_PORT_LOOP_RING;
+
+        if (next == *tail) {
+            break;
+        }
+        ring[*head] = buf[i];
+        *head = next;
+    }
+    return (int32_t)i;
+}
+
+static int32_t axk_port_loop_pop(uint8_t *ring, volatile uint32_t *head, volatile uint32_t *tail, uint8_t *buf,
+                                 uint16_t len)
+{
+    uint16_t n = 0U;
+
+    while ((n < len) && (*tail != *head)) {
+        buf[n++] = ring[*tail];
+        *tail = (*tail + 1U) % AXK_PORT_LOOP_RING;
+    }
+    return (int32_t)n;
+}
+
+int32_t axk_port_plugin_loopback_read_from_device(uint8_t *buf, uint16_t len)
+{
+    if (!s_axk_plugin_loopback) {
+        return 0;
+    }
+    return axk_port_loop_pop(s_axk_loop_d2p, &s_axk_d2p_head, &s_axk_d2p_tail, buf, len);
+}
+
+int32_t axk_port_plugin_loopback_write_from_plugin(const uint8_t *buf, uint16_t len)
+{
+    if (!s_axk_plugin_loopback) {
+        return -1;
+    }
+    return axk_port_loop_push(s_axk_loop_p2d, &s_axk_p2d_head, &s_axk_p2d_tail, buf, len);
+}
 
 /** @brief 1/9 单调时钟，单位微秒 */
 static uint64_t axk_port_now_us(void)
@@ -94,6 +163,19 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
         bflb_gpio_uart_init(gpio, AXK_PORT_PLUGIN_TX_PIN, GPIO_UART_FUNC_UART2_TX);
         bflb_gpio_uart_init(gpio, AXK_PORT_PLUGIN_RX_PIN, GPIO_UART_FUNC_UART2_RX);
 
+        /* 回读 UART 信号选择：sig = pin % 12，字段 10=UART2_TXD、11=UART2_RXD */
+        {
+            uint32_t cfg1 = getreg32(GLB_BASE + 0x154U);
+            uint32_t sig1 = (cfg1 >> ((AXK_PORT_PLUGIN_TX_PIN % 12U) * 4U)) & 0xFU;
+            uint32_t sig2 = (cfg1 >> ((AXK_PORT_PLUGIN_RX_PIN % 12U) * 4U)) & 0xFU;
+
+            AXK_LOGI("[uart2] IO%u(tx) sig%u=%u  IO%u(rx) sig%u=%u  idle tx=%d rx=%d",
+                     (unsigned)AXK_PORT_PLUGIN_TX_PIN, (unsigned)(AXK_PORT_PLUGIN_TX_PIN % 12U), (unsigned)sig1,
+                     (unsigned)AXK_PORT_PLUGIN_RX_PIN, (unsigned)(AXK_PORT_PLUGIN_RX_PIN % 12U), (unsigned)sig2,
+                     (int)bflb_gpio_read(gpio, AXK_PORT_PLUGIN_TX_PIN),
+                     (int)bflb_gpio_read(gpio, AXK_PORT_PLUGIN_RX_PIN));
+        }
+
         (void)memset(&cfg, 0, sizeof(cfg));
         cfg.baudrate = (baud == 0U) ? AXK_PORT_PLUGIN_BAUD : baud;
         cfg.direction = UART_DIRECTION_TXRX;
@@ -119,6 +201,12 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
         return AXK_OK;
     }
 
+    if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && s_axk_plugin_loopback) {
+        return (axk_port_loop_push(s_axk_loop_d2p, &s_axk_d2p_head, &s_axk_d2p_tail, buf, len) == (int32_t)len)
+                   ? AXK_OK
+                   : AXK_ERROR;
+    }
+
     if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && (s_axk_plugin_uart != NULL)) {
         return (bflb_uart_put_block(s_axk_plugin_uart, (uint8_t *)buf, len) >= 0) ? AXK_OK : AXK_ERROR;
     }
@@ -137,6 +225,10 @@ static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
     if (chan == (uint8_t)AXK_CHAN_LOG) {
         return 0;
     }
+    if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && s_axk_plugin_loopback) {
+        return axk_port_loop_pop(s_axk_loop_p2d, &s_axk_p2d_head, &s_axk_p2d_tail, buf, len);
+    }
+
     if ((chan != (uint8_t)AXK_CHAN_PLUGIN) || (s_axk_plugin_uart == NULL)) {
         return AXK_ERROR;
     }
