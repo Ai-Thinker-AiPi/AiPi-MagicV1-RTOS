@@ -21,6 +21,9 @@
 static char s_axk_wifi_ssid_24g[MGMR_SSID_LEN + 1U];
 static char s_axk_wifi_ssid_5g[MGMR_SSID_LEN + 1U];
 static char s_axk_wifi_ssid[MGMR_SSID_LEN + 1U]; /* 本次尝试使用的 SSID */
+
+/** @brief 2.4G BSSID（该 AP 是中继/扩展器，按 SSID 定向扫描找不到，需锁 BSSID） */
+#define AXK_WIFI_BSSID_24G "EE:26:CA:96:C5:E8"
 static char s_axk_wifi_key[MGMR_KEY_LEN + 1U];
 static volatile bool s_axk_wifi_ip;
 static volatile bool s_axk_wifi_connecting;
@@ -71,6 +74,22 @@ static void axk_wifi_task(void *arg)
             memset(&scan, 0, sizeof(scan));
             (void)wifi_mgmr_sta_scan(&scan);
             vTaskDelay(pdMS_TO_TICKS(30000));
+        }
+    }
+
+    /* 定向扫描一次目标 SSID 并打印列表（bring-up 诊断：确认加密方式/PMF/信道） */
+    {
+        wifi_mgmr_scan_params_t scan = { 0 };
+        const char *probe_ssid = (s_axk_wifi_ssid_24g[0] != '\0') ? s_axk_wifi_ssid_24g : s_axk_wifi_ssid_5g;
+        uint8_t len = (uint8_t)strlen(probe_ssid);
+
+        if (len > 0U) {
+            memcpy(scan.ssid_array, probe_ssid, len);
+            scan.ssid_length = len;
+            AXK_LOGI("[wifi] scan for \"%s\"", probe_ssid);
+            (void)wifi_mgmr_sta_scan(&scan);
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            (void)wifi_mgmr_sta_scanlist();
         }
     }
 
@@ -133,14 +152,13 @@ static bool axk_wifi_begin(void)
     uint16_t freq = 0U;
     int32_t ret;
 
-    /* 频段决定用哪个 SSID（本路由器 2.4G/5G 是两个不同 SSID） */
+    /* 频段只用来选 SSID（本路由器 2.4G/5G 是两个不同 SSID）；
+     * 不锁信道：AP 的 2.4G 在 ch6、5G 在 ch149，锁首信道会直接扫不到 */
     memset(s_axk_wifi_ssid, 0, sizeof(s_axk_wifi_ssid));
     if (s_axk_wifi_band == 1U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_5g, sizeof(s_axk_wifi_ssid) - 1U);
-        freq = 5180U; /* 5G 首信道 36 */
     } else if (s_axk_wifi_band == 2U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_24g, sizeof(s_axk_wifi_ssid) - 1U);
-        freq = 2412U; /* 2.4G 首信道 1 */
     } else {
         /* 自动：优先 5G SSID，没有则用 2.4G */
         (void)strncpy(s_axk_wifi_ssid,
@@ -163,7 +181,10 @@ static bool axk_wifi_begin(void)
     s_axk_wifi_connecting = true;
     AXK_LOGI("[wifi] wifi_sta_connect \"%s\" freq=%u pmf=0 ...", s_axk_wifi_ssid, (unsigned)freq);
 
-    ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 0U, freq, freq, 1U);
+    /* 2.4G 锁 BSSID（中继节点不回定向探测）；5G 按 SSID 即可 */
+    ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key,
+                           (s_axk_wifi_band == 2U) ? AXK_WIFI_BSSID_24G : NULL,
+                           NULL, 0U, freq, freq, 1U);
     if (ret < 0) {
         AXK_LOGW("[wifi] wifi_sta_connect ret=%d, retry pmf=1", (int)ret);
         ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 1U, freq, freq, 1U);
