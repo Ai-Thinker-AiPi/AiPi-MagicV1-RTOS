@@ -118,6 +118,20 @@ static void on_timer_tick(void *arg)
     s_axk_timer_hits++;
 }
 
+/**
+ * @brief CH9438 接收回调：把收到的数据原样发回（回环测试）
+ *
+ * @param[in] port 串口号
+ * @param[in] data 数据
+ * @param[in] len  长度
+ * @return void
+ */
+static void axk_ch9438_echo_cb(uint8_t port, const uint8_t *data, uint32_t len)
+{
+    AXK_LOGI("[ch9438] rx uart%u %u bytes", (unsigned)port, (unsigned)len);
+    (void)axk_ch9438_uart_write(port, data, len);
+}
+
 /** @brief 显示初始化任务栈（字节）：display_init + lv_init + widgets demo 调用链较深 */
 #define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
 
@@ -250,6 +264,14 @@ static int32_t run_os_boot_task(void *arg)
             (void)axk_ch9438_uart_pins_enable(1U);
             (void)axk_ch9438_uart_config(1U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
             AXK_LOGI("[ch9438] uart0/uart1 configured 115200 8N1");
+
+            /* 中断接收：UART1 收到的数据回显出去，并计数 */
+            if (axk_ch9438_rx_start(axk_ch9438_echo_cb) == 0) {
+                (void)axk_ch9438_rx_enable(1U, true);
+                AXK_LOGI("[ch9438] rx irq started, echo on uart1 (waiting for external data)");
+            } else {
+                AXK_LOGE("[ch9438] rx irq start failed");
+            }
         } else {
             AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
             axk_ch9438_debug_dump();
@@ -288,6 +310,15 @@ static int32_t run_os_boot_task(void *arg)
             if (axk_ch9438_fifo_count(1U, false, &rx_cnt) == 0) {
                 AXK_LOGI("[ch9438] uart1 tx done, rx_fifo=%u", (unsigned)rx_cnt);
             }
+        }
+
+        if ((tick % 100U) == 0U) { /* 5 s：CH9438 中断接收统计 */
+            uint32_t irq = 0U;
+            uint32_t b0 = 0U;
+            uint32_t b1 = 0U;
+
+            axk_ch9438_rx_stats(&irq, &b0, &b1);
+            AXK_LOGI("[ch9438] irq=%u rx0=%u rx1=%u", (unsigned)irq, (unsigned)b0, (unsigned)b1);
         }
 
         if ((tick % 200U) == 0U) { /* 10 s：复查 CH9438 版本（bring-up 用） */

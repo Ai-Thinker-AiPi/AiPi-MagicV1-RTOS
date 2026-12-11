@@ -4,6 +4,10 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-11
  */
+#include "FreeRTOS.h"
+#include "semphr.h"
+#include "task.h"
+
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_mtimer.h"
@@ -38,13 +42,28 @@
 #define AXK_CH9438_SP_LSR 5U
 #define AXK_CH9438_SP_DLL 0U
 #define AXK_CH9438_SP_DLM 1U
+#define AXK_CH9438_SP_IIR 2U
+#define AXK_CH9438_SP_MCR 4U
+#define AXK_CH9438_MCR_LOOP 0x10U
 #define AXK_CH9438_SP_LSR_THRE 0x20U
+#define AXK_CH9438_SP_LSR_DATARDY 0x01U
+
+/* 中断相关 */
+#define AXK_CH9438_IER_RECV     0x01U
+#define AXK_CH9438_IIR_NOINT    0x01U
+#define AXK_CH9438_IIR_ID_MASK  0x0EU
+#define AXK_CH9438_IIR_ID_RDA   0x04U
+#define AXK_CH9438_IIR_ID_TMO   0x0CU
+#define AXK_CH9438_IIR_ID_LSR   0x06U
+
+#define AXK_CH9438_RX_TASK_STACK (6U * 1024U)
+#define AXK_CH9438_RX_CHUNK      256U
 #define AXK_CH9438_SP_LSR_TEMT 0x40U
 
 static struct bflb_device_s *s_ch_spi;
 static struct bflb_device_s *s_ch_gpio;
-static uint8_t s_ch_tx[4];
-static uint8_t s_ch_rx[4];
+static uint8_t s_ch_tx[8]; /* 引脚复用寄存器为 5 字节帧，留足余量 */
+static uint8_t s_ch_rx[8];
 
 /**
  * @brief 片选控制
@@ -128,34 +147,42 @@ static int32_t axk_ch9438_pin_cmd(uint8_t cmd, uint8_t idx, uint8_t en)
 {
     uint8_t resp2 = 0U;
 
-    s_ch_tx[0] = cmd;
-    s_ch_tx[1] = idx;
-    s_ch_tx[2] = en;
-    s_ch_tx[3] = 0xA5U;
+    /* 引脚复用寄存器 0x45 按 4 字节负载处理：
+     *   写：[0x45|W][cmd][idx][en][0xA5]  —— 共 5 字节
+     *   读：[0x45  ][d][d][d][d]           —— 第 3 字节为状态，0x5A = 执行完成
+     */
+    s_ch_tx[0] = (uint8_t)(AXK_CH9438_REG_IO_SEL_FUN | 0x80U);
+    s_ch_tx[1] = cmd;
+    s_ch_tx[2] = idx;
+    s_ch_tx[3] = en;
+    s_ch_tx[4] = 0xA5U;
 
     axk_ch9438_cs(true);
-    (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 4U);
+    (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 5U);
     axk_ch9438_cs(false);
-    bflb_mtimer_delay_us(3U);
+    bflb_mtimer_delay_ms(1U);
 
-    /* 执行完后第三字节变 0x5A；读回确认 */
-    for (uint32_t i = 0U; i < 10U; i++) {
-        s_ch_tx[0] = cmd | 0x80U;
-        s_ch_tx[1] = idx;
-        s_ch_tx[2] = 0x00U;
-        s_ch_tx[3] = 0xA5U;
+    for (uint32_t i = 0U; i < 20U; i++) {
+        s_ch_tx[0] = AXK_CH9438_REG_IO_SEL_FUN;
+        s_ch_tx[1] = 0xFFU;
+        s_ch_tx[2] = 0xFFU;
+        s_ch_tx[3] = 0xFFU;
+        s_ch_tx[4] = 0xFFU;
+
         axk_ch9438_cs(true);
-        (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 4U);
+        (void)bflb_spi_poll_exchange(s_ch_spi, s_ch_tx, s_ch_rx, 5U);
         axk_ch9438_cs(false);
-        bflb_mtimer_delay_us(3U);
+        bflb_mtimer_delay_us(200U);
 
-        resp2 = s_ch_rx[2];
+        resp2 = s_ch_rx[1]; /* 应答: [地址][状态=0x5A][cmd][idx][en] */
         if (resp2 == 0x5AU) {
             return 0;
         }
-        bflb_mtimer_delay_us(50U);
     }
 
+    AXK_LOGW("[ch9438] pin_cmd(0x%02x idx=%u en=%u) resp=%02x %02x %02x %02x %02x", (unsigned)cmd,
+             (unsigned)idx, (unsigned)en, (unsigned)s_ch_rx[1], (unsigned)s_ch_rx[2], (unsigned)s_ch_rx[3],
+             (unsigned)s_ch_rx[4], (unsigned)s_ch_rx[0]);
     return -1;
 }
 
@@ -377,4 +404,196 @@ int32_t axk_ch9438_fifo_count(uint8_t port, bool tx, uint16_t *cnt)
 
     *cnt = (uint16_t)(((uint16_t)hi << 8) | lo);
     return 0;
+}
+
+/* ======================= 中断接收 ======================= */
+
+static SemaphoreHandle_t s_ch_rx_sem;
+static TaskHandle_t s_ch_rx_task;
+static axk_ch9438_rx_cb_t s_ch_rx_cb;
+static volatile uint32_t s_ch_rx_bytes[AXK_CH9438_PORTS];
+static volatile uint32_t s_ch_rx_irq;
+static uint8_t s_ch_rx_buf[AXK_CH9438_RX_CHUNK];
+
+/**
+ * @brief INT# 下降沿中断：只做唤醒，不做 SPI
+ *
+ * @param[in] pin 引脚号
+ * @return void
+ */
+static void axk_ch9438_int_isr(uint8_t pin)
+{
+    BaseType_t woken = pdFALSE;
+
+    (void)pin;
+    bflb_gpio_int_clear(s_ch_gpio, AXK_CH9438_PIN_INT);
+    s_ch_rx_irq++;
+
+    if (s_ch_rx_sem != NULL) {
+        (void)xSemaphoreGiveFromISR(s_ch_rx_sem, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
+}
+
+/**
+ * @brief 排空某一路的接收 FIFO
+ *
+ * @param[in] port 串口号
+ * @return void
+ */
+static void axk_ch9438_rx_drain(uint8_t port)
+{
+    for (uint32_t guard = 0U; guard < 64U; guard++) {
+        uint8_t iir = 0U;
+        uint8_t id;
+        uint16_t cnt = 0U;
+
+        (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IIR), &iir);
+        if ((iir & AXK_CH9438_IIR_NOINT) != 0U) {
+            break; /* 没有待处理中断 */
+        }
+
+        id = (uint8_t)(iir & AXK_CH9438_IIR_ID_MASK);
+
+        if (id == AXK_CH9438_IIR_ID_LSR) {
+            uint8_t lsr = 0U;
+
+            /* 读 LSR 清除线路状态中断（帧错/溢出等） */
+            (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LSR), &lsr);
+            continue;
+        }
+
+        if ((id != AXK_CH9438_IIR_ID_RDA) && (id != AXK_CH9438_IIR_ID_TMO)) {
+            break; /* THR 空 / MODEM 等：交给发送路径 */
+        }
+
+        if (axk_ch9438_fifo_count(port, false, &cnt) != 0) {
+            break;
+        }
+        if (cnt == 0U) {
+            break;
+        }
+
+        while (cnt > 0U) {
+            uint32_t n = (cnt > AXK_CH9438_RX_CHUNK) ? AXK_CH9438_RX_CHUNK : cnt;
+
+            axk_ch9438_read_burst(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_THR), s_ch_rx_buf, n);
+            s_ch_rx_bytes[port] += n;
+            if (s_ch_rx_cb != NULL) {
+                s_ch_rx_cb(port, s_ch_rx_buf, n);
+            }
+            cnt = (uint16_t)(cnt - n);
+        }
+    }
+}
+
+/**
+ * @brief 接收任务：被 INT# 唤醒后轮询 8 路 IIR 并排空
+ *
+ * @param[in] arg 未使用
+ * @return void
+ */
+static void axk_ch9438_rx_task(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        if (xSemaphoreTake(s_ch_rx_sem, pdMS_TO_TICKS(100)) == pdTRUE) {
+            for (uint8_t port = 0U; port < AXK_CH9438_PORTS; port++) {
+                axk_ch9438_rx_drain(port);
+            }
+        }
+    }
+}
+
+void axk_ch9438_rx_set_cb(axk_ch9438_rx_cb_t cb)
+{
+    s_ch_rx_cb = cb;
+}
+
+int32_t axk_ch9438_loopback(uint8_t port, bool en)
+{
+    if (port >= AXK_CH9438_PORTS) {
+        return -1;
+    }
+    return axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_MCR),
+                                en ? AXK_CH9438_MCR_LOOP : 0x03U);
+}
+
+int32_t axk_ch9438_rx_enable(uint8_t port, bool en)
+{
+    uint8_t ier = 0U;
+
+    if (port >= AXK_CH9438_PORTS) {
+        return -1;
+    }
+
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IER), &ier);
+    if (en) {
+        ier |= AXK_CH9438_IER_RECV;
+    } else {
+        ier &= (uint8_t)~AXK_CH9438_IER_RECV;
+    }
+
+    return axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IER), ier);
+}
+
+int32_t axk_ch9438_rx_start(axk_ch9438_rx_cb_t cb)
+{
+    if (s_ch_gpio == NULL) {
+        return -1;
+    }
+
+    s_ch_rx_cb = cb;
+
+    /* 打开 INT# 复用功能（复用地址 1）；失败也继续，先验证 INT 是否默认可用来 */
+    if (axk_ch9438_pin_cmd(0x01U, 1U, 1U) != 0) {
+        AXK_LOGW("[ch9438] INT mux enable failed, trying anyway");
+    }
+
+    if (s_ch_rx_sem == NULL) {
+        s_ch_rx_sem = xSemaphoreCreateBinary();
+    }
+    if (s_ch_rx_sem == NULL) {
+        return -3;
+    }
+
+    if (s_ch_rx_task == NULL) {
+        if (xTaskCreate(axk_ch9438_rx_task, "ch9438_rx", AXK_CH9438_RX_TASK_STACK / sizeof(StackType_t), NULL,
+                        tskIDLE_PRIORITY + 2U, &s_ch_rx_task) != pdPASS) {
+            s_ch_rx_task = NULL;
+            return -4;
+        }
+    }
+
+    AXK_LOGI("[ch9438] INT(IO%u) idle=%d", (unsigned)AXK_CH9438_PIN_INT,
+             (int)bflb_gpio_read(s_ch_gpio, AXK_CH9438_PIN_INT));
+
+    /* IO4 下降沿触发（INT# 低有效） */
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_INT, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_gpio_int_init(s_ch_gpio, AXK_CH9438_PIN_INT, GPIO_INT_TRIG_MODE_SYNC_FALLING_EDGE);
+    bflb_gpio_irq_attach(AXK_CH9438_PIN_INT, axk_ch9438_int_isr);
+
+    return 0;
+}
+
+void axk_ch9438_rx_stats(uint32_t *irq, uint32_t *bytes0, uint32_t *bytes1)
+{
+    if (irq != NULL) {
+        *irq = s_ch_rx_irq;
+    }
+    if (bytes0 != NULL) {
+        *bytes0 = s_ch_rx_bytes[0];
+    }
+    if (bytes1 != NULL) {
+        *bytes1 = s_ch_rx_bytes[1];
+    }
+}
+
+uint32_t axk_ch9438_rx_bytes(uint8_t port)
+{
+    if (port >= AXK_CH9438_PORTS) {
+        return 0U;
+    }
+    return s_ch_rx_bytes[port];
 }

@@ -127,4 +127,66 @@ int32_t axk_ch9438_fifo_count(uint8_t port, bool tx, uint16_t *cnt);
  */
 int32_t axk_ch9438_uart_pins_enable(uint8_t port);
 
+/**
+ * @brief 接收回调：在接收任务上下文调用（不是中断里）
+ *
+ * @param[in] port 串口号
+ * @param[in] data 数据
+ * @param[in] len  长度
+ * @return void
+ */
+typedef void (*axk_ch9438_rx_cb_t)(uint8_t port, const uint8_t *data, uint32_t len);
+
+/**
+ * @brief 开/关某一路的接收中断（IER 的 RDA 位）
+ *
+ * @param[in] port 串口号
+ * @param[in] en   true 开启
+ * @return int32_t 0 成功
+ */
+int32_t axk_ch9438_rx_enable(uint8_t port, bool en);
+
+/**
+ * @brief 更换接收回调（用于自检期间临时改为只计数）
+ *
+ * @param[in] cb 新回调，可为 NULL
+ * @return void
+ */
+void axk_ch9438_rx_set_cb(axk_ch9438_rx_cb_t cb);
+
+/**
+ * @brief 打开/关闭 16C550 内部环回（MCR.LOOP），用于不接线自测收发
+ *
+ * @param[in] port 串口号
+ * @param[in] en   true 环回
+ * @return int32_t 0 成功
+ */
+int32_t axk_ch9438_loopback(uint8_t port, bool en);
+
+/**
+ * @brief 启动中断接收：使能 INT# 复用、挂 IO4 下降沿中断、创建接收任务
+ *
+ * @param[in] cb 数据回调，可为 NULL（只统计）
+ * @return int32_t 0 成功；-1 GPIO 未初始化；-2 INT 复用使能失败；-3 信号量失败；-4 任务创建失败
+ */
+int32_t axk_ch9438_rx_start(axk_ch9438_rx_cb_t cb);
+
+/**
+ * @brief 读中断统计
+ *
+ * @param[out] irq    INT# 触发次数，可为 NULL
+ * @param[out] bytes0 串口 0 累计接收字节，可为 NULL
+ * @param[out] bytes1 串口 1 累计接收字节，可为 NULL
+ * @return void
+ */
+void axk_ch9438_rx_stats(uint32_t *irq, uint32_t *bytes0, uint32_t *bytes1);
+
+/**
+ * @brief 读某路累计接收字节数
+ *
+ * @param[in] port 串口号
+ * @return uint32_t 字节数
+ */
+uint32_t axk_ch9438_rx_bytes(uint8_t port);
+
 #endif /* AXK_CH9438_H */
