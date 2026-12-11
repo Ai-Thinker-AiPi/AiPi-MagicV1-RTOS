@@ -86,7 +86,7 @@ static int32_t pwr_read_ma(uint8_t ch, int16_t *ma)
  */
 static void pwr_help(void)
 {
-    AXK_LOGI("pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | scan [thr] | raw <p> <c> <v>");
+    AXK_LOGI("pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | seq [ms] | scan [thr] | led r g b | raw <p> <c> <v>");
 }
 
 /**
@@ -110,6 +110,54 @@ static void pwr_all(bool on)
  * @param[in] thr 判定阈值 mA
  * @return void
  */
+/**
+ * @brief 逐口依次上电：开一路 → 停留 → 读电流 → 关一路
+ *
+ * @param[in] hold_ms 每路停留时间（毫秒）
+ * @return void
+ * @note 用于人工逐个确认端口电源/外部插件指示灯。
+ */
+static void pwr_seq(int32_t hold_ms)
+{
+    uint8_t plugged = 0U;
+
+    if (hold_ms < 300) {
+        hold_ms = 300;
+    }
+    if (hold_ms > 8000) {
+        hold_ms = 8000;
+    }
+
+    AXK_LOGI("pwr seq: 逐口上电，每路 %d ms", (int)hold_ms);
+    pwr_all(false); /* 先全关 */
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    for (uint8_t ch = 1U; ch <= PWR_CH_NUM; ch++) {
+        int16_t ma = 0;
+        int32_t r_on = pwr_call((uint8_t)(PWR_CAP_BASE + (ch - 1U)), 1, NULL);
+
+        AXK_LOGI("  ch%u ON  (ret=%d)", (unsigned)ch, (int)r_on);
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)hold_ms));
+
+        if (pwr_read_ma(ch, &ma) == 0) {
+            bool plug = ((ma >= PWR_PLUG_THRESHOLD_MA) || (ma <= -PWR_PLUG_THRESHOLD_MA));
+
+            AXK_LOGI("  ch%u  %5d mA  %s", (unsigned)ch, (int)ma, plug ? "PLUGGED" : "empty");
+            if (plug) {
+                plugged++;
+            }
+        } else {
+            AXK_LOGE("  ch%u read FAIL", (unsigned)ch);
+        }
+
+        (void)pwr_call((uint8_t)(PWR_CAP_BASE + (ch - 1U)), 0, NULL);
+        AXK_LOGI("  ch%u OFF", (unsigned)ch);
+        vTaskDelay(pdMS_TO_TICKS(400));
+    }
+
+    AXK_LOGI("pwr seq done: %u/%u port(s) plugged", (unsigned)plugged, (unsigned)PWR_CH_NUM);
+}
+
 static void pwr_scan(int32_t thr)
 {
     uint8_t plugged = 0U;
@@ -287,6 +335,13 @@ static void pwr_exec(char *line)
         } else {
             AXK_LOGE("pwr read ch%d FAIL", (int)ch);
         }
+        return;
+    }
+
+    if (strncmp(arg, "seq", 3) == 0) {
+        int32_t hold = parse_int(arg + 3);
+
+        pwr_seq((hold > 0) ? hold : 1500);
         return;
     }
 
