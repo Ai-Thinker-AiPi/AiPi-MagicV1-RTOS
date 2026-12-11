@@ -44,15 +44,16 @@ static volatile bool s_bl_auto = true;
 static volatile uint8_t s_bl_level = AXK_BL_BRIGHT;
 /** @brief 当前休眠等级 */
 static volatile axk_bl_state_t s_bl_state = AXK_BL_STATE_ACTIVE;
-/** @brief 渐亮参数：8 级 × 25 ms ≈ 200 ms，看得出渐变又不频繁停视频 */
+/** @brief 渐变参数：8 级 × 25 ms ≈ 200 ms（渐亮/渐暗共用） */
 #define AXK_BL_RAMP_STEP   45U
 #define AXK_BL_RAMP_PERIOD 25U
 static volatile bool s_ramp_active;
 static volatile uint8_t s_ramp_level;
+static volatile uint8_t s_ramp_target;
 static lv_timer_t *s_ramp_timer;
 
-/** @brief 渐亮启动（前置声明：定时器回调里会用到） */
-static void axk_bl_ramp_start(void);
+/** @brief 渐变到目标亮度（前置声明：定时器回调里会用到） */
+static void axk_bl_ramp_to(uint8_t target);
 /** @brief 手动请求的亮度（由 LVGL 定时器消费） */
 static volatile uint8_t s_bl_pending = AXK_BL_BRIGHT;
 static volatile bool s_bl_has_pending;
@@ -103,7 +104,9 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         }
         s_bl_state = AXK_BL_STATE_ACTIVE;
         if (was_dark) {
-            axk_bl_ramp_start(); /* 渐亮，避免突然全亮刺眼 */
+            s_ramp_level = 0U;
+            (void)axk_lcd_set_brightness(0U);
+            axk_bl_ramp_to(AXK_BL_BRIGHT); /* 渐亮，避免突然全亮刺眼 */
         } else {
             axk_bl_apply(AXK_BL_BRIGHT);
         }
@@ -118,12 +121,12 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         }
     } else if ((idle >= AXK_BL_IDLE_OFF_MS) && (s_bl_state < AXK_BL_STATE_OFF)) {
         s_bl_state = AXK_BL_STATE_OFF;
-        axk_bl_apply(0U); /* 亮度 0：AMOLED 全黑 */
-        AXK_LOGI("[bl] off (brightness 0)");
+        axk_bl_ramp_to(0U); /* 渐暗到全黑，不要"啪"一下黑掉 */
+        AXK_LOGI("[bl] off (fade to 0)");
     } else if ((idle >= AXK_BL_IDLE_DIM_MS) && (s_bl_state < AXK_BL_STATE_DIM)) {
         s_bl_state = AXK_BL_STATE_DIM;
-        axk_bl_apply(AXK_BL_DIM);
-        AXK_LOGI("[bl] dim (%u)", (unsigned)AXK_BL_DIM);
+        axk_bl_ramp_to(AXK_BL_DIM);
+        AXK_LOGI("[bl] dim (fade to %u)", (unsigned)AXK_BL_DIM);
     } else {
         /* 保持当前等级 */
     }
@@ -137,7 +140,8 @@ static void axk_bl_timer_cb(lv_timer_t *t)
  */
 static void axk_bl_ramp_cb(lv_timer_t *t)
 {
-    uint32_t next = (uint32_t)s_ramp_level + AXK_BL_RAMP_STEP;
+    int32_t cur = (int32_t)s_ramp_level;
+    int32_t tgt = (int32_t)s_ramp_target;
 
     (void)t;
 
@@ -145,13 +149,31 @@ static void axk_bl_ramp_cb(lv_timer_t *t)
         lv_timer_pause(s_ramp_timer);
         return;
     }
-    if (next >= AXK_BL_BRIGHT) {
-        next = AXK_BL_BRIGHT;
+
+    /* 双向渐变：向目标靠拢，跨过就停在目标值 */
+    if (cur < tgt) {
+        cur += (int32_t)AXK_BL_RAMP_STEP;
+        if (cur > tgt) {
+            cur = tgt;
+        }
+    } else if (cur > tgt) {
+        cur -= (int32_t)AXK_BL_RAMP_STEP;
+        if (cur < tgt) {
+            cur = tgt;
+        }
+    } else {
+        s_ramp_active = false;
+        lv_timer_pause(s_ramp_timer);
+        return;
+    }
+
+    s_ramp_level = (uint8_t)cur;
+    axk_bl_apply(s_ramp_level);
+
+    if (s_ramp_level == s_ramp_target) {
         s_ramp_active = false;
         lv_timer_pause(s_ramp_timer);
     }
-    s_ramp_level = (uint8_t)next;
-    axk_bl_apply(s_ramp_level);
 }
 
 /**
@@ -159,15 +181,14 @@ static void axk_bl_ramp_cb(lv_timer_t *t)
  *
  * @return void
  */
-static void axk_bl_ramp_start(void)
+static void axk_bl_ramp_to(uint8_t target)
 {
     if (s_ramp_timer == NULL) {
-        axk_bl_apply(AXK_BL_BRIGHT);
+        axk_bl_apply(target);
         return;
     }
-    s_ramp_level = 0U;
+    s_ramp_target = target;
     s_ramp_active = true;
-    axk_bl_apply(0U);
     lv_timer_set_period(s_ramp_timer, AXK_BL_RAMP_PERIOD);
     lv_timer_resume(s_ramp_timer);
 }
