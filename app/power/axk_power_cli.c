@@ -340,7 +340,7 @@ int32_t axk_power_cli_start(void)
     if (s_cli_task != NULL) {
         return 0;
     }
-    if (xTaskCreate(axk_power_cli_task, "axk_pwrcli", (4U * 1024U) / sizeof(StackType_t), NULL,
+    if (xTaskCreate(axk_power_cli_task, "axk_pwrcli", (12U * 1024U) / sizeof(StackType_t), NULL,
                     tskIDLE_PRIORITY + 2U, &s_cli_task) != pdPASS) {
         s_cli_task = NULL;
         return -1;

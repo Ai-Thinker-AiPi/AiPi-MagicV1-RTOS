@@ -278,7 +278,7 @@ static int32_t run_os_boot_task(void *arg)
 #else
     /* 真实链路：DDCP 运行时自己不开通道，UART2 的引脚/波特率必须在这里初始化 */
 #endif
-    (void)axk_power_test_start(); /* Power 板联调：等 DDCP 就绪后周期调用 power.* */
+    /* 周期任务停用：避免与 CLI 并发调用 DDCP，也避免自动开关通道干扰测试 */
 
     if (0) { /* DDCP 运行时改到显示任务里、通道打开之后启动 */
         AXK_LOGW("[ddcp] start failed");
