@@ -35,6 +35,17 @@ static volatile bool s_axk_wifi_ip;
 static volatile bool s_axk_wifi_connecting;
 static TaskHandle_t s_axk_wifi_task;
 
+/** @brief WiFi 省电（DTIM）总开关：1=拿到 IP 后自动进入 PS，降功耗/降温 */
+#define AXK_WIFI_PS_ENABLE 1
+
+/** @brief 监听 AP beacon 的间隔（beacon 数）：与 AP DTIM 共同决定唤醒频率 */
+#define AXK_WIFI_LISTEN_INTERVAL 3U
+
+/** @brief 当前是否处于 PS 模式 */
+static volatile bool s_axk_wifi_ps;
+/** @brief 收到 GOT IP 后置位，由 WiFi 任务在任务上下文里进入 PS */
+static volatile bool s_axk_wifi_ps_wanted;
+
 static bool axk_wifi_begin(void);
 
 /** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
@@ -107,6 +118,19 @@ static void axk_wifi_task(void *arg)
         bool online = false;
 
         if (s_axk_wifi_ip) {
+#if AXK_WIFI_PS_ENABLE
+            /* 联网稳定后再进 PS：DHCP/握手期间进入会拖慢甚至失败。
+             * 必须在任务上下文调用：事件回调里调用会触发 FreeRTOS 断言
+             * （xTaskGetSchedulerState()==SUSPENDED && xTicksToWait!=0）。 */
+            if (s_axk_wifi_ps_wanted && !s_axk_wifi_ps) {
+                if (wifi_mgmr_sta_ps_enter() == 0) {
+                    s_axk_wifi_ps = true;
+                    AXK_LOGI("[wifi] PS on (DTIM), listen_interval=%u", (unsigned)AXK_WIFI_LISTEN_INTERVAL);
+                } else {
+                    AXK_LOGW("[wifi] PS enter failed");
+                }
+            }
+#endif
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
@@ -194,6 +218,7 @@ static bool axk_wifi_begin(void)
         /* 结构体 API 要求长度字段，缺省会直接返回 -1 */
         conn_param.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
         conn_param.key_len = (uint8_t)strlen(s_axk_wifi_key);
+        conn_param.listen_interval = AXK_WIFI_LISTEN_INTERVAL;
 
         AXK_LOGI("[wifi] demo-style connect \"%s\" ...", s_axk_wifi_ssid);
         ret = wifi_mgmr_sta_connect(&conn_param);
@@ -256,6 +281,10 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             (void)wifi_mgmr_sta_rssi_get(&rssi);
             (void)wifi_mgmr_sta_channel_get(&ch);
             AXK_LOGI("[wifi] GOT IP, rssi=%d dBm ch=%u", rssi, (unsigned)ch);
+#if AXK_WIFI_PS_ENABLE
+            /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS */
+            s_axk_wifi_ps_wanted = true;
+#endif
             break;
         }
 
@@ -310,4 +339,27 @@ void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
     if (channel != NULL) {
         (void)wifi_mgmr_sta_channel_get(channel);
     }
+}
+
+int32_t axk_wifi_ps_set(bool on)
+{
+    int32_t ret;
+
+    if (on == s_axk_wifi_ps) {
+        return 0;
+    }
+
+    ret = on ? wifi_mgmr_sta_ps_enter() : wifi_mgmr_sta_ps_exit();
+    if (ret == 0) {
+        s_axk_wifi_ps = on;
+        AXK_LOGI("[wifi] PS %s", on ? "on (DTIM)" : "off");
+    } else {
+        AXK_LOGE("[wifi] PS %s failed ret=%d", on ? "enter" : "exit", (int)ret);
+    }
+    return ret;
+}
+
+bool axk_wifi_ps_get(void)
+{
+    return s_axk_wifi_ps;
 }

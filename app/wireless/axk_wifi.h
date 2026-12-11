@@ -30,4 +30,21 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
  */
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel);
 
+/**
+ * @brief 开关 WiFi 省电（DTIM 模式）
+ *
+ * @param[in] on true=进入 PS（按 AP DTIM 周期唤醒），false=退出 PS
+ * @return int32_t 0 成功；<0 驱动返回错误
+ * @note 进入 PS 后下行延迟变大、吞吐下降，但功耗/发热明显降低；
+ *       建议拿到 IP 之后再打开（DHCP 期间不要开）。
+ */
+int32_t axk_wifi_ps_set(bool on);
+
+/**
+ * @brief 查询当前是否处于省电模式
+ *
+ * @return bool true=PS 已开启
+ */
+bool axk_wifi_ps_get(void);
+
 #endif /* AXK_WIFI_H */

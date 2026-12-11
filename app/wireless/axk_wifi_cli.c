@@ -1,0 +1,56 @@
+/**
+ * @file    axk_wifi_cli.c
+ * @brief   WiFi 省电（DTIM）运行时开关：shell 命令 wifi
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-11
+ *
+ * 用法：
+ *   wifi status      当前连接状态 / RSSI / 信道 / PS 开关
+ *   wifi ps on       进入 PS（按 AP DTIM 周期唤醒，降功耗降温）
+ *   wifi ps off      退出 PS（吞吐/延迟优先）
+ */
+#include <stdbool.h>
+#include <string.h>
+
+#include "shell.h"
+
+#include "axk/common/axk_log.h"
+#include "axk_wifi.h"
+
+/**
+ * @brief wifi 命令入口
+ *
+ * @param[in] argc 参数个数
+ * @param[in] argv 参数
+ * @return int 0
+ */
+static int cmd_wifi(int argc, char **argv)
+{
+    bool connected = false;
+    int rssi = 0;
+    uint8_t ch = 0U;
+
+    axk_wifi_get_status(&connected, &rssi, &ch);
+
+    if ((argc < 2) || (strcmp(argv[1], "status") == 0)) {
+        AXK_LOGI("wifi: %s rssi=%d ch=%u ps=%s", connected ? "online" : "offline", rssi, (unsigned)ch,
+                 axk_wifi_ps_get() ? "on" : "off");
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "ps") == 0) && (argc >= 3)) {
+        if (strcmp(argv[2], "on") == 0) {
+            (void)axk_wifi_ps_set(true);
+        } else if (strcmp(argv[2], "off") == 0) {
+            (void)axk_wifi_ps_set(false);
+        } else {
+            AXK_LOGE("wifi ps on|off");
+        }
+        return 0;
+    }
+
+    AXK_LOGI("wifi status | wifi ps on|off");
+    return 0;
+}
+
+SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi ps on|off");
