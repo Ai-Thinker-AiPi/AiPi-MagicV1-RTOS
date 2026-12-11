@@ -119,12 +119,10 @@ static void axk_bl_timer_cb(lv_timer_t *t)
             AXK_LOGI("[bl] wake from sleep");
         }
         if (was_dark) {
-            /* 面板先给到最亮，再让黑幕淡出：观感是"从黑缓缓亮起"，200 ms 内完成 */
-            (void)axk_lcd_set_brightness(AXK_BL_BRIGHT);
-            s_bl_level = AXK_BL_BRIGHT;
+            /* 不再写亮度：直接黑幕 255 → 0 淡出，观感是从黑缓缓亮起 */
             s_bl_target_state = AXK_BL_STATE_ACTIVE;
             s_bl_state = AXK_BL_STATE_ACTIVE;
-            axk_bl_fade_start(s_fade_opa, 0U);
+            axk_bl_fade_start((s_fade_opa != 0U) ? s_fade_opa : 255U, 0U);
             AXK_LOGI("[bl] wake fade-in (%ums)", (unsigned)AXK_BL_FADE_MS);
         } else {
             s_bl_target_state = AXK_BL_STATE_ACTIVE;
@@ -138,6 +136,8 @@ static void axk_bl_timer_cb(lv_timer_t *t)
     if ((idle >= AXK_BL_IDLE_SLEEP_MS) && (s_bl_state < AXK_BL_STATE_SLEEP)) {
         s_bl_target_state = AXK_BL_STATE_SLEEP;
         s_bl_state = AXK_BL_STATE_SLEEP;
+        /* 先刷一帧：让 DPU 里的当前帧就是黑幕，唤醒时不会露出旧画面 */
+        lv_refr_now(NULL);
         if (axk_lcd_panel_sleep() == 0) {
             s_bl_level = 0U;
             AXK_LOGI("[bl] sleep (panel off + sleep in)");
@@ -300,15 +300,15 @@ static void axk_bl_fade_done(lv_anim_t *a)
 
     (void)a;
 
+    /* 注意：这里不再写面板亮度（0x51）。
+     * 写亮度必须"停 DSI → 写命令 → 启 DSI"，屏幕会闪一下，并在重启视频的
+     * 那一帧露出底层画面 —— 用户看到的就是"闪一下然后突然亮起"。
+     * 亮度保持出厂最亮，明暗全部由黑幕不透明度表达（AMOLED 黑像素本身不发光）。 */
     switch (st) {
     case AXK_BL_STATE_DIM:
-        axk_bl_apply(AXK_BL_DIM);
-        lv_obj_set_style_bg_opa(s_fade, LV_OPA_TRANSP, 0);
-        s_fade_opa = 0U;
         axk_bl_set_refr(AXK_BL_REFR_DIM_MS);
         break;
     case AXK_BL_STATE_OFF:
-        axk_bl_apply(0U);
         axk_bl_set_refr(AXK_BL_REFR_OFF_MS);
         break;
     case AXK_BL_STATE_ACTIVE:

@@ -245,6 +245,37 @@ int32_t axk_lcd_display_init(void)
     return axk_lcd_base_enable();
 }
 
+/**
+ * @brief 发一条 DCS 短命令（自动处理 HS/LP 切换）
+ *
+ * @param[in] cmd   DCS 命令
+ * @param[in] data  参数，可为 NULL
+ * @param[in] len   参数长度
+ * @return int32_t 0 成功
+ * @note DSI 在视频模式(HS)下拒绝 LP 短包（会静默停视频），必须先停 HS。
+ */
+static int32_t axk_lcd_dcs_lp(uint8_t cmd, const uint8_t *data, uint32_t len)
+{
+    bool was_hs = s_axk_lcd_dsi.hs_running;
+    int32_t ret;
+
+    if (was_hs) {
+        ret = display_dsi_hs_stop(&s_axk_lcd_dsi);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+    ret = display_io_write(&s_axk_lcd_io.base, cmd, data, len);
+    if (was_hs) {
+        int32_t r2 = display_dsi_hs_start(&s_axk_lcd_dsi);
+
+        if ((ret == 0) && (r2 != 0)) {
+            ret = r2;
+        }
+    }
+    return ret;
+}
+
 int32_t axk_lcd_set_brightness(uint8_t level)
 {
     int32_t ret;
@@ -289,11 +320,11 @@ int32_t axk_lcd_panel_sleep(void)
     /* 先 Display Off(0x28) 再 Sleep In(0x10)，最后停 DSI 视频流省电。
      * 注意：不要断 DSI_POWER_EN/VCI_EN——触摸的 TP_VDD 来自面板 FPC，
      * 断电会导致触摸 INT 无法唤醒。 */
-    ret = display_io_write(&s_axk_lcd_io.base, 0x28U, NULL, 0U);
+    ret = axk_lcd_dcs_lp(0x28U, NULL, 0U); /* Display Off */
     if (ret != 0) {
         return ret;
     }
-    ret = display_io_write(&s_axk_lcd_io.base, 0x10U, NULL, 0U);
+    ret = axk_lcd_dcs_lp(0x10U, NULL, 0U); /* Sleep In */
     if (ret != 0) {
         return ret;
     }
@@ -308,13 +339,13 @@ int32_t axk_lcd_panel_reenable(void)
     uint8_t brightness = 0xFFU;
     int ret;
 
-    ret = display_io_write(&s_axk_lcd_io.base, 0x11U, NULL, 0U); /* Sleep Out */
+    ret = axk_lcd_dcs_lp(0x11U, NULL, 0U); /* Sleep Out */
     if (ret != 0) {
         return ret;
     }
     bflb_mtimer_delay_ms(120U);
 
-    ret = display_io_write(&s_axk_lcd_io.base, 0x29U, NULL, 0U); /* Display On */
+    ret = axk_lcd_dcs_lp(0x29U, NULL, 0U); /* Display On */
     if (ret != 0) {
         return ret;
     }
@@ -326,7 +357,7 @@ int32_t axk_lcd_panel_reenable(void)
         }
     }
 
-    return display_io_write(&s_axk_lcd_io.base, 0x51U, &brightness, 1U); /* 亮度拉满 */
+    return axk_lcd_dcs_lp(0x51U, &brightness, 1U); /* 亮度拉满 */
 }
 
 /**
