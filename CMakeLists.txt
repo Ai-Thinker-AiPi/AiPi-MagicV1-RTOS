@@ -73,7 +73,9 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_dma2d.c
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets)
-target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus)
+target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demos.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_analytics.c

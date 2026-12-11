@@ -255,7 +255,7 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
 
-        if ((tick % 20U) == 0U) {
+        if ((tick % 100U) == 0U) { /* 5 s 一次：把 I2C1 让给触摸 */
             if (axk_rtc_read(&tm) == 0) {
                 AXK_LOGI("[rtc] %04d-%02d-%02d %02d:%02d:%02d",
                          tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);

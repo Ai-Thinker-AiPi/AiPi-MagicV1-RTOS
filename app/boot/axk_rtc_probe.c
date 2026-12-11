@@ -9,6 +9,8 @@
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_i2c.h"
+
+#include "axk_i2c1_bus.h"
 #include "bflb_mtimer.h"
 
 #include "axk/common/axk_log.h"
@@ -97,7 +99,17 @@ static int axk_rtc_read_raw(uint8_t *buf)
     msgs[1].flags = I2C_M_READ;
     msgs[1].buffer = buf;
     msgs[1].length = 7U;
-    return (bflb_i2c_transfer(s_axk_rtc_i2c, msgs, 2) == 0) ? 0 : -1;
+
+    if (axk_i2c1_bus_lock(AXK_I2C1_PRIO_LOW) != 0) {
+        return -1; /* 总线被触摸占用：跳过本次，RTC 秒级更新丢一拍无影响 */
+    }
+
+    {
+        int ret = (bflb_i2c_transfer(s_axk_rtc_i2c, msgs, 2) == 0) ? 0 : -1;
+
+        axk_i2c1_bus_unlock();
+        return ret;
+    }
 }
 
 /**

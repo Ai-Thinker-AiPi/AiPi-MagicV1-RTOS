@@ -19,6 +19,7 @@
 #include "lvgl.h"
 
 #include "axk/common/axk_log.h"
+#include "axk_i2c1_bus.h"
 #include "bflb_mtimer.h"
 
 #include "axk_touch_cst820.h"
@@ -83,7 +84,16 @@ int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len)
     msg[1].buffer = buf;
     msg[1].length = len;
 
-    return (bflb_i2c_transfer(s_axk_touch_i2c, msg, 2) == 0) ? 0 : -1;
+    if (axk_i2c1_bus_lock(AXK_I2C1_PRIO_TOUCH) != 0) {
+        return -1;
+    }
+
+    {
+        int ret = (bflb_i2c_transfer(s_axk_touch_i2c, msg, 2) == 0) ? 0 : -1;
+
+        axk_i2c1_bus_unlock();
+        return ret;
+    }
 }
 
 /**
@@ -266,6 +276,15 @@ int32_t axk_touch_lvgl_init(void)
 
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, axk_touch_indev_cb);
+
+    /* 触摸轮询 20 ms（默认周期更慢），交互优先 */
+    {
+        lv_timer_t *t = lv_indev_get_read_timer(indev);
+
+        if (t != NULL) {
+            lv_timer_set_period(t, 20U);
+        }
+    }
 
     AXK_LOGI("[touch] lvgl indev registered");
     return 0;
