@@ -5,13 +5,13 @@
 
 ## 1. 文件与构建
 
-协议实现**不在本目录**——来自子模块 `third_party/ddcp`（AiPi-Magic-DDCP v1.2.2），
-与设备侧（AiPi-OS）共用同一份代码。本目录只有三样东西：
+协议以 **AiPi-OS 的头文件**为准（`libs/aipi-os/include/axk/comm/axk_ddcp.h`）：
+JSON-RPC 2.0、一行一条、`\n` 分帧、单行 ≤512 B、id 原样回显、通知不回应答。
+AiPi-OS 只提供**设备侧**（MCP client）实现，**插件侧（server）由本目录实现**。
 
 | 文件 | 说明 |
 |---|---|
-| `power_plugin.c/.h` | 4 条 `power.*` 能力实现 + 7 个 HAL 钩子声明 |
-| `ddcp_config.h` | **本工程的 DDCP 配置**：`DDCP_USE_CJSON=1`（覆盖库默认值，不改子模块） |
+| `power_plugin.c/.h` | 4 条 `power.*` 能力 + 最小 JSON-RPC 解析 + 7 个 HAL 钩子声明 |
 | `test_host.c` | 主机侧自测（gcc 直接跑，不需要硬件） |
 | `build_host_test.sh` | 一键编译+运行自测 |
 
@@ -20,22 +20,9 @@
 # 期望：9 个用例 ALL PASS（initialize / 通知静默 / tools.list / 1.1~1.4 / 错误码 / 故障位）
 ```
 
-### JSON 后端：用 cJSON
-
-按库的设计，后端只由 `config/ddcp_config.h` 决定。**不要改子模块里的那份**，
-而是用本目录的 `ddcp_config.h` 覆盖（编译时 `-I.` 放在 `-I third_party/ddcp/config` 之前）：
-
-```c
-#define DDCP_USE_CJSON      1                                     /* 用 cJSON */
-#define DDCP_CJSON_DIR      "../../os/components/utils/cjson"     /* 复用 SDK 里那份，不复制 */
-#define DDCP_CJSON_NESTING_LIMIT 6                                /* 与设备侧 AXK_DDCP_MAX_DEPTH 一致 */
-```
-
-链接时需要多编译两个文件：`third_party/ddcp/src/axk_ddcp_cjson.c` 与 SDK 的 `cJSON.c`。
-
-> **MCU 上务必挂静态池**：`cJSON_InitHooks()` 指到静态缓冲（CH32V203G6U6 只有 20 KB SRAM），
-> 否则每次解析都会 `malloc`。零分配后端最坏栈 672 B；cJSON 后端更省栈但吃堆。
-> 单行 ≤512 B 的前提下，建议给 cJSON 准备 **1.5 KB** 静态池。
+**为什么不引入 cJSON**：CH32V203G6U6 只有 20 KB SRAM，而这里只需从固定格式报文里取两个
+整数（`id`、`value`）和一个工具名。自包含解析常驻 RAM < 600 B，且无需堆。
+若将来要支持更复杂的参数，再挂 `cJSON_InitHooks()` 静态池（建议 1.5 KB）即可。
 
 ## 2. 接线（Power 板 J 连接器 → Core 板）
 

@@ -67,13 +67,12 @@
 
 | 侧 | 代码 |
 |---|---|
-| 协议库（两端共用） | `third_party/ddcp`（AiPi-Magic-DDCP v1.2.2）：报文层 + 插件参考实现 |
-| Power 板（CH32V203） | `firmware/power/power_plugin.c`（4 条能力 + HAL）+ `ddcp_config.h`（**cJSON 后端**），见 `firmware/power/README.md` |
+| 协议头（唯一出处） | `libs/aipi-os/include/axk/comm/axk_ddcp.h`（AiPi-OS 自带） |
+| Power 板（CH32V203） | `firmware/power/power_plugin.c`：4 条能力 + 最小 JSON-RPC 解析 + HAL，见 `firmware/power/README.md` |
 | Core 板（BL618） | `app/ddcp/axk_ddcp_app.c`（DDCP 运行时，报文实现来自 `libs/aipi-os/lib/libaxk_core.a`）+ `app/power/axk_power_test.c`（联调测试） |
 
-> **注意**：设备侧**不要**再编译 `third_party/ddcp/src/axk_ddcp.c`——它与
-> `libaxk_core.a` 里的同名符号重复。库在本工程的角色是：插件端实现 + 协议唯一出处。
-> 两端头文件一致性用 `tools/check_ddcp_sync.sh` 校验（CI/升级 SDK 后跑）。
+> 说明：AiPi-OS 只提供设备侧实现（`libaxk_core.a` 里的 `axk_ddcp_*`），
+> **不提供插件侧实现**，因此 Power 板侧按上面的头文件自行实现，报文格式以头文件注释为准。
 
 ## 7. 验收判据（上板后）
 
