@@ -233,6 +233,43 @@ int32_t axk_lcd_display_init(void)
     return axk_lcd_base_enable();
 }
 
+int32_t axk_lcd_set_brightness(uint8_t level)
+{
+    int32_t ret;
+    bool was_hs;
+
+    /* CO5300 亮度 = DCS 0x51（单字节 0..255）。
+     * 但 DSI 的 LP 短包在视频模式（HS）下会静默停掉视频，驱动直接返回 -EBUSY：
+     * 因此必须"停 HS → 写命令 → 恢复 HS"，并在恢复后重新使能 Base 层换址。 */
+    was_hs = s_axk_lcd_dsi.hs_running;
+
+    if (was_hs) {
+        ret = display_dsi_hs_stop(&s_axk_lcd_dsi);
+        if (ret != 0) {
+            AXK_LOGE("[lcd] hs_stop failed ret=%d", (int)ret);
+            return ret;
+        }
+    }
+
+    ret = display_io_write(&s_axk_lcd_io.base, 0x51U, &level, 1U);
+
+    if (was_hs) {
+        int32_t r2 = display_dsi_hs_start(&s_axk_lcd_dsi);
+
+        if ((ret == 0) && (r2 != 0)) {
+            ret = r2;
+        }
+        if (r2 == 0) {
+            (void)axk_lcd_base_enable(); /* 视频重启后 Base 层需重新交接画面 */
+        }
+    }
+
+    if (ret != 0) {
+        AXK_LOGE("[lcd] set brightness %u failed ret=%d", (unsigned)level, (int)ret);
+    }
+    return ret;
+}
+
 int32_t axk_lcd_panel_reenable(void)
 {
     uint8_t brightness = 0xFFU;

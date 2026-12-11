@@ -75,4 +75,11 @@ int32_t axk_touch_lvgl_init(void);
  */
 int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len);
 
+/**
+ * @brief 距上一次触摸按下的毫秒数
+ *
+ * @return uint32_t 空闲毫秒数（开机后未触摸过则从启动算起）
+ */
+uint32_t axk_touch_idle_ms(void);
+
 #endif /* AXK_TOUCH_CST820_H */

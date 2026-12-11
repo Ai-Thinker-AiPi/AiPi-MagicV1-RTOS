@@ -41,6 +41,8 @@
 #include "axk_wifi.h"
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
+
+int32_t axk_backlight_start(void);
 #include "axk_ws2812.h"
 #include "axk_power_local_plugin.h"
 #include "rt_bench.h"
@@ -204,6 +206,9 @@ static void axk_display_init_task(void *arg)
             (void)axk_touch_lvgl_init();
         }
     }
+
+    /* 亮度定时器要在 LVGL 初始化之后创建（依赖 lv_timer） */
+    (void)axk_backlight_start();
 
     if (axk_ui_init() != 0) {
         AXK_LOGE("[ui] init failed");

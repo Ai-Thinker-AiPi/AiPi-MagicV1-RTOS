@@ -121,6 +121,15 @@ void axk_lcd_get_frames(void **frame0, void **frame1, uint32_t *bytes);
 int32_t axk_lcd_panel_reenable(void);
 
 /**
+ * @brief 设置面板亮度（CO5300 DCS 0x51）
+ *
+ * @param[in] level 0（全黑）..255（最亮）
+ * @return int32_t 0 成功；<0 驱动错误
+ * @note AMOLED 无背光，亮度靠面板内部寄存器；0 是真正的全黑。
+ */
+int32_t axk_lcd_set_brightness(uint8_t level);
+
+/**
  * @brief 画非对称静态测试图案并启动乒乓（排查行级故障用）
  *
  * @return int32_t 0 成功；-1 首帧提交失败

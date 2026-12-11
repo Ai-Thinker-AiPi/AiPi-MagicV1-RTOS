@@ -46,6 +46,8 @@ static struct bflb_device_s *s_axk_touch_gpio;
 static volatile bool s_axk_touch_irq;
 /** @brief 上一次上报是否为按下（按下期间需要持续读，才能抓到抬起） */
 static volatile bool s_axk_touch_pressed;
+/** @brief 最近一次按下的时间戳（ms），用于空闲自动调光 */
+static volatile uint32_t s_axk_touch_last_ms;
 
 /**
  * @brief 触摸 INT 中断回调（IO43 下降沿）
@@ -283,6 +285,7 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
     if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
         s_axk_touch_pressed = true;
+        s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
         data->point.x = (int32_t)p.x;
         data->point.y = (int32_t)p.y;
         data->state = LV_INDEV_STATE_PRESSED;
@@ -319,4 +322,9 @@ int32_t axk_touch_lvgl_init(void)
 
     AXK_LOGI("[touch] lvgl indev registered");
     return 0;
+}
+
+uint32_t axk_touch_idle_ms(void)
+{
+    return bflb_mtimer_get_time_ms() - s_axk_touch_last_ms;
 }

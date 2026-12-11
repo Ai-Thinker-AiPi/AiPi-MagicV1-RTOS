@@ -91,6 +91,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/led/axk_ws2812.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demos.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_analytics.c
