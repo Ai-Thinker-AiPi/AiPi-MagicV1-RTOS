@@ -22,8 +22,8 @@
 | 触摸 | I²C1 | SDA GPIO46 / SCL GPIO47，INT GPIO25，RST GPIO43 | 与加速度计共总线 |
 | 加速度计 | I²C1 + INT | `SC7A20_INT1` GPIO20、`SC7A20_INT2` GPIO21 | 6D 方向、运动/敲击 |
 | WS2812 灯环 | 单总线 + 使能 | DIN GPIO7、`WS2812_EN` GPIO6 | 负载开关拉高才出光 |
-| 插件总线 | UART2 | TX GPIO13 / RX GPIO14 | 帧协议走 emMCP，D+ 走 USB |
-| 插件排针 | SPI0 | SCS GPIO0、SCK GPIO1、MISO GPIO2、MOSI GPIO3、INT GPIO4 | 从机自描述 |
+| 插件总线（DDCP） | UART2 | **TX GPIO14 / RX GPIO13**（交叉接线，实测） | 帧协议 DDCP（行式 JSON-RPC），D+ 走 USB |
+| CH9438 串口扩展 | SPI0 | SCS GPIO0、SCK GPIO1、MISO GPIO2、MOSI GPIO3、INT GPIO4 | SPI→8×UART；**与 DDCP 无关**，不承载插件总线 |
 | 上位机 | USB | D+ GPIO40、D− GPIO41 | CDC 传运行文件、回读状态 |
 
 ## 三、上电与复位纪律

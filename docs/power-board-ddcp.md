@@ -8,12 +8,36 @@
 | 项 | 值 |
 |---|---|
 | 波特率 | 115200，8N1，无流控 |
-| Core 侧 | UART2：GPIO13=TX（网表 `EXT_RX`）、GPIO14=RX（网表 `EXT_TX`） |
+| Core 侧 | **UART2**：**GPIO14=TX（UART2_TXD）、GPIO13=RX（UART2_RXD）**，见下方接线说明 |
 | Power 侧 | USART2：PA2=TX（`EXT_TXD`）、PA3=RX（`EXT_RXD`） |
 | 调试口 | Power 侧另有一路单向 `LOG_TXD`（PA9），仅供日志 |
 | 接地 | **必须共地**，否则误码 |
 
-注意网表命名是**对端视角**：Core 的 `EXT_RX` 是"对方接收"，即 Core 发出去的那根。
+### 1.1 接线与方向（实测确认）
+
+网表命名是**对端视角**，且两板之间是**交叉接线**（Core 的 `EXT_TX` 接到对端的 `EXT_RX`）。
+因此 Core 侧的 UART2 方向必须按下面的映射配置，写反则「能发不能收」或完全不通：
+
+| Core 引脚 | 复用功能 | 寄存器实测 | 连到的网表 |
+|---|---|---|---|
+| **GPIO14** | `UART2_TXD` | `IO14(tx) sig2=10` | `EXT_TX`（对端接收） |
+| **GPIO13** | `UART2_RXD` | `IO13(rx) sig1=11` | `EXT_RX`（对端发送） |
+
+> 早期代码是 `GPIO13=TX / GPIO14=RX`（按网表字面理解），实测与接线相反，已纠正。
+
+### 1.2 与 CH9438 的关系：**无关**
+
+- Power 板的 DDCP **只走 UART2**（Core GPIO13/14 ↔ Power USART2 PA2/PA3）。
+- **CH9438（SPI0 → 8×UART，SPI2TTL）是独立的串口扩展**，不承载 DDCP，也不是访问 Power 板的路径。
+- 因此：**不要在 CH9438 的任何通道上周期性发测试数据**——若它与插件总线有共用/耦合，
+  这些字节会污染对端接收（实测 Power 板日志出现 `drop` 计数增长）。
+  CH9438 只保留版本探测与必要配置，收发测试仅在单独验证该芯片时临时启用。
+
+### 1.3 初始化顺序（必须遵守）
+
+`chan_open(AXK_CHAN_PLUGIN, 115200)` 必须在 **显示初始化（`axk_lcd_display_init`）之后**调用：
+实测在 `display_init` 之前把 IO14 配成 UART 会让显示初始化卡死（屏不亮）。
+同理，DDCP 运行时（`axk_ddcp_app_start`）要在 `chan_open` 之后启动，否则首次握手打在空链路上。
 
 ## 2. 帧格式
 

@@ -308,13 +308,8 @@ static int32_t run_os_boot_task(void *arg)
             (void)axk_ch9438_uart_config(1U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
             AXK_LOGI("[ch9438] uart0/uart1 configured 115200 8N1");
 
-            /* 中断接收：UART1 收到的数据回显出去，并计数 */
-            if (axk_ch9438_rx_start(axk_ch9438_echo_cb) == 0) {
-                (void)axk_ch9438_rx_enable(1U, true);
-                AXK_LOGI("[ch9438] rx irq started, echo on uart1 (waiting for external data)");
-            } else {
-                AXK_LOGE("[ch9438] rx irq start failed");
-            }
+            /* 不启用 CH9438 的收发：插件总线（DDCP）走 UART2，CH9438 是独立的
+             * SPI→8UART 扩展；往线上灌测试数据会干扰对端（Power 板）。 */
         } else {
             AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
             axk_ch9438_debug_dump();
@@ -344,16 +339,6 @@ static int32_t run_os_boot_task(void *arg)
         axk_rtc_time_t tm;
 
         g_axk_osal->task_delay(50U);
-
-        if ((tick % 40U) == 0U) { /* 2 s：UART1 周期发送，便于示波器/USB-TTL 验证 */
-            static const char msg[] = "AiPi-CH9438 UART1 test\r\n";
-            uint16_t rx_cnt = 0U;
-
-            (void)axk_ch9438_uart_write(1U, (const uint8_t *)msg, sizeof(msg) - 1U);
-            if (axk_ch9438_fifo_count(1U, false, &rx_cnt) == 0) {
-                AXK_LOGI("[ch9438] uart1 tx done, rx_fifo=%u", (unsigned)rx_cnt);
-            }
-        }
 
         if ((tick % 100U) == 0U) { /* 5 s：DDCP 链路诊断（收字节数增长说明 UART2 上有数据） */
             uint32_t caps = 0U;
