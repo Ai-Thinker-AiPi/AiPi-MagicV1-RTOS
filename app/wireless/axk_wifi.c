@@ -18,16 +18,15 @@
 #include "axk/common/axk_log.h"
 #include "axk_wifi.h"
 
-static char s_axk_wifi_ssid[MGMR_SSID_LEN + 1U];
+static char s_axk_wifi_ssid_24g[MGMR_SSID_LEN + 1U];
+static char s_axk_wifi_ssid_5g[MGMR_SSID_LEN + 1U];
+static char s_axk_wifi_ssid[MGMR_SSID_LEN + 1U]; /* 本次尝试使用的 SSID */
 static char s_axk_wifi_key[MGMR_KEY_LEN + 1U];
 static volatile bool s_axk_wifi_ip;
 static volatile bool s_axk_wifi_connecting;
 static TaskHandle_t s_axk_wifi_task;
 
 static bool axk_wifi_begin(void);
-
-/** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
-static volatile uint8_t s_axk_wifi_band;
 
 /** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
 static volatile uint8_t s_axk_wifi_band;
@@ -64,7 +63,7 @@ static void axk_wifi_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(6000)); /* 等 rfparam + mgmr 初始化完成 */
     AXK_LOGI("[wifi] mgmr state=%d", wifi_mgmr_state_get());
 
-    if (s_axk_wifi_ssid[0] == '\0') {
+    if ((s_axk_wifi_ssid_24g[0] == '\0') && (s_axk_wifi_ssid_5g[0] == '\0')) {
         AXK_LOGW("[wifi] no credentials, scan only");
         for (;;) {
             wifi_mgmr_scan_params_t scan;
@@ -134,6 +133,26 @@ static bool axk_wifi_begin(void)
     uint16_t freq = 0U;
     int32_t ret;
 
+    /* 频段决定用哪个 SSID（本路由器 2.4G/5G 是两个不同 SSID） */
+    memset(s_axk_wifi_ssid, 0, sizeof(s_axk_wifi_ssid));
+    if (s_axk_wifi_band == 1U) {
+        (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_5g, sizeof(s_axk_wifi_ssid) - 1U);
+        freq = 5180U; /* 5G 首信道 36 */
+    } else if (s_axk_wifi_band == 2U) {
+        (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_24g, sizeof(s_axk_wifi_ssid) - 1U);
+        freq = 2412U; /* 2.4G 首信道 1 */
+    } else {
+        /* 自动：优先 5G SSID，没有则用 2.4G */
+        (void)strncpy(s_axk_wifi_ssid,
+                      (s_axk_wifi_ssid_5g[0] != '\0') ? s_axk_wifi_ssid_5g : s_axk_wifi_ssid_24g,
+                      sizeof(s_axk_wifi_ssid) - 1U);
+    }
+
+    if (s_axk_wifi_ssid[0] == '\0') {
+        return false; /* 该频段没有配置 SSID */
+    }
+
+
     if ((s_axk_wifi_ssid[0] == '\0') || s_axk_wifi_connecting || s_axk_wifi_ip) {
         return false;
     }
@@ -141,20 +160,10 @@ static bool axk_wifi_begin(void)
     /* 用 wifi6 栈的简化 API（等价于 shell 命令 wifi_sta_connect）：
      *   wifi_sta_connect(ssid, key, bssid, akm_str, pmf_cfg, freq1, freq2, use_dhcp)
      * 频段用单信道（freq1 == freq2），与 SDK CLI 的 -c 语义一致；0 表示不限。 */
-    if (s_axk_wifi_band == 1U) {
-        freq = 5180U; /* 5G 首信道 36 */
-    } else if (s_axk_wifi_band == 2U) {
-        freq = 2412U; /* 2.4G 首信道 1 */
-    }
-
     s_axk_wifi_connecting = true;
     AXK_LOGI("[wifi] wifi_sta_connect \"%s\" freq=%u pmf=0 ...", s_axk_wifi_ssid, (unsigned)freq);
 
-    /* 先锁 BSSID + 信道（排除选错 BSSID），再用不带 BSSID 的方式重试 */
-    ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, "B8:F8:83:0D:9E:2A", NULL, 0U, 2412U, 2412U, 1U);
-    if (ret < 0) {
-        ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 0U, freq, freq, 1U);
-    }
+    ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 0U, freq, freq, 1U);
     if (ret < 0) {
         AXK_LOGW("[wifi] wifi_sta_connect ret=%d, retry pmf=1", (int)ret);
         ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 1U, freq, freq, 1U);
@@ -232,25 +241,25 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
     }
 }
 
-int32_t axk_wifi_start(const char *ssid, const char *key)
+int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *key)
 {
-    memset(s_axk_wifi_ssid, 0, sizeof(s_axk_wifi_ssid));
+    memset(s_axk_wifi_ssid_24g, 0, sizeof(s_axk_wifi_ssid_24g));
+    memset(s_axk_wifi_ssid_5g, 0, sizeof(s_axk_wifi_ssid_5g));
     memset(s_axk_wifi_key, 0, sizeof(s_axk_wifi_key));
 
-    if ((ssid != NULL) && (ssid[0] != '\0')) {
-        (void)strncpy(s_axk_wifi_ssid, ssid, sizeof(s_axk_wifi_ssid) - 1U);
-        if (key != NULL) {
-            (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
-        }
+    if ((ssid_24g != NULL) && (ssid_24g[0] != '\0')) {
+        (void)strncpy(s_axk_wifi_ssid_24g, ssid_24g, sizeof(s_axk_wifi_ssid_24g) - 1U);
+    }
+    if ((ssid_5g != NULL) && (ssid_5g[0] != '\0')) {
+        (void)strncpy(s_axk_wifi_ssid_5g, ssid_5g, sizeof(s_axk_wifi_ssid_5g) - 1U);
+    }
+    if (key != NULL) {
+        (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
     }
 
     async_register_event_filter(EV_WIFI, axk_wifi_event, NULL);
 
-    if (s_axk_wifi_ssid[0] != '\0') {
-        AXK_LOGI("[wifi] target ssid=\"%s\"", s_axk_wifi_ssid);
-    } else {
-        AXK_LOGI("[wifi] no credentials, monitor only");
-    }
+    AXK_LOGI("[wifi] targets: 2.4G=\"%s\" 5G=\"%s\"", s_axk_wifi_ssid_24g, s_axk_wifi_ssid_5g);
 
     if (xTaskCreate(axk_wifi_task, "axk_wifi", (4U * 1024U) / sizeof(StackType_t), NULL, tskIDLE_PRIORITY + 3U,
                     &s_axk_wifi_task) != pdPASS) {

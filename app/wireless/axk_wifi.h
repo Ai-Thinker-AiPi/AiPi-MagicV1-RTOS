@@ -11,13 +11,14 @@
 #include <stdint.h>
 
 /**
- * @brief 启动 WiFi：注册事件、扫描、按凭据连接、拿到 IP 后做联网自检
+ * @brief 启动 WiFi：按频段选择 SSID 自动跟随（5G 优先，失败回落 2.4G）
  *
- * @param[in] ssid 目标 SSID（NULL 或空串表示只扫描不连接）
- * @param[in] key  密码（开放网络传空串）
+ * @param[in] ssid_24g 2.4G 的 SSID（NULL/空 表示该频段不尝试）
+ * @param[in] ssid_5g  5G 的 SSID（NULL/空 表示该频段不尝试）
+ * @param[in] key      密码（两个 SSID 共用；开放网络传空串）
  * @return int32_t 0 启动成功
  */
-int32_t axk_wifi_start(const char *ssid, const char *key);
+int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *key);
 
 /**
  * @brief 查询当前联网状态
