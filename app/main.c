@@ -40,6 +40,7 @@
 #include "axk_ch9438.h"
 #include "axk_wifi.h"
 #include "axk_power_test.h"
+#include "axk_power_cli.h"
 #include "axk_power_local_plugin.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
@@ -180,6 +181,7 @@ static void axk_display_init_task(void *arg)
     if (axk_ddcp_app_start() != AXK_OK) {
         AXK_LOGE("[ddcp] runtime start failed");
     }
+    (void)axk_power_cli_start(); /* log 口指令：pwr list/all/scan/... */
 
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");

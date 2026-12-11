@@ -105,6 +105,12 @@ static int32_t ddcp_boot_task(void *arg)
     s_ready = 1U;
     AXK_LOGI("[ddcp] ready: %u caps", (unsigned)s_cap_count);
 
+    /* 列出插件暴露的能力（plugin.cap + 别名），便于对接对端语义 */
+    for (uint32_t i = 0U; i < s_cap_count; i++) {
+        AXK_LOGI("[ddcp]   cap %u.%u  %s", (unsigned)s_reg.desc[i].plugin_id, (unsigned)s_reg.desc[i].cap_id,
+                 s_reg.desc[i].name);
+    }
+
     /* 演示：调用第一条能力的入参 1，验证"能力层 → 传输层 → 插件"整条链路 */
     if ((s_cap_count > 0U) &&
         (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
