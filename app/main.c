@@ -30,6 +30,7 @@
 
 #include "axk/common/axk_abi.h"
 #include "ddcp/axk_ddcp_app.h"
+#include "axk_diag_app.h"      /* app/diag 已在 include 路径里 */
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_imu.h"
@@ -183,6 +184,10 @@ static void axk_display_init_task(void *arg)
     /* 通道已就绪，再启动 DDCP 运行时（握手必须发生在 chan_open 之后） */
     if (axk_ddcp_app_start() != AXK_OK) {
         AXK_LOGE("[ddcp] runtime start failed");
+    }
+    /* 诊断运行时（T5）：心跳 + 周期自检 + 每 10 s 快照 */
+    if (axk_diag_app_start() != AXK_OK) {
+        AXK_LOGE("[diag] runtime start failed");
     }
     (void)axk_power_cli_start(); /* log 口指令：pwr list/all/scan/... */
 

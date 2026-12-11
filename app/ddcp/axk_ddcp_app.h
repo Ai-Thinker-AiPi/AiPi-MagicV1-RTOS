@@ -38,6 +38,17 @@ int32_t axk_ddcp_app_start(void);
 int32_t axk_ddcp_app_status(uint32_t *cap_count, uint8_t *ready, uint32_t *rx_bytes);
 
 /**
+ * @brief 读链路计数（供诊断模块自检）
+ *
+ * @param[out] timeout 超时次数，可为空
+ * @param[out] drop    丢行次数，可为空
+ * @param[out] stale   迟到应答次数，可为空
+ * @param[out] busy    在途槽占用中返回失败的次数，可为空
+ * @return     int32_t AXK_OK
+ */
+int32_t axk_ddcp_app_stats(uint32_t *timeout, uint32_t *drop, uint32_t *stale, uint32_t *busy);
+
+/**
  * @brief 调用一个能力（走能力层分派）
  *
  * @param[in]  plugin_id 插件编号

@@ -76,6 +76,7 @@ sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/uart)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/diag)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/wireless)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/power)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/led)
@@ -84,6 +85,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/power/axk_power_local_plugin.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/power/axk_power_cli.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/power/axk_power_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/diag/axk_diag_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ddcp_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cli.c

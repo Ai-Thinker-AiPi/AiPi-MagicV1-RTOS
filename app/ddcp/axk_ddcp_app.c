@@ -217,3 +217,29 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
     taskEXIT_CRITICAL();
     return ret;
 }
+
+/**
+ * @brief 读链路计数（供诊断模块自检）
+ *
+ * @param[out] timeout 超时次数，可为空
+ * @param[out] drop    丢行次数，可为空
+ * @param[out] stale   迟到应答次数，可为空
+ * @param[out] busy    在途槽占用中返回失败的次数，可为空
+ * @return     int32_t AXK_OK
+ */
+int32_t axk_ddcp_app_stats(uint32_t *timeout, uint32_t *drop, uint32_t *stale, uint32_t *busy)
+{
+    if (timeout != NULL) {
+        *timeout = s_tp.timeout_cnt;
+    }
+    if (drop != NULL) {
+        *drop = s_tp.drop_cnt;
+    }
+    if (stale != NULL) {
+        *stale = s_tp.stale_cnt;
+    }
+    if (busy != NULL) {
+        *busy = s_tp.busy;
+    }
+    return AXK_OK;
+}
