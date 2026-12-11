@@ -4,3 +4,7 @@
 [submodule "libs/aipi-os"]
 	path = libs/aipi-os
 	url = https://github.com/Ai-Thinker-AiPi/AiPi-OS-Lib.git
+[submodule "third_party/ddcp"]
+	path = third_party/ddcp
+	url = https://github.com/Ai-Thinker-AiPi/AiPi-Magic-DDCP.git
+	branch = main

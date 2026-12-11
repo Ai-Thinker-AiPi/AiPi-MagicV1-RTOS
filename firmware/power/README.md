@@ -3,17 +3,39 @@
 > 本目录只放**可移植核心**：不依赖 CH32 标准外设库，也不依赖 MounRiver 工程结构。
 > 把它拷进 Power 板的 MounRiver 工程，实现 6 个 HAL 钩子即可。
 
-## 1. 文件
+## 1. 文件与构建
+
+协议实现**不在本目录**——来自子模块 `third_party/ddcp`（AiPi-Magic-DDCP v1.2.2），
+与设备侧（AiPi-OS）共用同一份代码。本目录只有三样东西：
 
 | 文件 | 说明 |
 |---|---|
-| `ddcp_power.c/.h` | DDCP/MCP 服务核心：按行分帧、方法识别、工具实现、回包 |
-| `test_host.c` | **主机侧自测**（gcc 直接跑，不需要硬件），验证协议逻辑 |
+| `power_plugin.c/.h` | 4 条 `power.*` 能力实现 + 7 个 HAL 钩子声明 |
+| `ddcp_config.h` | **本工程的 DDCP 配置**：`DDCP_USE_CJSON=1`（覆盖库默认值，不改子模块） |
+| `test_host.c` | 主机侧自测（gcc 直接跑，不需要硬件） |
+| `build_host_test.sh` | 一键编译+运行自测 |
 
 ```bash
-gcc -std=c99 -Wall -Wextra -o /tmp/ddcp_test ddcp_power.c test_host.c && /tmp/ddcp_test
-# 期望：8 个用例 ALL PASS（initialize / 通知静默 / tools.list / 1.1~1.4 / 两个错误码）
+./build_host_test.sh
+# 期望：9 个用例 ALL PASS（initialize / 通知静默 / tools.list / 1.1~1.4 / 错误码 / 故障位）
 ```
+
+### JSON 后端：用 cJSON
+
+按库的设计，后端只由 `config/ddcp_config.h` 决定。**不要改子模块里的那份**，
+而是用本目录的 `ddcp_config.h` 覆盖（编译时 `-I.` 放在 `-I third_party/ddcp/config` 之前）：
+
+```c
+#define DDCP_USE_CJSON      1                                     /* 用 cJSON */
+#define DDCP_CJSON_DIR      "../../os/components/utils/cjson"     /* 复用 SDK 里那份，不复制 */
+#define DDCP_CJSON_NESTING_LIMIT 6                                /* 与设备侧 AXK_DDCP_MAX_DEPTH 一致 */
+```
+
+链接时需要多编译两个文件：`third_party/ddcp/src/axk_ddcp_cjson.c` 与 SDK 的 `cJSON.c`。
+
+> **MCU 上务必挂静态池**：`cJSON_InitHooks()` 指到静态缓冲（CH32V203G6U6 只有 20 KB SRAM），
+> 否则每次解析都会 `malloc`。零分配后端最坏栈 672 B；cJSON 后端更省栈但吃堆。
+> 单行 ≤512 B 的前提下，建议给 cJSON 准备 **1.5 KB** 静态池。
 
 ## 2. 接线（Power 板 J 连接器 → Core 板）
 

@@ -56,18 +56,24 @@
 
 ## 5. 错误码
 
-| 场景 | error.code |
-|---|---|
-| JSON 解析失败 | -32700 |
-| 方法不存在 / 工具号未知 | -32601 |
-| 参数非法（如 ch 越界） | -32602 |
+| 场景 | error.code | 说明 |
+|---|---|---|
+| JSON 解析失败 | -32700 | 报文不是合法 JSON |
+| 方法不存在 / 工具号未知 | -32601 | 例如 `"name":"1.9"` |
+| 能力执行失败 | **-32603** | 能力函数返回错误（如通道越界）；库统一映射为 internal error |
+| 协议层参数非法 | -32602 | 报文结构缺字段等（业务参数校验走 -32603） |
 
 ## 6. 两侧实现位置
 
 | 侧 | 代码 |
 |---|---|
-| Power 板（CH32V203） | `firmware/power/ddcp_power.c`（可移植核心）+ 6 个 HAL 钩子，见 `firmware/power/README.md` |
-| Core 板（BL618） | `app/ddcp/axk_ddcp_app.c`（DDCP 运行时）+ `app/power/axk_power_test.c`（联调测试） |
+| 协议库（两端共用） | `third_party/ddcp`（AiPi-Magic-DDCP v1.2.2）：报文层 + 插件参考实现 |
+| Power 板（CH32V203） | `firmware/power/power_plugin.c`（4 条能力 + HAL）+ `ddcp_config.h`（**cJSON 后端**），见 `firmware/power/README.md` |
+| Core 板（BL618） | `app/ddcp/axk_ddcp_app.c`（DDCP 运行时，报文实现来自 `libs/aipi-os/lib/libaxk_core.a`）+ `app/power/axk_power_test.c`（联调测试） |
+
+> **注意**：设备侧**不要**再编译 `third_party/ddcp/src/axk_ddcp.c`——它与
+> `libaxk_core.a` 里的同名符号重复。库在本工程的角色是：插件端实现 + 协议唯一出处。
+> 两端头文件一致性用 `tools/check_ddcp_sync.sh` 校验（CI/升级 SDK 后跑）。
 
 ## 7. 验收判据（上板后）
 
