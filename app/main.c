@@ -166,6 +166,16 @@ static void axk_display_init_task(void *arg)
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
 
+    /* 插件通道（UART2）必须在显示初始化之后打开：
+     * 实测在 display_init 之前配 IO14 为 UART 会卡死显示初始化 */
+#if !defined(AXK_POWER_LOOPBACK_SELFTEST) || (AXK_POWER_LOOPBACK_SELFTEST == 0)
+    if (g_axk_port->chan_open((uint8_t)AXK_CHAN_PLUGIN, 115200U) != AXK_OK) {
+        AXK_LOGE("[ddcp] plugin channel open failed (uart2)");
+    } else {
+        AXK_LOGI("[ddcp] plugin channel open (uart2 @115200)");
+    }
+#endif
+
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");
         vTaskDelete(NULL);
@@ -260,11 +270,6 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_power_local_plugin_start();
 #else
     /* 真实链路：DDCP 运行时自己不开通道，UART2 的引脚/波特率必须在这里初始化 */
-    if (g_axk_port->chan_open((uint8_t)AXK_CHAN_PLUGIN, 115200U) != AXK_OK) {
-        AXK_LOGE("[ddcp] plugin channel open failed (uart2)");
-    } else {
-        AXK_LOGI("[ddcp] plugin channel open (uart2 @115200)");
-    }
 #endif
     (void)axk_power_test_start(); /* Power 板联调：等 DDCP 就绪后周期调用 power.* */
 
