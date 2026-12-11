@@ -31,7 +31,12 @@
 #define AXK_PORT_PLUGIN_BAUD   115200U
 
 static struct bflb_device_s *s_axk_plugin_uart;
-static uint32_t s_axk_plugin_tx_dump;
+
+/* 发送抓包：DDCP 是行式 JSON，按 '\n' 拼成整行再打印，日志才可读 */
+#define AXK_PORT_TXLINE_MAX 128U  /* 截断打印：过长会把日志栈撑爆 */
+static char s_axk_tx_line[AXK_PORT_TXLINE_MAX];
+static uint32_t s_axk_tx_len;
+static uint8_t s_axk_tx_ovf;
 
 /* 调试用软件回环：把插件通道的收发改成本机内存环路（不接外部插件时自测 DDCP） */
 #define AXK_PORT_LOOP_RING 1024U
@@ -210,12 +215,22 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
 
     if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && (s_axk_plugin_uart != NULL)) {
         int32_t ret = (bflb_uart_put_block(s_axk_plugin_uart, (uint8_t *)buf, len) >= 0) ? AXK_OK : AXK_ERROR;
+        const uint8_t *p = (const uint8_t *)buf;
 
-        /* 前若干次发送抓包：确认线上是 DDCP 的行式 JSON（含换行） */
-        if (s_axk_plugin_tx_dump < 3U) {
-            s_axk_plugin_tx_dump++;
-            AXK_LOGI("[uart2] tx[%u] %uB: %.*s", (unsigned)s_axk_plugin_tx_dump, (unsigned)len, (int)len,
-                     (const char *)buf);
+        /* 把发往 UART2 的字节按行拼接后打印：一行就是一条完整的 DDCP 报文 */
+        for (uint32_t i = 0U; i < len; i++) {
+            if (p[i] == (uint8_t)'\n') {
+                s_axk_tx_line[s_axk_tx_len] = '\0';
+                AXK_LOGI("[uart2] TX %s%s", s_axk_tx_line, (s_axk_tx_ovf != 0U) ? "..." : "");
+                s_axk_tx_len = 0U;
+                s_axk_tx_ovf = 0U;
+            } else if (s_axk_tx_len < (AXK_PORT_TXLINE_MAX - 1U)) {
+                char c = (char)p[i];
+
+                s_axk_tx_line[s_axk_tx_len++] = ((c >= 0x20) && (c < 0x7F)) ? c : '.';
+            } else {
+                s_axk_tx_ovf = 1U; /* 只标记溢出，继续吞字节，避免超长打印 */
+            }
         }
         return ret;
     }
