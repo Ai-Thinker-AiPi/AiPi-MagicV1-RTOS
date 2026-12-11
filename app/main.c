@@ -250,6 +250,11 @@ static int32_t run_os_boot_task(void *arg)
 
     AXK_LOGI("[os] scheduler running, osal checks done");
     (void)axk_osal_selftest_run();
+
+    /* DDCP：插件总线（MCP over UART）运行时；握手失败只影响 DDCP 自身 */
+    if (axk_ddcp_app_start() != AXK_OK) {
+        AXK_LOGW("[ddcp] start failed");
+    }
     /* WiFi：连 FAE@Seahi，依次测 2.4G 与 5G */
     (void)axk_wifi_start("FAE@Seahi", "FAE@Seahi_5G", "fae12345678");
 
