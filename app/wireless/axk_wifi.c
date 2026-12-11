@@ -24,10 +24,14 @@ static volatile bool s_axk_wifi_ip;
 static volatile bool s_axk_wifi_connecting;
 static TaskHandle_t s_axk_wifi_task;
 
-static void axk_wifi_connect(void);
+static bool axk_wifi_begin(void);
 
-/** @brief 频段选择：0 = 2.4G，1 = 5G */
+/** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
 static volatile uint8_t s_axk_wifi_band;
+
+/** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
+static volatile uint8_t s_axk_wifi_band;
+
 
 /**
  * @brief 打印当前 IPv4 地址与网关
@@ -71,58 +75,52 @@ static void axk_wifi_task(void *arg)
         }
     }
 
-    /* 自动跟随 AP 频段：
-     *   1) 优先 5G（同 SSID 双频广播时吞吐更好）
-     *   2) 5G 连不上（超时/失败）→ 回落 2.4G
-     *   3) 任一频段断开 → 重新按 1) 的顺序评估，实现随 AP 频段跟随 */
+    /* 频段跟随：先自动（跟随 AP），失败再 5G / 2.4G 各试一次；掉线自动重来 */
     for (;;) {
+        uint8_t ch = 0U;
+        int rssi = 0;
+        static const uint8_t band_order[3] = { 0U, 1U, 2U };
+        bool online = false;
+
         if (s_axk_wifi_ip) {
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
 
-        /* 先自动（跟随 AP），再 5G、最后 2.4G */
-        static const uint8_t band_order[3] = { 0U, 1U, 2U };
-
-        for (uint8_t idx = 0U; idx < 3U; idx++) {
-            uint8_t band = band_order[idx];
-            uint8_t ch = 0U;
-            int rssi = 0;
-
-            if (s_axk_wifi_ip) {
-                break;
-            }
-
-            s_axk_wifi_band = band;
+        for (uint8_t bi = 0U; (bi < 3U) && !online; bi++) {
+            s_axk_wifi_band = band_order[bi];
             s_axk_wifi_connecting = false;
             s_axk_wifi_ip = false;
 
-            AXK_LOGI("[wifi] try %s ...", (band == 0U) ? "auto" : ((band == 1U) ? "5G" : "2.4G"));
-            axk_wifi_connect();
+            if (!axk_wifi_begin()) {
+                continue;
+            }
 
-            for (uint32_t i = 0U; (i < 24U) && !s_axk_wifi_ip; i++) {
-                vTaskDelay(pdMS_TO_TICKS(500)); /* 每档最多等 12 s */
+            for (uint32_t i = 0U; (i < 30U) && !s_axk_wifi_ip; i++) {
+                vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
             }
 
             if (s_axk_wifi_ip) {
                 (void)wifi_mgmr_sta_channel_get(&ch);
                 (void)wifi_mgmr_sta_rssi_get(&rssi);
-                AXK_LOGI("[wifi] online on %s (ch=%u, %d dBm)", (ch <= 14U) ? "2.4G" : "5G", (unsigned)ch, rssi);
+                AXK_LOGI("[wifi] online: %s ch=%u %d dBm", (ch <= 14U) ? "2.4G" : "5G", (unsigned)ch, rssi);
                 axk_wifi_log_ip();
+                online = true;
                 break;
             }
 
-            AXK_LOGW("[wifi] %s not joined, next", (band == 0U) ? "auto" : ((band == 1U) ? "5G" : "2.4G"));
             (void)wifi_sta_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
 
-        if (!s_axk_wifi_ip) {
-            AXK_LOGE("[wifi] no band joined, retry in 5 s");
+        if (!online) {
+            AXK_LOGE("[wifi] connect failed, retry in 5 s");
             vTaskDelay(pdMS_TO_TICKS(5000));
         }
     }
 }
+
+
 
 
 
@@ -131,47 +129,48 @@ static void axk_wifi_task(void *arg)
  *
  * @return void
  */
-static void axk_wifi_connect(void)
+static bool axk_wifi_begin(void)
 {
-    wifi_mgmr_sta_connect_params_t cfg;
+    uint16_t freq = 0U;
+    int32_t ret;
 
     if ((s_axk_wifi_ssid[0] == '\0') || s_axk_wifi_connecting || s_axk_wifi_ip) {
-        return;
+        return false;
     }
 
-    memset(&cfg, 0, sizeof(cfg));
-    (void)strncpy(cfg.ssid, s_axk_wifi_ssid, sizeof(cfg.ssid) - 1U);
-    (void)strncpy(cfg.key, s_axk_wifi_key, sizeof(cfg.key) - 1U);
-    cfg.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
-    cfg.key_len = (uint8_t)strlen(s_axk_wifi_key);
-    cfg.use_dhcp = 1U;
-    cfg.timeout_ms = 20000;
-
-    /* 目标 AP 是 WPA2-PSK/WPA-PSK（PMF 0）：显式指定 AKM，避免被 SAE/WPA3 握手卡住
-     * （实测：不指定时 key_mgmt 含 SAE，关联成功但收不到 EAPOL 1/4） */
-    (void)strncpy(cfg.akm_str, "WPA2-PSK", sizeof(cfg.akm_str) - 1U);
-    cfg.akm_len = (uint8_t)strlen(cfg.akm_str);
-    cfg.wpa_flags = WIFI_MGMR_STA_PREFER_WPA2;
-    cfg.pmf_cfg = 0U;
-
-    /* 频段提示：0 = 自动（全信道，跟随 AP 实际所在频段）
-     *           1 = 5G 优先  2 = 2.4G */
+    /* 用 wifi6 栈的简化 API（等价于 shell 命令 wifi_sta_connect）：
+     *   wifi_sta_connect(ssid, key, bssid, akm_str, pmf_cfg, freq1, freq2, use_dhcp)
+     * 频段用单信道（freq1 == freq2），与 SDK CLI 的 -c 语义一致；0 表示不限。 */
     if (s_axk_wifi_band == 1U) {
-        cfg.freq1 = 5180U;
-        cfg.freq2 = 5825U;
+        freq = 5180U; /* 5G 首信道 36 */
     } else if (s_axk_wifi_band == 2U) {
-        cfg.freq1 = 2412U;
-        cfg.freq2 = 2484U;
+        freq = 2412U; /* 2.4G 首信道 1 */
     }
 
     s_axk_wifi_connecting = true;
-    AXK_LOGI("[wifi] connecting to \"%s\" ...", s_axk_wifi_ssid);
+    AXK_LOGI("[wifi] wifi_sta_connect \"%s\" freq=%u pmf=0 ...", s_axk_wifi_ssid, (unsigned)freq);
 
-    if (wifi_mgmr_sta_connect(&cfg) != 0) {
-        s_axk_wifi_connecting = false;
-        AXK_LOGE("[wifi] connect call failed");
+    /* 先锁 BSSID + 信道（排除选错 BSSID），再用不带 BSSID 的方式重试 */
+    ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, "B8:F8:83:0D:9E:2A", NULL, 0U, 2412U, 2412U, 1U);
+    if (ret < 0) {
+        ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 0U, freq, freq, 1U);
     }
+    if (ret < 0) {
+        AXK_LOGW("[wifi] wifi_sta_connect ret=%d, retry pmf=1", (int)ret);
+        ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 1U, freq, freq, 1U);
+    }
+
+    if (ret < 0) {
+        s_axk_wifi_connecting = false;
+        AXK_LOGE("[wifi] wifi_sta_connect FAILED ret=%d", (int)ret);
+        return false;
+    }
+
+    AXK_LOGI("[wifi] wifi_sta_connect ok");
+    return true;
 }
+
+
 
 /**
  * @brief WiFi 事件处理
@@ -197,7 +196,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             if (wifi_mgmr_sta_scan(&scan) != 0) {
                 AXK_LOGW("[wifi] scan call failed");
             }
-            axk_wifi_connect();
+            (void)axk_wifi_begin();
             break;
         }
 
