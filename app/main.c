@@ -39,6 +39,7 @@
 #include "axk_touch_cst820.h"
 #include "axk_ch9438.h"
 #include "axk_wifi.h"
+#include "axk_power_test.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
 #include "axk/execution/axk_vm.h"
@@ -253,6 +254,8 @@ static int32_t run_os_boot_task(void *arg)
     (void)axk_osal_selftest_run();
 
     /* DDCP：插件总线（MCP over UART）运行时；握手失败只影响 DDCP 自身 */
+    (void)axk_power_test_start(); /* Power 板联调：等 DDCP 就绪后周期调用 power.* */
+
     if (axk_ddcp_app_start() != AXK_OK) {
         AXK_LOGW("[ddcp] start failed");
     }

@@ -1,0 +1,92 @@
+# Power 板 ↔ Core 板：DDCP 接口约定
+
+> 适用：AiPi-MagicV1 Power 板（CH32V203G6U6）与 Core 板（BL618DG）之间的串口协议。
+> 传输沿用 DDCP：**MCP / JSON-RPC 2.0，一行一条 JSON，`\n` 分帧**（规范见 `AiPi-OS/docs/ddcp-mcp.md`）。
+
+## 1. 物理层
+
+| 项 | 值 |
+|---|---|
+| 波特率 | 115200，8N1，无流控 |
+| Core 侧 | UART2：GPIO13=TX（网表 `EXT_RX`）、GPIO14=RX（网表 `EXT_TX`） |
+| Power 侧 | USART2：PA2=TX（`EXT_TXD`）、PA3=RX（`EXT_RXD`） |
+| 调试口 | Power 侧另有一路单向 `LOG_TXD`（PA9），仅供日志 |
+| 接地 | **必须共地**，否则误码 |
+
+注意网表命名是**对端视角**：Core 的 `EXT_RX` 是"对方接收"，即 Core 发出去的那根。
+
+## 2. 帧格式
+
+- 一行一条完整 JSON，以 `\n` 结束；`\r` 忽略；
+- 单行 ≤ **512 字节**，超限整行丢弃；
+- 半行空闲 > **5 ms** 视为残帧丢弃（Core 侧 `AXK_DDCP_IDLE_MS`）；
+- 回包 `id` 必须与请求一致。
+
+## 3. 握手
+
+```json
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"aipi-os","version":"0.1.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"power-ch32v203","version":"0.1.0"}}}
+→ {"jsonrpc":"2.0","method":"notifications/initialized"}          // 通知，不回应
+→ {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+← {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"1.1","description":"power.status"}, ...]}}
+```
+
+工具名格式 `插件号.能力号`，本板固定 **插件 1**。
+
+## 4. 工具定义
+
+调用格式：
+
+```json
+→ {"jsonrpc":"2.0","id":N,"method":"tools/call","params":{"name":"1.2","arguments":{"value":257}}}
+← {"jsonrpc":"2.0","id":N,"result":{"value":0}}
+```
+
+**入参/出参都是单个 int16 `value`**（V1a 能力 ABI 就这么窄）。
+
+| 工具 | name | value 入参 | value 出参 |
+|---|---|---|---|
+| 状态位图 | `1.1` power.status | 忽略（0） | bit0..5 = CH1..CH6 使能；bit6 = POWER_ERR（1=故障）；bit7 = EXP_ADC_EN |
+| 开关通道 | `1.2` power.set_ch | `(ch << 8) | en`，ch=1..6，en=0/1 | 0 成功；参数非法回 -32602 |
+| 读电流 | `1.3` power.read_adc | 1..6=CH1..6 电流，7=EXP_ADC，8=BAT_VCC | 电流 mA（int16 饱和；EXP_ADC/BAT_VCC 为 mV 或原始值，由实现约定） |
+| 清故障 | `1.4` power.err_clear | 忽略 | 0 |
+
+示例：开 CH1 → `value = (1<<8)|1 = 257`；关 CH1 → `value = (1<<8)|0 = 256`。
+
+## 5. 错误码
+
+| 场景 | error.code |
+|---|---|
+| JSON 解析失败 | -32700 |
+| 方法不存在 / 工具号未知 | -32601 |
+| 参数非法（如 ch 越界） | -32602 |
+
+## 6. 两侧实现位置
+
+| 侧 | 代码 |
+|---|---|
+| Power 板（CH32V203） | `firmware/power/ddcp_power.c`（可移植核心）+ 6 个 HAL 钩子，见 `firmware/power/README.md` |
+| Core 板（BL618） | `app/ddcp/axk_ddcp_app.c`（DDCP 运行时）+ `app/power/axk_power_test.c`（联调测试） |
+
+## 7. 验收判据（上板后）
+
+Core 侧串口应看到：
+
+```text
+[ddcp] ...                                   ← 握手完成
+[pwr] ddcp ready, caps=N, start power test
+[pwr] status=0x81 (ch1..6 en, err, exp_en)   ← bit7=EXP_ADC_EN、bit0=CH1
+[pwr] set_ch1 on / off
+[pwr] ch1=... mA
+[pwr] exp_adc=...
+```
+
+不接 Power 板时：握手超时并周期重试，**不影响**其它功能（WiFi/屏/触摸照常）。
+
+## 8. 尚未验证（等硬件）
+
+1. INA180 采样电阻与增益换算（`read_ma` 的系数）；
+2. POWER_ERR 的极性与锁存行为（U13 FLQ 开漏，需上拉）；
+3. 115200 在长排线上的误码率（必要时降到 57600）；
+4. Power 板 3V3 与 Core 板是否共地良好（pogo/排线接触电阻）。
