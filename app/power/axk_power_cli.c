@@ -15,6 +15,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_ddcp_app.h"
+#include "axk_ws2812.h"
 
 #include "axk_power_cli.h"
 
@@ -181,6 +182,42 @@ static void pwr_exec(char *line)
 
     if (*arg == '\0') {
         pwr_help();
+        return;
+    }
+
+    if (strncmp(arg, "led", 3) == 0) {
+        const char *t = arg + 3;
+        int32_t rgb[3] = { -1, -1, -1 };
+        uint8_t n = 0U;
+
+        while ((*t != '\0') && (n < 3U)) {
+            while ((*t == ' ') || (*t == '\t')) {
+                t++;
+            }
+            if ((*t >= '0') && (*t <= '9')) {
+                int32_t v = 0;
+
+                while ((*t >= '0') && (*t <= '9')) {
+                    v = (v * 10) + (*t - '0');
+                    t++;
+                }
+                rgb[n++] = v;
+            } else if (strncmp(t, "off", 3) == 0) {
+                axk_ws2812_power(false);
+                AXK_LOGI("led off");
+                return;
+            } else {
+                break;
+            }
+        }
+
+        if (n == 3U) {
+            (void)axk_ws2812_power(true);
+            (void)axk_ws2812_fill((uint8_t)rgb[0], (uint8_t)rgb[1], (uint8_t)rgb[2]);
+            AXK_LOGI("led rgb(%d,%d,%d)", (int)rgb[0], (int)rgb[1], (int)rgb[2]);
+        } else {
+            AXK_LOGE("led <r> <g> <b> | led off");
+        }
         return;
     }
 

@@ -41,6 +41,7 @@
 #include "axk_wifi.h"
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
+#include "axk_ws2812.h"
 #include "axk_power_local_plugin.h"
 #include "rt_bench.h"
 #include "axk/execution/axk_prog.h"
@@ -182,6 +183,11 @@ static void axk_display_init_task(void *arg)
         AXK_LOGE("[ddcp] runtime start failed");
     }
     (void)axk_power_cli_start(); /* log 口指令：pwr list/all/scan/... */
+
+    /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
+    if (axk_ws2812_init(8U) == 0) {
+        (void)axk_ws2812_fill(0U, 32U, 0U);
+    }
 
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");
