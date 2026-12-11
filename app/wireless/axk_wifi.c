@@ -38,8 +38,11 @@ static TaskHandle_t s_axk_wifi_task;
 /** @brief WiFi 省电（DTIM）总开关：1=拿到 IP 后自动进入 PS，降功耗/降温 */
 #define AXK_WIFI_PS_ENABLE 1
 
-/** @brief 监听 AP beacon 的间隔（beacon 数）：与 AP DTIM 共同决定唤醒频率 */
-#define AXK_WIFI_LISTEN_INTERVAL 3U
+/** @brief 监听 AP beacon 的间隔（beacon 数）：默认 10，等效"DTIM10"的射频唤醒节奏
+ *  @note DTIM 周期由 AP 决定（STA 改不了），listen_interval 是 STA 侧能控的等效旋钮。
+ *        10 意味着每 10 个 beacon 才醒一次，功耗/发热明显低于 1~3，
+ *        代价是下行延迟与组播及时性变差。 */
+#define AXK_WIFI_LISTEN_INTERVAL 10U
 
 /** @brief 运行时配置的 listen_interval（1..100，下次连接生效） */
 static volatile uint8_t s_axk_wifi_listen = AXK_WIFI_LISTEN_INTERVAL;
