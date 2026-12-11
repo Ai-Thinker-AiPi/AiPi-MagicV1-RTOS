@@ -34,6 +34,15 @@ int32_t axk_lcd_lvgl_init(void);
  */
 int32_t axk_lcd_lvgl_task_start(void);
 
+/**
+ * @brief 读最近一个统计窗口的出图帧率
+ *
+ * @param[out] fps   帧率（每秒成功提交上屏的帧数），可为 NULL
+ * @param[out] flips 窗口内帧数，可为 NULL
+ * @return void
+ */
+void axk_lcd_lvgl_get_stats(uint32_t *fps, uint32_t *flips);
+
 #ifdef __cplusplus
 }
 #endif

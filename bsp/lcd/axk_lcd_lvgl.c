@@ -41,6 +41,8 @@ static volatile uint32_t s_cnt_flip_ok;
 static volatile uint32_t s_cnt_flip_bad;
 static volatile int32_t s_last_rc;
 static volatile uint32_t s_cnt_stuck;
+static volatile uint32_t s_last_fps;
+static volatile uint32_t s_last_flips;
 static const void *s_last_submit;
 
 static uint32_t axk_lvgl_tick_cb(void)
@@ -167,6 +169,8 @@ static void axk_lvgl_task(void *param)
             s_wakes = 0U;
             s_win_start_us = now;
             s_prev_ok = s_cnt_flip_ok;
+            s_last_fps = fps;
+            s_last_flips = flips;
         }
 
         /* lv_timer_handler 返回 0 表示“有定时器立刻到期”，不能当成最大睡眠 */
@@ -242,4 +246,14 @@ int32_t axk_lcd_lvgl_task_start(void)
     }
 
     return 0;
+}
+
+void axk_lcd_lvgl_get_stats(uint32_t *fps, uint32_t *flips)
+{
+    if (fps != NULL) {
+        *fps = s_last_fps;
+    }
+    if (flips != NULL) {
+        *flips = s_last_flips;
+    }
 }

@@ -12,6 +12,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_lcd_co5300.h"
+#include "axk_lcd_lvgl.h"
 #include "lv_demo_widgets.h"
 #include "axk_ui.h"
 
@@ -86,6 +87,53 @@ static lv_obj_t *axk_ui_card_create(lv_obj_t *parent, int32_t x, int32_t y, int3
     return card;
 }
 
+
+#if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
+/** @brief 屏上 FPS 浮层（右上角，1 Hz 刷新） */
+static lv_obj_t *s_fps_label;
+
+/**
+ * @brief FPS 浮层定时器：从渲染端口读最近窗口的真实出图帧率
+ *
+ * @param[in] timer LVGL 定时器（未使用）
+ * @return void
+ */
+static void axk_ui_fps_timer_cb(lv_timer_t *timer)
+{
+    uint32_t fps = 0U;
+    char buf[24];
+
+    (void)timer;
+
+    axk_lcd_lvgl_get_stats(&fps, NULL);
+    lv_snprintf(buf, sizeof(buf), "FPS %u", (unsigned)fps);
+    lv_label_set_text(s_fps_label, buf);
+}
+
+/**
+ * @brief 在顶层创建 FPS 浮层（不干扰 demo 布局）
+ *
+ * @return void
+ */
+static void axk_ui_fps_overlay_create(void)
+{
+    s_fps_label = lv_label_create(lv_layer_top());
+    if (s_fps_label == NULL) {
+        return;
+    }
+
+    lv_label_set_text(s_fps_label, "FPS --");
+    lv_obj_set_style_text_color(s_fps_label, lv_color_hex(0x00E5A0U), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_fps_label, lv_color_hex(0x000000U), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_fps_label, LV_OPA_60, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_fps_label, 6, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_fps_label, 8, LV_PART_MAIN);
+    lv_obj_align(s_fps_label, LV_ALIGN_TOP_RIGHT, -12, 10);
+
+    (void)lv_timer_create(axk_ui_fps_timer_cb, 1000U, NULL);
+}
+#endif
+
 int32_t axk_ui_init(void)
 {
     lv_obj_t *screen = lv_screen_active();
@@ -100,7 +148,8 @@ int32_t axk_ui_init(void)
 #if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
     lv_obj_clean(screen);
     lv_demo_widgets();
-    AXK_LOGI("[ui] official lv_demo_widgets started");
+    axk_ui_fps_overlay_create();
+    AXK_LOGI("[ui] official lv_demo_widgets started (+fps overlay)");
     return 0;
 #endif
 
