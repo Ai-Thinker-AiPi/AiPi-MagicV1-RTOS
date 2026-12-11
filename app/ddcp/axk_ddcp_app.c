@@ -1,0 +1,179 @@
+/**
+ * @file    axk_ddcp_app.c
+ * @brief   DDCP 运行时装配：接收任务 + 握手 + 能力分派
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-11
+ *
+ * 口径：
+ *   - 接收任务优先级高于业务任务，且只做"取字节 → feed"，不解析、不打印；
+ *   - 握手在独立任务里做（会阻塞等待应答），失败只影响 DDCP 自身；
+ *   - 能力调用统一走 `axk_cap_invoke_id()`，业务侧不直接碰传输层。
+ */
+#include "axk_ddcp_app.h"
+
+#include <string.h>
+
+#include "axk/comm/axk_ddcp_transport.h"
+#include "axk/common/axk_log.h"
+#include "axk/execution/axk_cap.h"
+#include "axk/kernel/axk_osal.h"
+#include "axk/platform/axk_port.h"
+
+/** @brief 接收任务栈（只喂字节，不需要大栈） */
+#define DDCP_RX_STACK   2048U
+
+/** @brief 握手任务栈（内部含 513 B 行缓冲 + 解析栈） */
+#define DDCP_BOOT_STACK 4096U
+
+/** @brief 接收轮询间隔（ms）：插件总线无数据时让出 */
+#define DDCP_POLL_MS    2U
+
+/** @brief 传输层实例（单链路设备只有一个） */
+static axk_ddcp_transport_t s_tp;
+
+/** @brief 能力注册表（握手后填满） */
+static axk_cap_reg_t s_reg;
+
+/** @brief 握手完成标志 */
+static volatile uint8_t s_ready;
+
+/** @brief 累计接收字节（诊断用） */
+static volatile uint32_t s_rx_bytes;
+
+/** @brief 已登记能力数 */
+static volatile uint32_t s_cap_count;
+
+/**
+ * @brief 发送回调：把一行交给插件总线
+ *
+ * @param[in] ctx 未使用
+ * @param[in] buf 数据
+ * @param[in] len 字节数
+ * @return    int32_t 实际发送字节数；负值表示失败
+ */
+static int32_t ddcp_tx(void *ctx, const uint8_t *buf, uint16_t len)
+{
+    (void)ctx;
+    if (g_axk_port->chan_send((uint8_t)AXK_CHAN_PLUGIN, buf, len) != AXK_OK) {
+        return -1;
+    }
+    return (int32_t)len;
+}
+
+/**
+ * @brief 接收任务：轮询插件总线并喂给传输层
+ *
+ * @param[in] arg 未使用
+ */
+static void ddcp_rx_task(void *arg)
+{
+    uint8_t buf[64];
+
+    (void)arg;
+    for (;;) {
+        int32_t n = g_axk_port->chan_recv((uint8_t)AXK_CHAN_PLUGIN, buf, (uint16_t)sizeof(buf));
+
+        if (n > 0) {
+            s_rx_bytes += (uint32_t)n;
+            (void)axk_ddcp_transport_feed(&s_tp, buf, (uint32_t)n);
+        } else {
+            /* 无数据或端口未就绪：让出 CPU，避免空转 */
+            g_axk_osal->task_delay((n < 0) ? 10U : DDCP_POLL_MS);
+        }
+    }
+}
+
+/**
+ * @brief 握手任务：initialize → initialized → tools/list → 注册能力 → 演示调用
+ *
+ * @param[in] arg 未使用
+ */
+static void ddcp_boot_task(void *arg)
+{
+    int16_t out = 0;
+
+    (void)arg;
+    g_axk_osal->task_delay(300U);       /* 等 WiFi/外设初始化让出总线 */
+
+    if (axk_ddcp_transport_handshake(&s_tp, &s_reg, &s_cap_count, NULL, 0U) != AXK_OK) {
+        AXK_LOGW("[ddcp] handshake failed（插件总线未接线或插件无响应）");
+        return;
+    }
+
+    /* 握手成功才把传输层接到能力层：否则远程调用会打到空链路上 */
+    (void)axk_ddcp_transport_attach_cap(&s_tp);
+    s_ready = 1U;
+    AXK_LOGI("[ddcp] ready: %u caps", (unsigned)s_cap_count);
+
+    /* 演示：调用第一条能力的入参 1，验证"能力层 → 传输层 → 插件"整条链路 */
+    if ((s_cap_count > 0U) &&
+        (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
+        AXK_LOGI("[ddcp] demo call %u.%u -> %d",
+                 (unsigned)s_reg.desc[0].plugin_id, (unsigned)s_reg.desc[0].cap_id, (int)out);
+    }
+
+    for (;;) {                          /* 握手完成后本任务不再做事，保留给后续命令通道 */
+        g_axk_osal->task_delay(1000U);
+    }
+}
+
+/**
+ * @brief 启动 DDCP 运行时
+ *
+ * @return int32_t AXK_OK 已启动；AXK_ERROR 初始化或建任务失败
+ */
+int32_t axk_ddcp_app_start(void)
+{
+    if (axk_ddcp_transport_init(&s_tp, ddcp_tx, NULL, NULL, NULL) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    (void)memset(&s_reg, 0, sizeof(s_reg));
+
+    /* 接收任务必须先跑起来，否则握手发得出、收不到 */
+    if (g_axk_osal->task_create(ddcp_rx_task, NULL, "ddcprx", DDCP_RX_STACK, AXK_PRIO_HIGH) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (g_axk_osal->task_create(ddcp_boot_task, NULL, "ddcpbt", DDCP_BOOT_STACK, AXK_PRIO_NORM) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief 查询运行时状态
+ *
+ * @param[out] cap_count 已登记能力数，可为空
+ * @param[out] ready     握手完成标志，可为空
+ * @param[out] rx_bytes  累计接收字节，可为空
+ * @return     int32_t   AXK_OK
+ */
+int32_t axk_ddcp_app_status(uint32_t *cap_count, uint8_t *ready, uint32_t *rx_bytes)
+{
+    if (cap_count != NULL) {
+        *cap_count = s_cap_count;
+    }
+    if (ready != NULL) {
+        *ready = s_ready;
+    }
+    if (rx_bytes != NULL) {
+        *rx_bytes = s_rx_bytes;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief 调用一个能力（走能力层分派）
+ *
+ * @param[in]  plugin_id 插件编号
+ * @param[in]  cap_id    能力编号
+ * @param[in]  in        入参
+ * @param[out] out       出参，不可为空
+ * @return     int32_t   AXK_OK 成功；AXK_ERROR 未就绪/能力不存在/链路失败
+ */
+int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out)
+{
+    if ((s_ready == 0U) || (out == NULL)) {
+        return AXK_ERROR;
+    }
+    return axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
+}

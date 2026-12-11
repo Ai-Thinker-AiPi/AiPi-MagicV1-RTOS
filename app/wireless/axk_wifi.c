@@ -55,8 +55,8 @@ static void axk_wifi_log_ip(void)
         if ((netif_is_up(n) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(n))) {
             continue;
         }
-        AXK_LOGI("[wifi] %c%c%c%c ip=%s gw=%s", n->name[0], n->name[1], n->name[2], n->name[3],
-                 ip4addr_ntoa(netif_ip4_addr(n)), ip4addr_ntoa(netif_ip4_gw(n)));
+        AXK_LOGI("[wifi] %s ip=%s gw=%s", n->name, ip4addr_ntoa(netif_ip4_addr(n)),
+                 ip4addr_ntoa(netif_ip4_gw(n)));
     }
 }
 
@@ -155,18 +155,14 @@ static void axk_wifi_task(void *arg)
  */
 static bool axk_wifi_begin(void)
 {
-    uint16_t freq = 0U;
-    int32_t ret;
 
     /* 频段只用来选 SSID（本路由器 2.4G/5G 是两个不同 SSID）；
      * 不锁信道：AP 的 2.4G 在 ch6、5G 在 ch149，锁首信道会直接扫不到 */
     memset(s_axk_wifi_ssid, 0, sizeof(s_axk_wifi_ssid));
     if (s_axk_wifi_band == 1U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_5g, sizeof(s_axk_wifi_ssid) - 1U);
-        freq = 0U;
     } else if (s_axk_wifi_band == 2U) {
         (void)strncpy(s_axk_wifi_ssid, s_axk_wifi_ssid_24g, sizeof(s_axk_wifi_ssid) - 1U);
-        freq = 0U;
     } else {
         /* 自动：优先 5G SSID，没有则用 2.4G */
         (void)strncpy(s_axk_wifi_ssid,
@@ -178,33 +174,37 @@ static bool axk_wifi_begin(void)
         return false; /* 该频段没有配置 SSID */
     }
 
-
     if ((s_axk_wifi_ssid[0] == '\0') || s_axk_wifi_connecting || s_axk_wifi_ip) {
         return false;
     }
 
-    /* 用 wifi6 栈的简化 API（等价于 shell 命令 wifi_sta_connect）：
-     *   wifi_sta_connect(ssid, key, bssid, akm_str, pmf_cfg, freq1, freq2, use_dhcp)
-     * 频段用单信道（freq1 == freq2），与 SDK CLI 的 -c 语义一致；0 表示不限。 */
     s_axk_wifi_connecting = true;
-    AXK_LOGI("[wifi] wifi_sta_connect \"%s\" freq=%u pmf=0 ...", s_axk_wifi_ssid, (unsigned)freq);
 
-    /* 2.4G 锁 BSSID（中继节点不回定向探测）；5G 按 SSID 即可 */
-    ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key,
-                           (s_axk_wifi_band == 2U) ? AXK_WIFI_BSSID_24G : NULL,
-                           NULL, 0U, freq, freq, 1U);
-    if (ret < 0) {
-        AXK_LOGW("[wifi] wifi_sta_connect ret=%d, retry pmf=1", (int)ret);
-        ret = wifi_sta_connect(s_axk_wifi_ssid, s_axk_wifi_key, NULL, NULL, 1U, freq, freq, 1U);
+    /* 与 SDK demo 的 shell 命令 wifi_sta_connect 完全一致的调用：
+     *   wifi_mgmr_sta_connect(&conn_param)，conn_param 全零，
+     *   只设 use_dhcp=1、pmf_cfg=1、ssid、key（不设 akm/freq/BSSID）。 */
+    {
+        wifi_mgmr_sta_connect_params_t conn_param = { 0 };
+        int32_t ret;
+
+        conn_param.use_dhcp = 1U;
+        conn_param.pmf_cfg = 1U;
+        (void)strncpy(conn_param.ssid, s_axk_wifi_ssid, MGMR_SSID_LEN);
+        (void)strncpy(conn_param.key, s_axk_wifi_key, MGMR_KEY_LEN);
+        /* 结构体 API 要求长度字段，缺省会直接返回 -1 */
+        conn_param.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
+        conn_param.key_len = (uint8_t)strlen(s_axk_wifi_key);
+
+        AXK_LOGI("[wifi] demo-style connect \"%s\" ...", s_axk_wifi_ssid);
+        ret = wifi_mgmr_sta_connect(&conn_param);
+        if (ret < 0) {
+            s_axk_wifi_connecting = false;
+            AXK_LOGE("[wifi] wifi_mgmr_sta_connect FAILED ret=%d", (int)ret);
+            return false;
+        }
+        AXK_LOGI("[wifi] wifi_mgmr_sta_connect ok");
     }
 
-    if (ret < 0) {
-        s_axk_wifi_connecting = false;
-        AXK_LOGE("[wifi] wifi_sta_connect FAILED ret=%d", (int)ret);
-        return false;
-    }
-
-    AXK_LOGI("[wifi] wifi_sta_connect ok");
     return true;
 }
 
