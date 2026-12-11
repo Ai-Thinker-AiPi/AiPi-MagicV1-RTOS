@@ -101,12 +101,25 @@ static int32_t ddcp_boot_task(void *arg)
     (void)arg;
     g_axk_osal->task_delay(300U);       /* 等 WiFi/外设初始化让出总线 */
 
+    uint32_t fail_cnt = 0U;
+    uint32_t backoff_ms = 2000U;
+
     for (;;) {
         if (axk_ddcp_transport_handshake(&s_tp, &s_reg, &s_cap_count, NULL, 0U) != AXK_OK) {
-            AXK_LOGW("[ddcp] handshake failed（插件未接线/未响应），2 s 后重试");
-            g_axk_osal->task_delay(2000U);
+            fail_cnt++;
+            /* 日志抑制：每次失败都打会把日志刷满（TX 抓包也会跟着刷），
+             * 只在第 1 次和每 5 次打一条。 */
+            if ((fail_cnt == 1U) || ((fail_cnt % 5U) == 0U)) {
+                AXK_LOGW("[ddcp] handshake failed x%u（插件未接线/未响应），%u ms 后重试",
+                         (unsigned)fail_cnt, (unsigned)backoff_ms);
+            }
+            g_axk_osal->task_delay(backoff_ms);
+            /* 指数退避，上限 10 s：避免无对端时持续打总线 */
+            backoff_ms = (backoff_ms < 10000U) ? (backoff_ms * 2U) : 10000U;
             continue;
         }
+        fail_cnt = 0U;
+        backoff_ms = 2000U;
 
         (void)axk_ddcp_transport_attach_cap(&s_tp);
         s_ready = 1U;

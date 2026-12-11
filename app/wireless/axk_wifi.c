@@ -41,6 +41,9 @@ static TaskHandle_t s_axk_wifi_task;
 /** @brief 监听 AP beacon 的间隔（beacon 数）：与 AP DTIM 共同决定唤醒频率 */
 #define AXK_WIFI_LISTEN_INTERVAL 3U
 
+/** @brief 运行时配置的 listen_interval（1..100，下次连接生效） */
+static volatile uint8_t s_axk_wifi_listen = AXK_WIFI_LISTEN_INTERVAL;
+
 /** @brief 当前是否处于 PS 模式 */
 static volatile bool s_axk_wifi_ps;
 /** @brief 收到 GOT IP 后置位，由 WiFi 任务在任务上下文里进入 PS */
@@ -125,7 +128,7 @@ static void axk_wifi_task(void *arg)
             if (s_axk_wifi_ps_wanted && !s_axk_wifi_ps) {
                 if (wifi_mgmr_sta_ps_enter() == 0) {
                     s_axk_wifi_ps = true;
-                    AXK_LOGI("[wifi] PS on (DTIM), listen_interval=%u", (unsigned)AXK_WIFI_LISTEN_INTERVAL);
+                    AXK_LOGI("[wifi] PS on (DTIM), listen_interval=%u", (unsigned)s_axk_wifi_listen);
                 } else {
                     AXK_LOGW("[wifi] PS enter failed");
                 }
@@ -218,7 +221,7 @@ static bool axk_wifi_begin(void)
         /* 结构体 API 要求长度字段，缺省会直接返回 -1 */
         conn_param.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
         conn_param.key_len = (uint8_t)strlen(s_axk_wifi_key);
-        conn_param.listen_interval = AXK_WIFI_LISTEN_INTERVAL;
+        conn_param.listen_interval = s_axk_wifi_listen;
 
         AXK_LOGI("[wifi] demo-style connect \"%s\" ...", s_axk_wifi_ssid);
         ret = wifi_mgmr_sta_connect(&conn_param);
@@ -362,4 +365,19 @@ int32_t axk_wifi_ps_set(bool on)
 bool axk_wifi_ps_get(void)
 {
     return s_axk_wifi_ps;
+}
+
+uint8_t axk_wifi_listen_get(void)
+{
+    return s_axk_wifi_listen;
+}
+
+int32_t axk_wifi_listen_set(uint8_t interval)
+{
+    if ((interval < 1U) || (interval > 100U)) {
+        return -1;
+    }
+    s_axk_wifi_listen = interval;
+    AXK_LOGI("[wifi] listen_interval -> %u（下次连接生效）", (unsigned)interval);
+    return 0;
 }

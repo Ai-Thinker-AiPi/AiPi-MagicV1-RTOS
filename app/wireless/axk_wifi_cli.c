@@ -10,6 +10,7 @@
  *   wifi ps off      退出 PS（吞吐/延迟优先）
  */
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "shell.h"
@@ -33,8 +34,19 @@ static int cmd_wifi(int argc, char **argv)
     axk_wifi_get_status(&connected, &rssi, &ch);
 
     if ((argc < 2) || (strcmp(argv[1], "status") == 0)) {
-        AXK_LOGI("wifi: %s rssi=%d ch=%u ps=%s", connected ? "online" : "offline", rssi, (unsigned)ch,
-                 axk_wifi_ps_get() ? "on" : "off");
+        AXK_LOGI("wifi: %s rssi=%d ch=%u ps=%s listen=%u", connected ? "online" : "offline", rssi,
+                 (unsigned)ch, axk_wifi_ps_get() ? "on" : "off", (unsigned)axk_wifi_listen_get());
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "listen") == 0) && (argc >= 3)) {
+        int v = atoi(argv[2]);
+
+        if ((v < 1) || (v > 100)) {
+            AXK_LOGE("wifi listen <1..100>");
+            return 0;
+        }
+        (void)axk_wifi_listen_set((uint8_t)v);
         return 0;
     }
 
@@ -49,7 +61,7 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("wifi status | wifi ps on|off");
+    AXK_LOGI("wifi status | wifi ps on|off | wifi listen <1..100>");
     return 0;
 }
 

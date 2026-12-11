@@ -47,4 +47,20 @@ int32_t axk_wifi_ps_set(bool on);
  */
 bool axk_wifi_ps_get(void);
 
+/**
+ * @brief 设置 listen_interval（下次连接生效）
+ *
+ * @param[in] interval 1..100（每 N 个 beacon 醒一次）
+ * @return int32_t 0 成功；-1 越界
+ * @note 这是 STA 侧省电参数；真正的 DTIM 周期由 AP 决定，STA 无法修改。
+ */
+int32_t axk_wifi_listen_set(uint8_t interval);
+
+/**
+ * @brief 查询当前 listen_interval
+ *
+ * @return uint8_t 1..100
+ */
+uint8_t axk_wifi_listen_get(void);
+
 #endif /* AXK_WIFI_H */

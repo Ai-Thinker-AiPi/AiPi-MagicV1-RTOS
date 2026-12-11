@@ -39,6 +39,11 @@ static uint32_t s_axk_tx_len;
 static uint8_t s_axk_tx_ovf;
 static volatile uint8_t s_axk_tx_busy;
 
+/* 相同报文重复抑制：握手重试会反复发同一条 initialize */
+#define AXK_PORT_TX_SAME_MAX 96U
+static char s_axk_tx_last[AXK_PORT_TX_SAME_MAX];
+static uint32_t s_axk_tx_repeat;
+
 /* UART2 接收走中断 + 环形缓冲：chan_recv 只从内存取，不再轮询硬件寄存器。
  * 单生产者（ISR 写 head）/单消费者（任务读 tail），无需加锁。 */
 #define AXK_PORT_RX_RING 1024U
@@ -276,7 +281,19 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
         for (uint32_t i = 0U; i < len; i++) {
             if (p[i] == (uint8_t)'\n') {
                 s_axk_tx_line[s_axk_tx_len] = '\0';
-                AXK_LOGI("[uart2] TX %s%s", s_axk_tx_line, (s_axk_tx_ovf != 0U) ? "..." : "");
+
+                /* 与上一行相同 → 只累加计数，不打日志；换内容时补一条"repeat xN" */
+                if (strcmp(s_axk_tx_line, s_axk_tx_last) == 0) {
+                    s_axk_tx_repeat++;
+                } else {
+                    if (s_axk_tx_repeat != 0U) {
+                        AXK_LOGI("[uart2] TX (same as previous x%u)", (unsigned)s_axk_tx_repeat);
+                        s_axk_tx_repeat = 0U;
+                    }
+                    AXK_LOGI("[uart2] TX %s%s", s_axk_tx_line, (s_axk_tx_ovf != 0U) ? "..." : "");
+                    (void)strncpy(s_axk_tx_last, s_axk_tx_line, sizeof(s_axk_tx_last) - 1U);
+                    s_axk_tx_last[sizeof(s_axk_tx_last) - 1U] = '\0';
+                }
                 s_axk_tx_len = 0U;
                 s_axk_tx_ovf = 0U;
             } else if (s_axk_tx_len < (AXK_PORT_TXLINE_MAX - 1U)) {
