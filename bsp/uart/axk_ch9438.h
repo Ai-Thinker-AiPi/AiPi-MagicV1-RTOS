@@ -216,4 +216,20 @@ int32_t axk_ch9438_set_sleep_mode(uint8_t mode);
  */
 int32_t axk_ch9438_wake(void);
 
+/**
+ * @brief 强制从睡眠态恢复：低速 + 长 CS 脉冲 + 盲写 4AH=0，最多 8 次
+ *
+ * @return int32_t 0 恢复成功；-1 失败（芯片无响应）
+ * @note 用于芯片卡在芯片级睡眠（SPI 读回 0xFF）时自救；失败说明需要断电。
+ */
+int32_t axk_ch9438_recover(void);
+
+/**
+ * @brief 读 INT 引脚电平（诊断用）
+ *
+ * @return int32_t 0/1 电平；-1 未初始化
+ * @note INT 有上拉：读到 1 且 SPI 无响应，通常说明芯片未供电/未接好。
+ */
+int32_t axk_ch9438_int_level(void);
+
 #endif /* AXK_CH9438_H */

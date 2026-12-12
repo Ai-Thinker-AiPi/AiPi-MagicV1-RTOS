@@ -173,9 +173,19 @@ static int cmd_ch9438(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "recover") == 0) {
-        int32_t r = axk_ch9438_init();
+        axk_ch9438_version_t ver;
+        int32_t r = axk_ch9438_recover();
 
-        AXK_LOGI("ch9438 recover -> %d", (int)r);
+        if (r != 0) {
+            (void)axk_ch9438_init(); /* 兜底：重新初始化并降速重试 */
+        }
+        /* 用"能否读出版本"作为最终判据，避免 init 恒返回 0 造成假成功 */
+        if (axk_ch9438_version(&ver) == 0) {
+            AXK_LOGI("ch9438 recover OK, ver %02x%02x", (unsigned)ver.ver1, (unsigned)ver.ver0);
+        } else {
+            AXK_LOGE("ch9438 recover FAIL：芯片无响应（检查 Hub 板供电/排线，INT=%d）",
+                     (int)axk_ch9438_int_level());
+        }
         return 0;
     }
 

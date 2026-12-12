@@ -217,6 +217,33 @@ int32_t axk_ch9438_init(void)
 
     bflb_spi_init(s_ch_spi, &cfg);
 
+    /* 自恢复：芯片可能停在睡眠态（SPI 读回 0xFF）。
+     * 依次尝试 [唤醒脉冲 + 读版本] → 降速到 1 MHz 再试，
+     * 若仍无响应则返回失败（调用方据此决定是否重试）。 */
+    {
+        static const uint32_t k_freq[] = { AXK_CH9438_SPI_FREQ, 1000000U };
+        uint8_t v = 0U;
+
+        for (uint32_t i = 0U; i < (sizeof(k_freq) / sizeof(k_freq[0])); i++) {
+            cfg.freq = k_freq[i];
+            bflb_spi_init(s_ch_spi, &cfg);
+
+            for (uint32_t t = 0U; t < 3U; t++) {
+                axk_ch9438_cs(true);
+                bflb_mtimer_delay_us(200U + (t * 800U));
+                axk_ch9438_cs(false);
+                bflb_mtimer_delay_ms(2U + t);
+
+                (void)axk_ch9438_reg_read(AXK_CH9438_REG_CHIP_VER, &v);
+                if (v != 0xFFU) {
+                    AXK_LOGI("[ch9438] recovered at %u Hz (try %u)", (unsigned)k_freq[i], (unsigned)t);
+                    return 0;
+                }
+            }
+        }
+        AXK_LOGW("[ch9438] no response after 2 speeds x 3 wake tries");
+    }
+
     return 0;
 }
 
@@ -620,6 +647,54 @@ int32_t axk_ch9438_uart_lowpower(uint8_t port, bool en)
     return 0;
 }
 
+int32_t axk_ch9438_recover(void)
+{
+    struct bflb_spi_config_s cfg = {
+        .freq = 1000000U,
+        .role = SPI_ROLE_MASTER,
+        .mode = SPI_MODE0,
+        .data_width = SPI_DATA_WIDTH_8BIT,
+        .bit_order = SPI_BIT_MSB,
+        .byte_order = SPI_BYTE_LSB,
+        .tx_fifo_threshold = 0,
+        .rx_fifo_threshold = 0,
+    };
+    uint8_t v = 0U;
+
+    if (s_ch_spi == NULL) {
+        return -1;
+    }
+
+    /* 低速更容易唤醒：1 MHz + 长 CS 脉冲 */
+    bflb_spi_init(s_ch_spi, &cfg);
+
+    for (uint32_t t = 0U; t < 8U; t++) {
+        /* 1) 长 CS 低脉冲（唤醒沿） */
+        axk_ch9438_cs(true);
+        bflb_mtimer_delay_us(500U + (t * 200U));
+        axk_ch9438_cs(false);
+        bflb_mtimer_delay_ms(5U);
+
+        /* 2) 盲写 4AH=0 清睡眠设置（此刻芯片可能只醒了这一瞬） */
+        axk_ch9438_reg_write(AXK_CH9438_REG_SLEEP_CFG, 0x00U);
+        bflb_mtimer_delay_ms(2U);
+
+        /* 3) 读回确认 */
+        v = 0xFFU;
+        (void)axk_ch9438_reg_read(AXK_CH9438_REG_SLEEP_CFG, &v);
+        if (v != 0xFFU) {
+            AXK_LOGI("[ch9438] recover ok at try %u (cfg=0x%02x)", (unsigned)t, (unsigned)v);
+            /* 恢复后回到正常速率 */
+            cfg.freq = AXK_CH9438_SPI_FREQ;
+            bflb_spi_init(s_ch_spi, &cfg);
+            return 0;
+        }
+    }
+
+    AXK_LOGW("[ch9438] recover failed (INT=%d)", (int)bflb_gpio_read(s_ch_gpio, AXK_CH9438_PIN_INT));
+    return -1;
+}
+
 int32_t axk_ch9438_set_sleep_mode(uint8_t mode)
 {
     uint8_t v = 0U;
@@ -653,4 +728,12 @@ int32_t axk_ch9438_wake(void)
         return -1;
     }
     return (v == 0xFFU) ? -1 : 0;
+}
+
+int32_t axk_ch9438_int_level(void)
+{
+    if (s_ch_gpio == NULL) {
+        return -1;
+    }
+    return (int32_t)bflb_gpio_read(s_ch_gpio, AXK_CH9438_PIN_INT);
 }
