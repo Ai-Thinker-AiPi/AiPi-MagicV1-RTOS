@@ -647,6 +647,71 @@ int32_t axk_ch9438_uart_lowpower(uint8_t port, bool en)
     return 0;
 }
 
+/** @brief 软件 SPI 位操作：把 4 根线切成普通 GPIO（用于排查 SPI0 复用问题） */
+static void axk_ch9438_sspi_pins_init(void)
+{
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_CS, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_CS);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_SCK, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_reset(s_ch_gpio, AXK_CH9438_PIN_SCK);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MOSI, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_reset(s_ch_gpio, AXK_CH9438_PIN_MOSI);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MISO, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+}
+
+/**
+ * @brief 软件 SPI 收发一个字节（MSB first，模式 0）
+ *
+ * @param[in] out 待发字节
+ * @return uint8_t 收到的字节
+ */
+static uint8_t axk_ch9438_sspi_xfer(uint8_t out)
+{
+    uint8_t in = 0U;
+
+    for (int i = 7; i >= 0; i--) {
+        if ((out >> i) & 1U) {
+            bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_MOSI);
+        } else {
+            bflb_gpio_reset(s_ch_gpio, AXK_CH9438_PIN_MOSI);
+        }
+        bflb_mtimer_delay_us(1U);
+        bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_SCK); /* 上升沿采样 */
+        bflb_mtimer_delay_us(1U);
+        in = (uint8_t)((in << 1) | (bflb_gpio_read(s_ch_gpio, AXK_CH9438_PIN_MISO) ? 1U : 0U));
+        bflb_gpio_reset(s_ch_gpio, AXK_CH9438_PIN_SCK);
+        bflb_mtimer_delay_us(1U);
+    }
+    return in;
+}
+
+int32_t axk_ch9438_sspi_version(uint8_t out[4])
+{
+    if ((s_ch_gpio == NULL) || (out == NULL)) {
+        return -1;
+    }
+
+    axk_ch9438_sspi_pins_init();
+
+    bflb_gpio_reset(s_ch_gpio, AXK_CH9438_PIN_CS); /* 选中 */
+    bflb_mtimer_delay_us(2U);
+    (void)axk_ch9438_sspi_xfer(AXK_CH9438_REG_CHIP_VER); /* 读地址（bit7=0） */
+    bflb_mtimer_delay_us(3U);
+    for (uint32_t i = 0U; i < 4U; i++) {
+        out[i] = axk_ch9438_sspi_xfer(0xFFU);
+    }
+    bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_CS);
+    bflb_mtimer_delay_us(3U);
+
+    /* 恢复 SPI0 复用，后续仍可用硬件 SPI */
+    bflb_spi_deinit(s_ch_spi);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_SCK, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MISO, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MOSI, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+
+    return (out[3] == 0x7CU) ? 0 : -1;
+}
+
 int32_t axk_ch9438_recover(void)
 {
     struct bflb_spi_config_s cfg = {
@@ -736,4 +801,25 @@ int32_t axk_ch9438_int_level(void)
         return -1;
     }
     return (int32_t)bflb_gpio_read(s_ch_gpio, AXK_CH9438_PIN_INT);
+}
+
+int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd)
+{
+    if ((s_ch_gpio == NULL) || (pu == NULL) || (pd == NULL)) {
+        return -1;
+    }
+
+    /* 内部上拉读一次、内部下拉读一次：
+     * 两次不同 => 该脚悬空（外面没接东西）；
+     * 两次相同且为 1 => 外部上拉或芯片驱动高；
+     * 两次相同且为 0 => 外部下拉/接地/芯片驱动低。 */
+    bflb_gpio_init(s_ch_gpio, pin, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_mtimer_delay_us(50U);
+    *pu = (int32_t)bflb_gpio_read(s_ch_gpio, pin);
+
+    bflb_gpio_init(s_ch_gpio, pin, GPIO_INPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
+    bflb_mtimer_delay_us(50U);
+    *pd = (int32_t)bflb_gpio_read(s_ch_gpio, pin);
+
+    return 0;
 }

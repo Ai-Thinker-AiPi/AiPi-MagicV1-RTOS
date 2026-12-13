@@ -232,4 +232,23 @@ int32_t axk_ch9438_recover(void);
  */
 int32_t axk_ch9438_int_level(void);
 
+/**
+ * @brief 用软件 SPI（GPIO 位操作）读版本号，用于排查 SPI0 复用问题
+ *
+ * @param[out] out 4 字节版本（VER[3] 应为 0x7C）
+ * @return int32_t 0 成功；-1 失败
+ */
+int32_t axk_ch9438_sspi_version(uint8_t out[4]);
+
+/**
+ * @brief 引脚在位检测：内部上拉/下拉各读一次
+ *
+ * @param[in]  pin 引脚号
+ * @param[out] pu  上拉时电平 0/1
+ * @param[out] pd  下拉时电平 0/1
+ * @return int32_t 0 成功
+ * @note pu != pd 表示该脚悬空（外部未接）；两者相同表示有外部驱动/上下拉。
+ */
+int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd);
+
 #endif /* AXK_CH9438_H */

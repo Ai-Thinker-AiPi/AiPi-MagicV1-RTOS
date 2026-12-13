@@ -128,7 +128,7 @@ static void axk_ch9438_lp_task(void *arg)
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | sleep <0-3> | recover | lp <port> on|off | alllp on|off | auto on|off");
+        AXK_LOGI("ch9438 status | pins | sspi | sleep | recover | lp | alllp | auto");
         return 0;
     }
 
@@ -169,6 +169,33 @@ static int cmd_ch9438(int argc, char **argv)
         (void)axk_ch9438_set_sleep_mode((uint8_t)m);
         AXK_LOGW("ch9438 sleep mode -> %d（注意：芯片级睡眠会持续生效，"
                  "SPI 可能读回 0xFF；用 ch9438 recover 恢复）", m);
+        return 0;
+    }
+
+    if (strcmp(argv[1], "pins") == 0) {
+        static const char *const names[5] = { "CS(IO0)", "SCK(IO1)", "MISO(IO2)", "MOSI(IO3)", "INT(IO4)" };
+        static const uint8_t pins[5] = { 0U, 1U, 2U, 3U, 4U };
+
+        for (uint32_t i = 0U; i < 5U; i++) {
+            int32_t pu = -1;
+            int32_t pd = -1;
+
+            if (axk_ch9438_pin_probe(pins[i], &pu, &pd) == 0) {
+                AXK_LOGI("  %-9s pu=%d pd=%d  %s", names[i], (int)pu, (int)pd,
+                         (pu != pd) ? "FLOATING(未接)" : "connected");
+            }
+        }
+        /* 探针把引脚改成了 GPIO 输入，恢复 SPI0 复用 */
+        (void)axk_ch9438_init();
+        return 0;
+    }
+
+    if (strcmp(argv[1], "sspi") == 0) {
+        uint8_t v[4] = { 0U, 0U, 0U, 0U };
+        int32_t r = axk_ch9438_sspi_version(v);
+
+        AXK_LOGI("ch9438 sspi = %02x %02x %02x %02x (ret=%d, INT=%d)", (unsigned)v[0], (unsigned)v[1],
+                 (unsigned)v[2], (unsigned)v[3], (int)r, (int)axk_ch9438_int_level());
         return 0;
     }
 
@@ -217,7 +244,7 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | sleep <0-3> | recover | lp <port> on|off | alllp on|off | auto on|off");
+    AXK_LOGI("ch9438 status | pins | sspi | sleep | recover | lp | alllp | auto");
     return 0;
 }
 
