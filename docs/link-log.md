@@ -55,3 +55,4 @@
 | R49 | 全部 | 收口 | **完成** | — | M0/M1/M2a/M2b/M3/M4/M5 测试与双轨评审（Standards/Spec 均 PASS）全部通过 |
 | R50 | 全部 | 制品对齐远程：libs/aipi-os v0.0.20→v0.0.22（tag 52f489a / kernel 9b43dff，ddcp v1.5.2） | — | — | v0.0.21 修块数口径/背压重试 P0；v0.0.22 对齐 DDCP 子模块 v1.5.2（仅 docs/reviews）。lib/include 与 v0.0.21 逐字节相同；preflight 42/42 |
 | R51 | M0–M5 | v0.0.21/v0.0.22 实机回归（串口 + CDC） | **PASS** | T5 1338 KB/s / M1 1341 KB/s | 固件用 v0.0.21 库（与 v0.0.22 二进制相同）；selftest T2–T6/M1、向量 A/B/C、200 KB、M4 8/8、T15 全 PASS |
+| R52 | 全部 | USB-CDC → AiPi-OS 专项复测（v0.0.22 固件）+ 开发报告 | **PASS** | 200 KB 3.27 s ×3；T15 199584 B | 串口 MCP：usbcdc rx=660924 tx=207139 drop=0；向量 A/B/C、M4 8/8、T15 全 PASS；报告写入 AiPi-OS-Lib `docs/usb-cdc-dev-report.md`（提交 0b59113） |
