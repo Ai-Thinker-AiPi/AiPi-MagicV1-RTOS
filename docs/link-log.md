@@ -50,3 +50,6 @@
 | R44 | M4 | 扩展故障 8 项（含 LEN_MISMATCH/BLK_MISMATCH） | **8/8 PASS** | — | drop-last→reason=2；改元数据 total_blocks→reason=3；drop→GAP；burst→OK+desync=4；short/eot-miss 无结算 |
 | R45 | M5 | T15 复测（Δ 断言 + 快照后移） | **PASS** | — | payload=199584、errors=0、Δtx_partial=1、Δtx_bytes=199584、short=565 |
 | R46 | M5 | T17 1 h 长稳（最终固件） | 启动 | — | 200 KB/6 s，日志 t17_soak.log |
+| R47 | M5 | T17 1 h 长稳 | **390/390 PASS** | 60.1 min，1297 KB/min | 200 KB/轮，0 失败；每轮 digest crc=e58dfe8d 与 PC 一致 |
+| R48 | M0–M5 | 串口工具（Seahi Serial MCP，COM8 1.5M）复核 | **PASS** | — | `link info`→backend=loop；`link selftest`：T2–T6/M1 全 PASS（M1 1554 KB/s），`selftest ALL PASS` |
+| R49 | 全部 | 收口 | **完成** | — | M0/M1/M2a/M2b/M3/M4/M5 测试与双轨评审（Standards/Spec 均 PASS）全部通过 |
