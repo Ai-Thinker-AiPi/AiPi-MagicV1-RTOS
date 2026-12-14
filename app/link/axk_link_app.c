@@ -27,7 +27,7 @@
 #define AXK_LINK_LOOP_RING_SIZE 8192U
 /** @brief 回环环形缓冲掩码 */
 #define AXK_LINK_LOOP_RING_MASK (AXK_LINK_LOOP_RING_SIZE - 1U)
-/** @brief 自测单次 send 的分块大小（保证不会把 8 KB 环写满） */
+/** @brief 自测发送缓冲大小（按库块规则逐包发：≤1022 B，8 KB 环不会满） */
 #define AXK_LINK_SELFTEST_CHUNK 4096U
 /** @brief 自测等待结算的超时（毫秒，仅当 now_ms 可用时参考） */
 #define AXK_LINK_SELFTEST_WAIT_MS 5000U
@@ -505,7 +505,7 @@ static int32_t axk_link_run_case(const axk_link_case_cfg_t *cfg)
          * 否则声明的 total_blocks 与实际块数对不上（实测 4096 B/次 → 每调用 4 长+1 短，
          * 204800 B 变成 250 块 vs 声明 204 块 → 结算 BLK_MISMATCH）。 */
         if (rem > 882U) {
-            chunk = AXK_LINK_PAYLOAD_LONG;
+            chunk = (rem > AXK_LINK_PAYLOAD_LONG) ? AXK_LINK_PAYLOAD_LONG : rem;
         } else {
             chunk = (rem > AXK_LINK_PAYLOAD_SHORT) ? AXK_LINK_PAYLOAD_SHORT : rem;
         }
