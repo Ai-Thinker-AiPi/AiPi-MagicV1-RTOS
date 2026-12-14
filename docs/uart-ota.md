@@ -105,3 +105,59 @@ make ota COMX=/dev/ttyUSB0 COUNT=50   # 压测
 | 坏镜像（4 KB 0xAA，跳过主机预检走设备门禁） | **`no block ACK @0/4096: AXKOTA:ERR-IMG`**，2.4 s 失败，bank 不变、板子照常启动 |
 | 坏镜像（默认路径） | 主机侧 0.00 s 拒绝，不发数据 |
 
+
+## 8. 启动回滚与断点续传（2026-12-14）
+
+### 8.1 启动回滚（起不来自动退回上一个 bank）
+
+记录放在**分区表之外的空闲 Flash**（`0x600000`，FW1 结束处），4 KB 一个扇区，
+扇区内按 36 B 一条**追加**写（113 条一条不擦），带 magic/version/seq/CRC。
+
+流程：
+
+1. OTA 写完、翻 bank 之前登记 `PENDING`（bank/镜像长度/CRC + 上一个 bank 的长度），然后复位；
+2. 每次启动 `axk_ota_meta_boot_begin()` 先跑：`PENDING` 就把 `tries+1`，并打印
+   `[ota] 启动尝试 n/3`；
+3. 跑到 10 s（`tick==200`）才 `axk_ota_meta_confirm()`，打印 `[ota] 启动已确认`；
+4. `tries` 超过 3 → 把分区表 `active_index` 切回上一个 bank（并恢复它的 `len`）、
+   打印 `[ota] bank=X 连续 3 次未确认启动 → 回滚到 bank=Y` 后复位。
+
+**实测（串口日志，2026-12-14）**
+
+```
+[I] [ota] meta: state=1 bank=1 tries=0 ...
+[W] [ota] 启动尝试 1/3（bank=1，还差 2 次未确认就回滚）
+[W] [ota] 启动尝试 2/3（bank=1，还差 1 次未确认就回滚）
+[W] [ota] 启动尝试 3/3（bank=1，还差 0 次未确认就回滚）
+[E] [ota] bank=1 连续 3 次未确认启动 → 回滚到 bank=0（len=0）
+[E] [ota] 已回滚，复位进入 bank=0
+[I] [ota] meta: state=2 bank=0 tries=0 ...
+[I] [boot] fw bank=0 ver=0.1.0-dev build=Dec 14 2026 15:21:21   ← 起的是另一个 bank 的旧固件
+```
+
+测试钩子：`ota testfail on`（把记录摆成"待确认 + test_fail"，之后每次启动到 10 s 主动停住，
+模拟新固件起不来）；`ota testfail off`、`ota info`、`ota confirm`。
+
+**边界**：回滚依赖"新固件至少能跑到 `main()` 第 10 秒"。如果新镜像连 `main()` 之前的
+boot2/SDK 初始化都过不去，本机制观察不到——那需要一级 loader 参与，属后续工作。
+
+### 8.2 断点续传（OTA 中断后续传）
+
+- 设备每 512 KB 把进度（`tx_off`）追加写进元信息扇区，**写完再回 ACK**
+  （反过来会让主机下一块灌进 UART 造成溢出，实测会在 256 KB 处稳定失败）；
+- 主机下次握手时若镜像的 **长度 + CRC32** 与记录一致、且 `tx_off` 合法（2 KB 对齐），
+  设备不回 `AXKOTA:SEND` 而是回 `AXKOTA:RESUME <off>`，主机从该偏移继续发；
+- 设备会先把已写入的前缀从 Flash 读回来重算 CRC，整包 CRC 仍必须对得上，
+  最后一道 `ERR-CRC`/`ERR-IMG` 门禁不变（对不上就不切 bank）。
+
+**实测**
+
+```
+[2/4] 断点续传：设备已有 524288 B，从该处继续
+[01/1] PASS 24.04s ok bank=0        （整包下发是 30.7 s）
+```
+
+**注意**：续传要求"镜像逐字节没变"。当前 `make ota` 每次都会增量重链接，产物**不是
+逐字节可复现**（实测同样的源码两次 `make` 出来 CRC 不同），所以两次 `make ota` 之间
+一般不会续传（会整包重传，行为仍然正确）。要利用续传：中断后直接用同一个镜像文件调
+`tools/axk_ota.py --image <固定镜像>`，或先把镜像固定下来再跑。把构建做成可复现是后续工作。

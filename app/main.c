@@ -32,6 +32,7 @@
 #include "ddcp/axk_ddcp_app.h"
 #include "axk_diag_app.h"      /* app/diag 已在 include 路径里 */
 #include "axk/common/axk_log.h"
+#include "axk_boot_meta.h"
 #include "axk_rtc.h"
 #include "axk_imu.h"
 #include "axk_lcd_co5300.h"
@@ -236,6 +237,8 @@ static void axk_display_init_task(void *arg)
  *
  * @return 不会返回
  */
+static void halt_forever(void);
+
 static int32_t run_os_boot_task(void *arg)
 {
     axk_mutex_t mutex;
@@ -352,6 +355,17 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
 
+        if (tick == 200U) { /* 10 s：跑稳了才确认启动；确认后不再回滚 */
+            if (axk_ota_meta_test_fail_armed()) {
+                /* 更真实地模拟"新固件起不来"：直接停住，需要外部复位才会继续，
+                 * 每次外部复位都会让 boot_begin 再累计一次未确认。 */
+                AXK_LOGE("[ota] test_fail：固件停住，模拟新固件起不来（外部复位后继续计数）");
+                halt_forever();
+            } else {
+                (void)axk_ota_meta_confirm();
+            }
+        }
+
         if ((tick % 100U) == 0U) { /* 5 s：DDCP 链路诊断（收字节数增长说明 UART2 上有数据） */
             uint32_t caps = 0U;
             uint8_t ready = 0U;
@@ -427,6 +441,8 @@ extern int axk_boot_ota_active_bank(void);
 int main(void)
 {
     (void)axk_boot_ota_poll();
+    /* 启动尝试计数 / 起不来自动回滚：必须在其它初始化之前，失败会直接复位 */
+    (void)axk_ota_meta_boot_begin();
     /* ABI 守卫必须是第一条：不一致时连 banner 都不该跑（banner 会读内核版本串） */
     if (axk_sys_abi_tag() != (uint32_t)AXK_ABI_TAG) {
         AXK_LOGE("[magicv1] abi mismatch: core=0x%08x local=0x%08x",

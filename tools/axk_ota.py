@@ -33,6 +33,21 @@ def read_until(ser, token, timeout):
 
 
 
+def read_until_any(ser, tokens, timeout):
+    """等任意一个 token 出现（用于 SEND / RESUME 二选一）。"""
+    buf = b""
+    end = time.time() + timeout
+    while time.time() < end:
+        chunk = ser.read(256)
+        if chunk:
+            buf += chunk
+            for t in tokens:
+                if t in buf:
+                    return True, buf
+        else:
+            time.sleep(0.01)
+    return False, buf
+
 def device_tail(buf, limit=3):
     """摘出设备在这段窗口里说过的 AXKOTA 行，失败时用来定位。"""
     lines = [ln for ln in buf.decode("utf-8", "replace").splitlines() if "AXKOTA" in ln]
@@ -132,17 +147,31 @@ def one_cycle(port, baud, image, no_reset, allow_bad_image=False):
         # 否则这帧「魔数 + 报文头」会被排空动作吃掉；魔数用于让设备重新对齐字节边界。
         time.sleep(0.15)
         ser.write(MAGIC + header)
-        ok, buf = read_until(ser, b"AXKOTA:SEND", 20)
+        ok, buf = read_until_any(ser, (b"AXKOTA:SEND", b"AXKOTA:RESUME "), 20)
         if not ok:
-            return False, "no SEND" + device_tail(buf)
-        print("[2/4] 擦除完成，开始传输", flush=True)
+            return False, "no SEND/RESUME" + device_tail(buf)
+
+        start = 0
+        m_res = re.search(rb"AXKOTA:RESUME (\d+)", buf)
+        if m_res is not None:
+            start = int(m_res.group(1))
+            if (start <= 0) or (start >= len(payload)) or (start % 2048):
+                return False, f"设备回报的续传偏移非法：{start}"
+            print(f"[2/4] 断点续传：设备已有 {start} B，从该处继续", flush=True)
+        else:
+            print("[2/4] 擦除完成，开始传输", flush=True)
+
         t0 = time.time()
-        for off in range(0, len(payload), 2048):
+        for off in range(start, len(payload), 2048):
             ser.write(payload[off:off + 2048])
             ser.flush()
             ok_ack, note = wait_block_ack(ser, 3.0)
             if not ok_ack:
                 return False, f"no block ACK @{off}/{len(payload)}: {note}"
+            # 每 256 KB 让一口：设备可能要落续传进度（擦/写 Flash 期间会短暂停住
+            # 中断），主机若立刻发下一块会把 UART FIFO 顶溢出。
+            if ((off + 2048) % (128 * 1024)) == 0:
+                time.sleep(0.50)
             draw_bar(min(off + 2048, len(payload)), len(payload), t0)
         sys.stdout.write("\n")
         print("[3/4] 传输完成，等待设备校验并切换 bank", flush=True)

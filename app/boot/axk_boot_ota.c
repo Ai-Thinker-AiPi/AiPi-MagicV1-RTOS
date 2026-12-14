@@ -22,6 +22,8 @@
 
 #include "axk/common/axk_errcode.h"
 
+#include "axk_boot_meta.h"
+
 #define AXK_OTA_MAGIC       "AXKOTA1"
 #define AXK_OTA_MAGIC_LEN   (sizeof(AXK_OTA_MAGIC) - 1U)
 #define AXK_OTA_BUF_SIZE    2048U
@@ -215,6 +217,36 @@ static void axk_ota_rx_drain(struct bflb_device_s *uart, uint32_t quiet_ms)
     }
 }
 
+
+/**
+ * @brief 发 "AXKOTA:RESUME <off>\r\n"（不依赖 printf，避免拉入格式化库）
+ *
+ * @param[in] uart 串口设备
+ * @param[in] off  已写入字节数
+ * @return void
+ */
+static void axk_ota_send_resume(struct bflb_device_s *uart, uint32_t off)
+{
+    char num[11];
+    uint32_t i = 0U;
+    uint32_t v = off;
+
+    if (v == 0U) {
+        num[i++] = '0';
+    }
+    while (v != 0U) {
+        num[i++] = (char)('0' + (char)(v % 10U));
+        v /= 10U;
+    }
+    axk_ota_send(uart, "AXKOTA:RESUME ");
+    while (i > 0U) {
+        char ch = num[--i];
+
+        (void)bflb_uart_put_block(uart, (uint8_t *)&ch, 1U);
+    }
+    axk_ota_send(uart, "\r\n");
+}
+
 /**
  * @brief 启动阶段轮询 OTA 请求；命中则完成升级并复位，不返回
  *
@@ -232,6 +264,9 @@ int axk_boot_ota_poll(void)
     uint32_t addr;
     uint8_t inactive;
     uint8_t lead[AXK_OTA_IMG_MIN_LEN];
+    uint32_t prev_len;
+    bool resume;
+    axk_ota_meta_t meta;
     pt_table_id_type active;
     int ret;
 
@@ -276,13 +311,47 @@ int axk_boot_ota_poll(void)
         return axk_ota_fail(uart, "AXKOTA:ERR-LEN\r\n");
     }
 
-    erase_len = (img_len + 0xFFFU) & ~0xFFFU;
-    if (bflb_flash_erase(addr, erase_len) != 0) {
-        return axk_ota_fail(uart, "AXKOTA:ERR-ERASE\r\n");
+    prev_len = s_axk_fw_entry.len;
+
+    /* 断点续传：镜像身份（长度 + CRC）一致且已有部分写入时才续，
+     * 否则整包重来（擦除会清掉非活动 bank）。 */
+    off = 0U;
+    crc = 0xFFFFFFFFU;
+    resume = false;
+    (void)memset(&meta, 0, sizeof(meta));
+    if ((axk_ota_meta_read(&meta) == 0) && (meta.img_len == img_len) && (meta.img_crc == img_crc) &&
+        (meta.tx_off >= AXK_OTA_BUF_SIZE) && (meta.tx_off < img_len) &&
+        ((meta.tx_off % AXK_OTA_BUF_SIZE) == 0U)) {
+        uint32_t poff;
+
+        /* 前缀必须从 Flash 读回来重算 CRC：整包 CRC 仍要能和主机声明的一致 */
+        for (poff = 0U; poff < meta.tx_off; poff += AXK_OTA_BUF_SIZE) {
+            uint32_t chunk = meta.tx_off - poff;
+
+            if (chunk > AXK_OTA_BUF_SIZE) {
+                chunk = AXK_OTA_BUF_SIZE;
+            }
+            if (bflb_flash_read(addr + poff, s_axk_ota_buf, chunk) != 0) {
+                return axk_ota_fail(uart, "AXKOTA:ERR-READ\r\n");
+            }
+            crc = axk_ota_crc32(s_axk_ota_buf, chunk, crc);
+        }
+        off = meta.tx_off;
+        resume = true;
+    } else {
+        erase_len = (img_len + 0xFFFU) & ~0xFFFU;
+        if (bflb_flash_erase(addr, erase_len) != 0) {
+            return axk_ota_fail(uart, "AXKOTA:ERR-ERASE\r\n");
+        }
+        (void)axk_ota_meta_begin_transfer(img_len, img_crc);
     }
 
-    axk_ota_send(uart, "AXKOTA:SEND\r\n");
-    for (off = 0U; off < img_len; off += AXK_OTA_BUF_SIZE) {
+    if (resume) {
+        axk_ota_send_resume(uart, off);
+    } else {
+        axk_ota_send(uart, "AXKOTA:SEND\r\n");
+    }
+    for (; off < img_len; off += AXK_OTA_BUF_SIZE) {
         uint32_t chunk = img_len - off;
         uint32_t write_len;
 
@@ -304,6 +373,11 @@ int axk_boot_ota_poll(void)
         }
         if (bflb_flash_write(addr + off, s_axk_ota_buf, write_len) != 0) {
             return axk_ota_fail(uart, "AXKOTA:ERR-WRITE\r\n");
+        }
+        /* 续传进度必须在回 ACK 之前落盘：主机收到 K 就会立刻发下一块，
+         * 而写元信息要短暂停住 CPU/中断，先 ACK 会把新数据顶进 UART 溢出。 */
+        if (((off + chunk) % (AXK_OTA_BUF_SIZE * 256U)) == 0U) {
+            (void)axk_ota_meta_set_progress(off + chunk);
         }
         axk_ota_send(uart, "K");
     }
@@ -351,6 +425,9 @@ int axk_boot_ota_poll(void)
     if (pt_table_update_entry((pt_table_id_type)!active, &s_axk_pt_stuff[active], &s_axk_fw_entry) != 0) {
         return axk_ota_fail(uart, "AXKOTA:ERR-PTUPDATE\r\n");
     }
+
+    /* 登记"待确认"：新固件必须在启动 10 s 内确认，否则连续 3 次未确认就回滚 */
+    (void)axk_ota_meta_mark_pending(inactive, img_len, img_crc, prev_len);
 
     /* 把目标 bank 一起回给主机：主机据此断言"复位后起的确实是这个 bank" */
     {
