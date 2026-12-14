@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""axk_link 上位机参考实现：编码/解码/向量自检（与 axk_link.h / docs/host-link.md 对齐）。
+
+用法：
+  python3 tools/link_tool.py vectors
+  python3 tools/link_tool.py encode --id 0x1234 --data 000102...
+  python3 tools/link_tool.py decode --file captured.bin
+"""
+import argparse
+import binascii
+import re
+import sys
+
+SOH = 0x01
+STX = 0x02
+EOT = 0x04
+PAD = 0x1A
+BLOCK_SHORT = 128
+BLOCK_LONG = 1024
+PAYLOAD_SHORT = BLOCK_SHORT - 2
+PAYLOAD_LONG = BLOCK_LONG - 2
+XFER_MAGIC0 = 0xA9
+XFER_MAGIC1 = 0x4C
+XFER_VER = 0x01
+XFER_HDR_LEN = 13
+EOT_LEN = 3
+
+
+def crc16_xmodem(data, crc=0):
+    for b in data:
+        crc ^= (b << 8) & 0xFFFF
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return crc
+
+
+def count_blocks(total_len):
+    """与 axk_link_count_blocks 同规则：剩余 ≤882 用 128 块，否则 1024 块。"""
+    n = 0
+    rem = total_len
+    while rem > 0:
+        if rem <= 882:
+            rem -= PAYLOAD_SHORT
+        else:
+            rem -= PAYLOAD_LONG
+        n += 1
+    return n
+
+
+def build_frame(blk, payload, long_block=False):
+    """一帧：SOF + blk + ~blk + data area(len_hdr + payload + PAD) + CRC16(BE)。"""
+    area_size = BLOCK_LONG if long_block else BLOCK_SHORT
+    area = bytearray(area_size)
+    area[0] = (len(payload) >> 8) & 0xFF
+    area[1] = len(payload) & 0xFF
+    area[2:2 + len(payload)] = payload
+    for i in range(2 + len(payload), area_size):
+        area[i] = PAD
+    crc = crc16_xmodem(area)
+    out = bytearray([STX if long_block else SOH, blk & 0xFF, (~blk) & 0xFF])
+    out += area
+    out.append((crc >> 8) & 0xFF)
+    out.append(crc & 0xFF)
+    return bytes(out)
+
+
+def build_eot():
+    return bytes([EOT, 0x40, 0x84])
+
+
+def build_data_frames(payload):
+    """按切块规则把载荷切成数据帧（块号从 2 开始，1 留给元数据块）。"""
+    frames = []
+    blk = 2
+    off = 0
+    total = len(payload)
+    while off < total:
+        rem = total - off
+        if rem <= 882:
+            chunk = payload[off:off + PAYLOAD_SHORT]
+            long_block = False
+        else:
+            chunk = payload[off:off + PAYLOAD_LONG]
+            long_block = True
+        frames.append(build_frame(blk, chunk, long_block))
+        blk = 1 if blk == 255 else blk + 1
+        off += len(chunk)
+    return frames
+
+
+def build_meta_frame(xfer_id, total_len, total_blocks):
+    hdr = bytearray(XFER_HDR_LEN)
+    hdr[0] = XFER_MAGIC0
+    hdr[1] = XFER_MAGIC1
+    hdr[2] = XFER_VER
+    hdr[3:5] = (xfer_id & 0xFFFF).to_bytes(2, "big")
+    hdr[5:9] = (total_len & 0xFFFFFFFF).to_bytes(4, "big")
+    hdr[9:11] = (total_blocks & 0xFFFF).to_bytes(2, "big")
+    hdr[11:13] = crc16_xmodem(hdr[0:11]).to_bytes(2, "big")
+    return build_frame(1, bytes(hdr), False)
+
+
+def encode(payload, xfer_id):
+    total = len(payload)
+    blocks = count_blocks(total)
+    out = build_meta_frame(xfer_id, total, blocks)
+    for f in build_data_frames(payload):
+        out += f
+    return out + build_eot()
+
+
+def decode_frames(data):
+    """把字节流解析成 (frames, errors, payload)。"""
+    i = 0
+    frames = []
+    errors = []
+    payload = bytearray()
+    total = len(data)
+    while i < total:
+        b = data[i]
+        if b == EOT:
+            if i + 3 <= total and data[i:i + 3] == bytes([EOT, 0x40, 0x84]):
+                frames.append(("eot", None, b""))
+                i += 3
+            else:
+                errors.append(("bad_eot", i))
+                i += 1
+            continue
+        if b not in (SOH, STX):
+            errors.append(("desync", i, b))
+            i += 1
+            continue
+        area_size = BLOCK_LONG if b == STX else BLOCK_SHORT
+        frame_len = 1 + 2 + area_size + 2
+        if i + frame_len > total:
+            errors.append(("short_frame", i))
+            break
+        blk = data[i + 1]
+        nblk = data[i + 2]
+        area = data[i + 3:i + 3 + area_size]
+        crc = (data[i + 3 + area_size] << 8) | data[i + 4 + area_size]
+        if (blk ^ nblk) != 0xFF or blk == 0:
+            errors.append(("bad_blk", i, blk))
+        if crc16_xmodem(area) != crc:
+            errors.append(("crc", i, blk))
+        ln = (area[0] << 8) | area[1]
+        if 2 + ln > area_size:
+            errors.append(("len", i, blk, ln))
+            ln = area_size - 2
+        pd = bytes(area[2:2 + ln])
+        is_meta = (blk == 1) and (ln == XFER_HDR_LEN) and (pd[0] == XFER_MAGIC0) and \
+                  (pd[1] == XFER_MAGIC1) and (pd[2] == XFER_VER) and \
+                  ((crc16_xmodem(pd[0:11]) == ((pd[11] << 8) | pd[12])))
+        if is_meta:
+            frames.append(("meta", blk, pd))
+        else:
+            frames.append(("data", blk, pd))
+            payload += pd
+        i += frame_len
+    return frames, errors, bytes(payload)
+
+
+# 向量 A/B 的逐字节基线从制品文档直接读（libs/aipi-os/docs/host-link.md §九），
+# 避免把长 hex 抄进代码后与文档漂移。
+def _doc_vectors():
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "..", "libs", "aipi-os", "docs", "host-link.md")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    out = {}
+    for name in ("A", "B"):
+        m = re.search(r"### 向量 " + name + r"[^\n]*\n\s*```\n(.*?)```", text, re.S)
+        if not m:
+            raise SystemExit("找不到向量 " + name)
+        hexstr = "".join(line.strip().split()[0] if False else "".join(line.split())
+                         for line in m.group(1).strip().splitlines())
+        out[name] = bytes.fromhex(hexstr)
+    return out
+
+
+def cmd_vectors(_args):
+    vectors = _doc_vectors()
+    EXPECTED_A, EXPECTED_B = vectors["A"], vectors["B"]
+    ok = True
+    a = encode(b"", 11)
+    b = encode(b"hello", 7)
+    c = encode(bytes(range(200)), 0x1234)
+    print(f"A: len={len(a)} expect={len(EXPECTED_A)} match={a == EXPECTED_A}")
+    ok &= (a == EXPECTED_A)
+    print(f"B: len={len(b)} expect={len(EXPECTED_B)} match={b == EXPECTED_B}")
+    ok &= (b == EXPECTED_B)
+    # 向量 C 在文档里不列全文，只列关键字段：id=12 34 / len=C8 / blocks=00 02 / hdr_crc=A2 1D
+    area_c = c[3:3 + BLOCK_SHORT]
+    c_ok = (len(c) == 402) and (area_c[5:7] == (0x1234).to_bytes(2, "big")) and \
+           (area_c[7:11] == (200).to_bytes(4, "big")) and \
+           (area_c[11:13] == (2).to_bytes(2, "big")) and \
+           (area_c[13:15] == bytes.fromhex("A21D"))
+    print(f"C: len={len(c)} expect=402 match={c_ok}")
+    ok &= c_ok
+    for name, payload, xfer in (("A", b"", 11), ("B", b"hello", 7), ("C", bytes(range(200)), 0x1234)):
+        frames, errs, got = decode_frames(encode(payload, xfer))
+        good = (not errs) and (got == payload)
+        print(f"decode {name}: frames={len(frames)} errors={errs} payload_ok={got == payload}")
+        ok &= good
+    return 0 if ok else 1
+
+
+def cmd_encode(args):
+    payload = bytes.fromhex(args.data) if args.data else b""
+    out = encode(payload, args.id)
+    print(out.hex())
+    return 0
+
+
+def cmd_decode(args):
+    with open(args.file, "rb") as f:
+        data = f.read()
+    frames, errs, payload = decode_frames(data)
+    print(f"frames={len(frames)} errors={errs} payload_len={len(payload)}")
+    print("payload_crc32=%08x" % (binascii.crc32(payload) & 0xFFFFFFFF))
+    return 0 if not errs else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("vectors")
+    enc = sub.add_parser("encode")
+    enc.add_argument("--id", type=lambda s: int(s, 0), default=1)
+    enc.add_argument("--data", default="")
+    dec = sub.add_parser("decode")
+    dec.add_argument("--file", required=True)
+    args = ap.parse_args()
+    if args.cmd == "vectors":
+        return cmd_vectors(args)
+    if args.cmd == "encode":
+        return cmd_encode(args)
+    if args.cmd == "decode":
+        return cmd_decode(args)
+    ap.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

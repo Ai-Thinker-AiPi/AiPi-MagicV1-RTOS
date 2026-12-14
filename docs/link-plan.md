@@ -103,7 +103,7 @@
 | T10 | 半帧 | `--fault short` | 500 ms 超时后丢弃，`rx_short_events+1`，下一帧正常 |
 | T11 | 缺 EOT | `--fault eot-miss` | 上层超时判定；设备不崩、可开始下一次传输 |
 | T12 | 反复开关 | `link loopback off/on` ×20 + 重连续传 | 无泄漏、`stats` 单调、无串包 |
-| T13 | CDC 枚举 | 插 USB-C | 主机免驱识别为 CDC ACM；`link open` 成功 |
+| T13 | CDC 枚举 | 插 USB-C，用 serial 读设备名（`serial_list_ports` / Windows 设备名） | 设备名出现（VID/PID 或产品串）；主机免驱识别为 CDC ACM；`link open` 成功 |
 | T14 | 拔插中传输 | 传输到一半拔线，再插回重发 | 上层判坏包（不串包），重连后重新 begin 成功 |
 | T15 | 主机背压 | PC 不读数据，设备连续发 | `tx_partial`/`tx_err` 有计数、不卡死、恢复后继续 |
 | T16 | CDC 吞吐 | 200 KB 单包 | ≤ 5 s（按 1 MB/s 量级） |

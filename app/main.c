@@ -43,6 +43,7 @@
 #include "axk_wifi.h"
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
+#include "axk_link_app.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -333,6 +334,11 @@ static int32_t run_os_boot_task(void *arg)
         AXK_LOGE("[ch9438] init failed");
     }
 
+    /* 上位机数据链路（M0/M1：回环后端先验证协议层） */
+    if (axk_link_app_init() != 0) {
+        AXK_LOGW("[link] init failed");
+    }
+
     /* 屏/LVGL/UI 初始化搬到独立大栈任务（osboot 只有 4 KB，装不下 LVGL 调用链） */
     if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
                     AXK_PRIO_NORM, NULL) != pdPASS) {
@@ -354,6 +360,8 @@ static int32_t run_os_boot_task(void *arg)
         axk_rtc_time_t tm;
 
         g_axk_osal->task_delay(50U);
+
+        axk_link_app_poll();
 
         if (tick == 200U) { /* 10 s：跑稳了才确认启动；确认后不再回滚 */
             if (axk_ota_meta_test_fail_armed()) {
