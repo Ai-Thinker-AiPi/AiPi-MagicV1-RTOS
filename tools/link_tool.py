@@ -101,13 +101,18 @@ def build_meta_frame(xfer_id, total_len, total_blocks):
     return build_frame(1, bytes(hdr), False)
 
 
-def encode(payload, xfer_id):
+def encode_frames(payload, xfer_id):
+    """返回 [元数据帧, 数据帧..., EOT 帧]（M4 故障注入需要按帧改）。"""
     total = len(payload)
     blocks = count_blocks(total)
-    out = build_meta_frame(xfer_id, total, blocks)
-    for f in build_data_frames(payload):
-        out += f
-    return out + build_eot()
+    frames = [build_meta_frame(xfer_id, total, blocks)]
+    frames.extend(build_data_frames(payload))
+    frames.append(build_eot())
+    return frames
+
+
+def encode(payload, xfer_id):
+    return b"".join(encode_frames(payload, xfer_id))
 
 
 def decode_frames(data):
@@ -249,6 +254,43 @@ def cmd_decode(args):
     return 0 if not errs else 1
 
 
+STATS_RE = re.compile(rb"AXKSTATS ([^\r\n]*)")
+
+
+def parse_stats(blob):
+    """把 AXKSTATS 一行解析成 dict。"""
+    m = STATS_RE.search(blob)
+    if m is None:
+        return None
+    out = {}
+    for item in m.group(1).split():
+        if b"=" in item:
+            k, v = item.split(b"=", 1)
+            try:
+                out[k.decode()] = int(v)
+            except ValueError:
+                pass
+    return out
+
+
+def read_stats(ser, timeout=2.0):
+    """主动查一次设备统计（链路空闲时使用）。"""
+    ser.write(b"AXK?")
+    ser.flush()
+    buf = b""
+    end = time.time() + timeout
+    while time.time() < end:
+        c = ser.read(256)
+        if c:
+            buf += c
+            st = parse_stats(buf)
+            if st is not None:
+                return st
+        else:
+            time.sleep(0.01)
+    return None
+
+
 def cmd_send(args):
     """把编码后的帧写到 host 通道（USB-CDC 串口）。设备侧结算见设备日志。"""
     import serial  # 延迟导入：vectors/selftest 不需要 pyserial
@@ -274,14 +316,47 @@ def cmd_send(args):
     xfer_id = args.id
     if xfer_id is None:
         xfer_id = {"empty": 11, "hello": 7, "cross": 0x1234}.get(args.cases, 1)
-    out = encode(payload, xfer_id)
+    frames = encode_frames(payload, xfer_id)
+    if args.fault == "crc":
+        # 改第一帧数据块的 CRC16 末字节 → 设备应记 rx_crc_err 并丢块（GAP）
+        idx = 1 if len(frames) > 2 else len(frames) - 1
+        f = bytearray(frames[idx])
+        f[-1] ^= 0x5A
+        frames[idx] = bytes(f)
+    elif args.fault == "drop":
+        # 删掉第二帧数据块 → 块号缺口（GAP）
+        if len(frames) > 3:
+            del frames[2]
+    elif args.fault == "burst":
+        # 在两帧之间插垃圾字节 → 设备重同步（desync）
+        frames.insert(1, b"\xAA\x55\x00\x7F")
+    elif args.fault == "short":
+        # EOT 只发一半 → 半帧超时（rx_short_events）
+        frames[-1] = frames[-1][:max(1, len(frames[-1]) // 2)]
+    elif args.fault == "eot-miss":
+        # 不发 EOT → 不结算
+        frames = frames[:-1]
+    out = b"".join(frames)
     expect_crc = binascii.crc32(payload) & 0xFFFFFFFF
     ser = serial.Serial(args.port, args.baud, timeout=args.timeout)
     ok = False
     try:
         ser.dtr = True
         ser.rts = True
-        # 主机侧节流：设备 RX 环只有 8 KB，一次 write 206 KB 会把环瞬间打满（实测 drop 189 KB）。
+        if not args.no_reset:
+            # 先清掉设备上可能残留的中途状态，保证每条用例从干净链路开始
+            ser.write(b"AXKRST")
+            ser.flush()
+            deadline = time.time() + 2.0
+            rbuf = b""
+            while time.time() < deadline:
+                c = ser.read(64)
+                if c:
+                    rbuf += c
+                    if b"AXKRST ok" in rbuf:
+                        break
+        stats_before = read_stats(ser)
+        # 主机侧节流：设备 RX 环 32 KB，一次 write 206 KB 仍可能打满；按 512 B 分包发。
         # 按 1 KB 分包发、每包让出 2 ms：200 KB 约多花 0.4 s，设备轮询任务能跟上。
         for start in range(0, len(out), args.pace_bytes):
             ser.write(out[start:start + args.pace_bytes])
@@ -303,8 +378,28 @@ def cmd_send(args):
             else:
                 time.sleep(0.01)
         if m is None:
-            print(f"sent {len(out)} bytes (payload {len(payload)}, id={xfer_id}) -> {args.port} | "
-                  f"NO DIGEST (tail={buf[-80:]!r})")
+            # 没有结算（eot-miss / short 等）：主动查一次设备统计
+            ser.write(b"AXK?")
+            ser.flush()
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                c = ser.read(256)
+                if c:
+                    buf += c
+                    sm = re.search(rb"AXKSTATS[^\r\n]*", buf)
+                    if sm is not None:
+                        st_after = parse_stats(buf)
+                        print(f"sent {len(out)} bytes (fault={args.fault or 'none'}) -> {args.port} | "
+                              f"NO DIGEST | {sm.group(0).decode('ascii', 'replace')}")
+                        if (stats_before is not None) and (st_after is not None):
+                            keys = ("crc_err", "blk_err", "desync", "short", "gaps", "eot",
+                                    "xfers_ok", "xfers_bad")
+                            print("  stats-delta " +
+                                  " ".join(f"{k}={st_after.get(k, 0) - stats_before.get(k, 0)}"
+                                           for k in keys))
+                        return 0
+            print(f"sent {len(out)} bytes (fault={args.fault or 'none'}) -> {args.port} | "
+                  f"NO DIGEST, NO STATS (tail={buf[-80:]!r})")
         else:
             got_id = int(m.group(1), 16)
             reason = int(m.group(2))
@@ -314,8 +409,15 @@ def cmd_send(args):
             got_crc = int(m.group(6), 16)
             ok = (got_ok == 1) and (reason == 0) and (got_len == len(payload)) and \
                  (got_id == xfer_id) and (got_crc == expect_crc)
+            deltas = {}
+            st_after = read_stats(ser)
+            if (stats_before is not None) and (st_after is not None):
+                for k in ("crc_err", "blk_err", "desync", "short", "gaps", "eot", "xfers_ok",
+                          "xfers_bad"):
+                    deltas[k] = st_after.get(k, 0) - stats_before.get(k, 0)
+                print("  stats-delta " + " ".join(f"{k}={v}" for k, v in deltas.items()))
             print(f"sent {len(out)} bytes (pace {args.pace_bytes}B/{args.pace_delay*1000:.1f}ms) -> {args.port} | "
-                  f"digest id=0x{got_id:04x} reason={reason} "
+                  f"digest id=0x{got_id:04x} reason={reason} fault={args.fault or 'none'} "
                   f"len={got_len} blks={got_blks} ok={got_ok} crc={got_crc:08x} "
                   f"expect_crc={expect_crc:08x} -> {'PASS' if ok else 'FAIL'}")
     finally:
@@ -339,6 +441,9 @@ def main():
     snd.add_argument("--hex", default=None)
     snd.add_argument("--case", dest="cases", default=None)
     snd.add_argument("--wait", type=float, default=8.0, help="等设备摘要的超时（秒）")
+    snd.add_argument("--fault", choices=["crc", "drop", "burst", "short", "eot-miss"], default=None,
+                     help="M4 故障注入")
+    snd.add_argument("--no-reset", action="store_true", help="发送前不先 AXKRST 清状态")
     snd.add_argument("--pace-bytes", type=int, default=512, help="每包节流字节数")
     snd.add_argument("--pace-delay", type=float, default=0.002, help="每包之间的等待（秒）")
     dec = sub.add_parser("decode")

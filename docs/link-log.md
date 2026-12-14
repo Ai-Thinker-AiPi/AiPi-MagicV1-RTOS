@@ -35,3 +35,8 @@
 | 2026-12-14 20:30 | M3 | 200 KB 随机文件 10×（首轮） | 8/10 | 1.3~16.2 s | 偶发丢字节：RX 环 8 KB 被打满；第 8 次把残留半帧并入下一包（GAP） |
 | 2026-12-14 20:40 | M3 | 加固：RX 环 16→32 KB、poll 任务优先级 HIGH、OUT 按 MPS 收 + 64 B 分片、arm 前先验空间（NAK 反压） | — | — | 每步复测 |
 | 2026-12-14 20:50 | M3 | 200 KB 随机文件 10× × 2 轮 | **20/20 PASS** | 最大 1.79 s（≤5 s） | CRC32 全部与 PC 一致；无丢块；pacing 512 B/2 ms |
+| 2026-12-14 21:00 | M4 | 故障注入 6 项（none/crc/drop/burst/short/eot-miss） | **6/6 PASS** | — | crc→reason=4 GAP、crc_err+1；drop→reason=2 LEN_MISMATCH、xfers_bad+1；burst→reason=0 且 desync+4（重同步正确）；short→short+1 无结算；eot-miss→无结算无计数 |
+| 2026-12-14 21:05 | M4 | 测试控制通道 `AXK?`/`AXKRST`（走 CDC 空闲时整包） | PASS | — | 设备回 AXKSTATS 行；工具用前/后差值断言计数与注入次数吻合 |
+| 2026-12-14 21:10 | M5 | T14 中途复位/断开 → 重连再传 | PASS | — | 传 200 KB 到 2 s 时板子复位，主机侧 ClearCommError；重枚举后 cross 向量 reason=0 crc=ed086180，无串包 |
+| 2026-12-14 21:12 | M5 | T15 无节流 200 KB 单次写入（NAK 反压） | PASS | 2.87 s | pace 65536B/0ms，digest reason=0 blks=204，无丢失 |
+| 2026-12-14 21:15 | M5 | T17 1 h 长稳 | 启动 | — | 待后续轮次查看 soak 日志 |

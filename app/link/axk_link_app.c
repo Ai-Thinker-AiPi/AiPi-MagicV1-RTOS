@@ -311,6 +311,71 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
 }
 
 /**
+ * @brief 往主机通道发一段文本（允许短写，环满即放弃剩余）
+ *
+ * @param[in] text 文本
+ * @param[in] len  字节数
+ * @return void
+ */
+static void axk_link_host_send_text(const char *text, uint32_t len)
+{
+    uint32_t off = 0U;
+
+    if ((text == NULL) || (len == 0U) || (g_axk_port == NULL) || (g_axk_port->chan_send == NULL)) {
+        return;
+    }
+    for (uint32_t tries = 0U; (off < len) && (tries < 200U); tries++) {
+        int32_t written = g_axk_port->chan_send((uint8_t)AXK_CHAN_HOST,
+                                                (const uint8_t *)text + off, (uint16_t)(len - off));
+
+        if (written <= 0) {
+            break;
+        }
+        off += (uint32_t)written;
+    }
+}
+
+/**
+ * @brief 回复一行统计（测试控制命令 AXK? 的响应）
+ *
+ * @return void
+ */
+static void axk_link_host_reply_stats(void)
+{
+    const axk_link_stats_t *st = axk_link_stats_get(&s_axk_link);
+    char line[192];
+    int line_len;
+
+    if (st == NULL) {
+        return;
+    }
+    line_len = snprintf(line, sizeof(line),
+                        "AXKSTATS crc_err=%u blk_err=%u desync=%u short=%u gaps=%u eot=%u "
+                        "xfers_ok=%u xfers_bad=%u rx_blk=%u\r\n",
+                        (unsigned)st->rx_crc_err, (unsigned)st->rx_blk_err,
+                        (unsigned)st->rx_desync_bytes, (unsigned)st->rx_short_events,
+                        (unsigned)st->rx_xfer_gaps, (unsigned)st->rx_eot,
+                        (unsigned)st->rx_xfers_ok, (unsigned)st->rx_xfers_bad,
+                        (unsigned)st->rx_blocks);
+    if (line_len > 0) {
+        axk_link_host_send_text(line, (uint32_t)line_len);
+    }
+}
+
+/**
+ * @brief 处理测试控制命令 AXKRST：清空中途状态（统计保留）
+ *
+ * @return void
+ */
+static void axk_link_host_reset_cmd(void)
+{
+    (void)axk_link_reset(&s_axk_link);
+    s_axk_rx_blocks = 0U;
+    s_axk_rx_crc = 0xFFFFFFFFU;
+    axk_link_host_send_text("AXKRST ok\r\n", 11U);
+}
+
+/**
  * @brief 传输结算回调：记录结果
  *
  * @param[in] ctx 上下文（未使用）
@@ -338,20 +403,8 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
                  (unsigned)(s_axk_rx_blocks & 0xFFFFU), (reason == AXK_LINK_XFER_OK) ? 1U : 0U,
                  (unsigned)(s_axk_rx_crc ^ 0xFFFFFFFFU));
         /* M2b 摘要：只看设备日志需要串口；走 HOST 通道回一行文本，PC 工具可直接断言 */
-        if ((line_len > 0) && (g_axk_port != NULL) && (g_axk_port->chan_send != NULL)) {
-            uint32_t off = 0U;
-            uint32_t left = (uint32_t)line_len;
-
-            for (uint32_t tries = 0U; (left > 0U) && (tries < 200U); tries++) {
-                int32_t written = g_axk_port->chan_send((uint8_t)AXK_CHAN_HOST,
-                                                        (const uint8_t *)line + off, (uint16_t)left);
-                if (written <= 0) {
-                    /* 环满/未就绪：摘要不是协议数据，放弃剩余字节，避免在回调里忙等 */
-                    break;
-                }
-                off += (uint32_t)written;
-                left -= (uint32_t)written;
-            }
+        if (line_len > 0) {
+            axk_link_host_send_text(line, (uint32_t)line_len);
         }
         s_axk_rx_blocks = 0U;
         s_axk_rx_crc = 0xFFFFFFFFU;
@@ -880,9 +933,30 @@ void axk_link_app_poll(void)
     if (!s_axk_test.testing) {
         if (s_axk_backend == AXK_LINK_BACKEND_HOST) {
             bool link_err = false;
+            uint8_t rx_buf[256];
 
             for (uint32_t i = 0U; i < AXK_LINK_HOST_POLL_ROUNDS; i++) {
-                if (axk_link_poll(&s_axk_link, axk_link_now_ms()) != AXK_OK) {
+                int32_t got = ((g_axk_port != NULL) && (g_axk_port->chan_recv != NULL))
+                                  ? g_axk_port->chan_recv((uint8_t)AXK_CHAN_HOST, rx_buf,
+                                                          (uint16_t)sizeof(rx_buf))
+                                  : AXK_ERROR;
+                if (got < 0) {
+                    link_err = true;
+                    break;
+                }
+                if (got == 0) {
+                    break;
+                }
+                /* 测试控制命令（仅在链路空闲时整包到达）：AXK? 查统计 / AXKRST 清空中途状态 */
+                if ((got == 4) && (memcmp(rx_buf, "AXK?", 4) == 0)) {
+                    axk_link_host_reply_stats();
+                    continue;
+                }
+                if ((got == 6) && (memcmp(rx_buf, "AXKRST", 6) == 0)) {
+                    axk_link_host_reset_cmd();
+                    continue;
+                }
+                if (axk_link_feed(&s_axk_link, rx_buf, (uint32_t)got, axk_link_now_ms()) != AXK_OK) {
                     link_err = true;
                     break;
                 }
