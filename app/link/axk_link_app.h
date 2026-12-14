@@ -39,4 +39,14 @@ void axk_link_app_poll(void);
  */
 int32_t axk_link_app_selftest(uint32_t kb);
 
+/**
+ * @brief 切换链路后端
+ *
+ * @param[in] use_host 0 = 板内回环（M1）；1 = AXK_CHAN_HOST（USB-CDC，M2b）
+ * @return int32_t 返回码
+ *              - AXK_OK: 成功
+ *              - AXK_ERROR: 失败
+ */
+int32_t axk_link_app_set_backend(uint8_t use_host);
+
 #endif /* AXK_LINK_APP_H */

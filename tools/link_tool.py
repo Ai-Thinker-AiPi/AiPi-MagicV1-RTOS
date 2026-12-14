@@ -248,6 +248,43 @@ def cmd_decode(args):
     return 0 if not errs else 1
 
 
+def cmd_send(args):
+    """把编码后的帧写到 host 通道（USB-CDC 串口）。设备侧结算见设备日志。"""
+    import serial  # 延迟导入：vectors/selftest 不需要 pyserial
+
+    if args.cases:
+        cases = {
+            "empty": b"",
+            "hello": b"hello",
+            "cross": bytes(range(200)),
+            "200k": bytes((i * 37) & 0xFF for i in range(200 * 1024)),
+        }
+        if args.cases not in cases:
+            sys.exit("未知用例：" + args.cases)
+        payload = cases[args.cases]
+    elif args.file:
+        with open(args.file, "rb") as f:
+            payload = f.read()
+    elif args.hex:
+        payload = bytes.fromhex(args.hex)
+    else:
+        sys.exit("需要 --file / --hex / --case")
+
+    xfer_id = args.id
+    if xfer_id is None:
+        xfer_id = {"empty": 11, "hello": 7, "cross": 0x1234}.get(args.cases, 1)
+    out = encode(payload, xfer_id)
+    ser = serial.Serial(args.port, args.baud, timeout=args.timeout)
+    try:
+        ser.dtr = True
+        ser.rts = True
+        ser.write(out)
+        ser.flush()
+        print(f"sent {len(out)} bytes (payload {len(payload)}, id={xfer_id}) -> {args.port}")
+    finally:
+        ser.close()
+    return 0
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd")
@@ -256,6 +293,14 @@ def main():
     enc = sub.add_parser("encode")
     enc.add_argument("--id", type=lambda s: int(s, 0), default=1)
     enc.add_argument("--data", default="")
+    snd = sub.add_parser("send")
+    snd.add_argument("--port", required=True)
+    snd.add_argument("--baud", type=int, default=115200)
+    snd.add_argument("--timeout", type=float, default=0.5)
+    snd.add_argument("--id", type=lambda s: int(s, 0), default=None)
+    snd.add_argument("--file", default=None)
+    snd.add_argument("--hex", default=None)
+    snd.add_argument("--case", dest="cases", default=None)
     dec = sub.add_parser("decode")
     dec.add_argument("--file", required=True)
     args = ap.parse_args()
@@ -267,6 +312,8 @@ def main():
         return cmd_encode(args)
     if args.cmd == "decode":
         return cmd_decode(args)
+    if args.cmd == "send":
+        return cmd_send(args)
     ap.print_help()
     return 1
 

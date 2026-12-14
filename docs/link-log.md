@@ -21,3 +21,6 @@
 | 2026-12-14 18:30 | M0+M1 | Spec 评审 delta（2008555 之后） | FAIL | — | 截尾块 883–1021 B 时 chunk 未 clamp 到 rem；link-log 表格被截断、阻塞说明过期 |
 | 2026-12-14 18:35 | M0+M1 | 修复：chunk clamp + link-log 重写 | — | — | `chunk = min(rem, 1022)`；记录表按时间排序 |
 | 2026-12-14 18:45 | M0+M1 | 实机复测（含 442 KB 边界） | **ALL PASS** | T5 1395 / T6 1299 / M1 1333 / 442K 1464 KB/s | 442 KB 末块 884 B 走长块 clamp 正确（blks=443/443）；M0/M1 测试+双轨评审全部通过 |
+| 2026-12-14 18:50 | M2a | USB-CDC 枚举（serial 设备名录） | PASS | — | usbipd: ffff:0002「USB 串行设备 (COM9)」；串口设备名出现 → 枚举成功（产品串 AiPi-MagicV1 HOST） |
+| 2026-12-14 18:55 | M2a | CDC 回环 100 KB（新脚本 cdc_echo_test） | PASS | 620 KB/s，match=True，0 丢字节 | 设备侧 echo on；读侧线程并行读 |
+| 2026-12-14 19:00 | M2b | PC 工具发向量 A/B/C 到 COM9，CH340 看结算 | **ALL PASS** | — | hello: id=7 len=5 blks=1 ok=1 crc=3610a686；empty: id=0xb len=0 ok=1 crc=0；cross: id=0x1234 len=200 blks=2 ok=1 crc=ed086180 |

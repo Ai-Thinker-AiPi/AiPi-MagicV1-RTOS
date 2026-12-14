@@ -44,6 +44,7 @@
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
 #include "axk_link_app.h"
+#include "aipi_os_usb_cdc.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -332,6 +333,11 @@ static int32_t run_os_boot_task(void *arg)
         }
     } else {
         AXK_LOGE("[ch9438] init failed");
+    }
+
+    /* 上位机通道：USB-CDC ACM 设备（M2a） */
+    if (aipi_os_usb_cdc_init() != AXK_OK) {
+        AXK_LOGW("[usbcdc] init failed");
     }
 
     /* 上位机数据链路（M0/M1：回环后端先验证协议层） */

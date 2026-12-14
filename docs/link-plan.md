@@ -56,14 +56,14 @@
   `rx_desync_bytes == 0`、`rx_crc_err == 0`、`rx_short_events == 0`；
   吞吐（纯内存）≥ 1 MB/s
 
-### M2a · USB-CDC 枚举与收发（1~1.5 天）
+### M2a · USB-CDC 枚举与收发（1~1.5 天）✅ 已验证（枚举 + 100 KB 回环 PASS；拔插 5 次待补）
 - 按 `cherryusb_cli` 的配置打开 `CONFIG_CHERRYUSB*`（Device + CDC ACM，OSAL=freertos），
   先做到"PC 插上能看到一个 CDC 串口，能回环收发"
 - 收到的字节 -> 环形缓冲（**ISR 只推环，不在 ISR 里 feed**），再交给任务
 - **验收**：Windows/Linux 免驱识别为 CDC ACM；回环 100 KB 无丢字节；
   拔插 5 次都能重新枚举；空闲 10 min 不掉线
 
-### M2b · HOST 通道 + ops 接上（1 天）
+### M2b · HOST 通道 + ops 接上（1 天）✅ 已验证（向量 A/B/C 结算全 OK）
 - `board/aipi-os` 里把 `AXK_CHAN_HOST` 的 `chan_open/send/recv` 实现成 CDC 端点读写
   （`bflb_*` / CherryUSB 只能出现在 board 层，`app/` 不直接碰）
 - `app/link` 用 `port_sample` 的适配器形状把 `chan_*` 包成 `axk_link_ops_t`；

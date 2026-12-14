@@ -20,6 +20,7 @@
 #include "bl618dg_glb.h"
 
 #include "axk/platform/axk_port.h"
+#include "aipi_os_usb_cdc.h"
 #include "axk/common/axk_log.h"
 
 /** 插件总线 UART2 引脚（见 docs/board.md）
@@ -196,7 +197,7 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
         return AXK_OK;
     }
     if (chan == (uint8_t)AXK_CHAN_HOST) {
-        return AXK_ERROR; /* USB CDC 在 V1b 接入 */
+        return aipi_os_usb_cdc_init();
     }
     if (chan != (uint8_t)AXK_CHAN_PLUGIN) {
         return AXK_ERROR;
@@ -251,6 +252,10 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
 /** @brief 4/9 通道发送 */
 static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len)
 {
+    if (chan == (uint8_t)AXK_CHAN_HOST) {
+        return aipi_os_usb_cdc_send(buf, len);
+    }
+
     if ((buf == NULL) || (len == 0U)) {
         return AXK_ERROR;
     }
@@ -315,6 +320,10 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
 static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
 {
     int ret;
+
+    if (chan == (uint8_t)AXK_CHAN_HOST) {
+        return aipi_os_usb_cdc_recv(buf, len);
+    }
 
     if ((buf == NULL) || (len == 0U)) {
         return AXK_ERROR;

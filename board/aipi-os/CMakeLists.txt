@@ -7,3 +7,4 @@ sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/aipi_os_port.c)
 target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/aipi_os_osal.c)
+target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/aipi_os_usb_cdc.c)
