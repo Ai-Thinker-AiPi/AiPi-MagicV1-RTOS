@@ -53,3 +53,5 @@
 | R47 | M5 | T17 1 h 长稳 | **390/390 PASS** | 60.1 min，1297 KB/min | 200 KB/轮，0 失败；每轮 digest crc=e58dfe8d 与 PC 一致 |
 | R48 | M0–M5 | 串口工具（Seahi Serial MCP，COM8 1.5M）复核 | **PASS** | — | `link info`→backend=loop；`link selftest`：T2–T6/M1 全 PASS（M1 1554 KB/s），`selftest ALL PASS` |
 | R49 | 全部 | 收口 | **完成** | — | M0/M1/M2a/M2b/M3/M4/M5 测试与双轨评审（Standards/Spec 均 PASS）全部通过 |
+| R50 | 全部 | 制品对齐远程：libs/aipi-os v0.0.20→v0.0.21（7faca03，ddcp v1.5.1；修块数口径/背压重试两 P0） | — | — | preflight 42/42 通过；DDCP 头与远程 DDCP v1.5.2 逐字节一致（v1.5.2 仅文档变更） |
+| R51 | M0–M5 | v0.0.21 实机回归（串口 + CDC） | **PASS** | T5 1338 KB/s / M1 1341 KB/s | loop selftest T2–T6/M1 ALL PASS；向量 A/B/C PASS；200 KB PASS；M4 8/8 PASS；T15 PASS（frames=200 与 v0.0.21 块数口径一致） |

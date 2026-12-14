@@ -9,7 +9,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 制品 | `aipi-os-beta-v0.0.20`（a88ae03）：`include/axk/comm/axk_link.h` + `lib/libaxk_core.a`，纯逻辑、不依赖 OSAL/平台表 |
+| 制品 | `aipi-os-beta-v0.0.21`（7faca03，ddcp=v1.5.1；v0.0.21 修块数口径与背压重试两个 P0）：`include/axk/comm/axk_link.h` + `lib/libaxk_core.a`，纯逻辑、不依赖 OSAL/平台表 |
 | 产品侧 | `app/link/` 只有 `.gitkeep`；`board/aipi-os/aipi_os_port.c` 的 `AXK_CHAN_HOST` 直接 `return AXK_ERROR` |
 | PC 工具 | **制品里没有**（`tools/link/axk_link_tool.py` 只在源码仓）→ 本仓需自建 `tools/link_tool.py`，用 `docs/host-link.md` 的三组逐字节向量对拍 |
 | 静态内存 | `axk_link_t` 内含 2×1029 B 帧缓冲 ≈ 2 KB + 统计；建议静态分配，不进堆 |
@@ -19,7 +19,7 @@
 
 **产品定位**：`app/link` 是"上位机下载逻辑"的入口，因此 HOST 通道**只走 USB-CDC**。
 
-**OS 侧接口说明（已核对制品 v0.0.20）**：传输本身是留给平台的，没有强制 CDC——
+**OS 侧接口说明（已核对制品 v0.0.21）**：传输本身是留给平台的，没有强制 CDC——
 
 | 出处 | 原文 |
 |---|---|
