@@ -49,10 +49,12 @@
 #endif
 /** @brief 配置描述符长度 */
 #define AXK_CDC_CONFIG_SIZE (9U + CDC_ACM_DESCRIPTOR_LEN)
-/** @brief 每次端点传输的字节数上限（ISR 内单次拷贝 ≤64 B，符合中断规范） */
-#define AXK_CDC_XFER_CHUNK  64U
+/** @brief 端点单次传输按 MPS 收（避免 64 B 小传输把 FIFO 里剩余数据反复挤爆） */
+#define AXK_CDC_XFER_CHUNK  AXK_CDC_MPS
+/** @brief ISR 内单次内存拷贝上限（规范要求 ≤64 B，大包按此切片搬） */
+#define AXK_CDC_ISR_COPY    64U
 /** @brief RX/TX 环大小（2 的幂） */
-#define AXK_CDC_RX_RING     8192U
+#define AXK_CDC_RX_RING     32768U
 #define AXK_CDC_TX_RING     8192U
 /** @brief 环掩码 */
 #define AXK_CDC_RX_MASK     (AXK_CDC_RX_RING - 1U)
@@ -90,6 +92,8 @@ static volatile bool s_axk_cdc_tx_busy;
 static volatile bool s_axk_cdc_echo;
 /** @brief 是否已初始化 */
 static bool s_axk_cdc_inited;
+/** @brief RX 环满导致的暂停：不再 arm OUT，主机侧被 NAK 形成背压 */
+static volatile bool s_axk_cdc_rx_paused;
 
 /** @brief RX 环 */
 static uint8_t s_axk_cdc_rx_ring[AXK_CDC_RX_RING];
@@ -305,6 +309,32 @@ static void axk_cdc_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 }
 
 /**
+ * @brief 重新 arm OUT 接收（暂停状态下不 arm，形成对主机的背压）
+ *
+ * @return void
+ */
+static void axk_cdc_rx_arm(void)
+{
+    uintptr_t flags;
+    uint32_t free_space;
+
+    if (!s_axk_cdc_ready) {
+        return;
+    }
+    flags = bflb_irq_save();
+    free_space = AXK_CDC_RX_RING - (s_axk_cdc_rx_wr - s_axk_cdc_rx_rd);
+    bflb_irq_restore(flags);
+    if (free_space < AXK_CDC_XFER_CHUNK) {
+        /* 先保证环里装得下下一包再 arm：这样 OUT 完成时不可能因为环满丢字节，
+         * 期间主机的 OUT 被 NAK，形成端到端反压。 */
+        s_axk_cdc_rx_paused = true;
+        return;
+    }
+    s_axk_cdc_rx_paused = false;
+    (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
+}
+
+/**
  * @brief OUT 端点完成回调：收进 RX 环、可选回环、重新 arm
  *
  * @param[in] busid  USB 总线号（未使用）
@@ -316,6 +346,7 @@ static void axk_cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     uintptr_t flags;
     uint32_t recv_len = (nbytes > AXK_CDC_XFER_CHUNK) ? AXK_CDC_XFER_CHUNK : nbytes;
+    uint32_t free_space;
 
     (void)busid;
     (void)ep;
@@ -323,17 +354,33 @@ static void axk_cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
         return;
     }
     if (recv_len != 0U) {
-        /* 临界区：与任务侧 recv 的读下标推进互斥 */
         flags = bflb_irq_save();
-        (void)axk_cdc_rx_push_locked(s_axk_cdc_out_buf, recv_len);
-        s_axk_cdc_rx_bytes += recv_len;
+        free_space = AXK_CDC_RX_RING - (s_axk_cdc_rx_wr - s_axk_cdc_rx_rd);
         bflb_irq_restore(flags);
+        if (free_space < recv_len) {
+            /* 环不够就整包暂停：不 arm OUT → 主机后续 OUT 被 NAK，usbser 反压到应用层，
+             * 保证不丢字节（消费者的 recv 会腾出空间后恢复 arm）。 */
+            s_axk_cdc_rx_paused = true;
+            return;
+        }
+        /* 临界区：与任务侧 recv 的读下标推进互斥；按 ≤64 B 分片搬，避免 ISR 大拷贝 */
+        for (uint32_t off = 0U; off < recv_len; off += AXK_CDC_ISR_COPY) {
+            uint32_t part = recv_len - off;
+
+            if (part > AXK_CDC_ISR_COPY) {
+                part = AXK_CDC_ISR_COPY;
+            }
+            flags = bflb_irq_save();
+            (void)axk_cdc_rx_push_locked(s_axk_cdc_out_buf + off, part);
+            s_axk_cdc_rx_bytes += part;
+            bflb_irq_restore(flags);
+        }
         if (s_axk_cdc_echo) {
             (void)axk_cdc_tx_push(s_axk_cdc_out_buf, recv_len);
             axk_cdc_tx_kick();
         }
     }
-    (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
+    axk_cdc_rx_arm();
 }
 
 /**
@@ -350,7 +397,8 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
     case USBD_EVENT_CONFIGURED:
         s_axk_cdc_ready = true;
         s_axk_cdc_tx_busy = false;
-        (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
+        s_axk_cdc_rx_paused = false;
+        axk_cdc_rx_arm();
         break;
     case USBD_EVENT_RESUME:
         /* BL618 的 suspend 中断里 bflb_usb_v2 会把 F0..F7/CXF 全部 FIFO 复位，
@@ -358,12 +406,14 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
          * 否则主机唤醒后设备永远收不到数据（chan_recv 一直 AXK_ERROR）。 */
         s_axk_cdc_ready = true;
         s_axk_cdc_tx_busy = false;
-        (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
+        s_axk_cdc_rx_paused = false;
+        axk_cdc_rx_arm();
         break;
     case USBD_EVENT_RESET:
     case USBD_EVENT_DISCONNECTED:
         s_axk_cdc_ready = false;
         s_axk_cdc_tx_busy = false;
+        s_axk_cdc_rx_paused = false;
         /* T14：断连/复位后旧环数据属于上一个连接，必须丢弃，避免下次连接串包 */
         {
             uintptr_t flags = bflb_irq_save();
@@ -499,6 +549,11 @@ int32_t axk_usb_cdc_recv(uint8_t *buf, uint16_t len)
     }
     s_axk_cdc_rx_rd += recv_cnt;
     bflb_irq_restore(flags);
+    if (s_axk_cdc_rx_paused) {
+        /* 消费者腾出空间：恢复 OUT 接收（背压解除） */
+        s_axk_cdc_rx_paused = false;
+        axk_cdc_rx_arm();
+    }
     return (int32_t)recv_cnt;
 }
 

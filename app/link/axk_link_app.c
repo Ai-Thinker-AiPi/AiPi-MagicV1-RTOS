@@ -801,7 +801,7 @@ int32_t axk_link_app_init(void)
     AXK_LOGI("[link] ready (ops=loop, backend=loop)");
     if ((g_axk_osal != NULL) && (g_axk_osal->task_create != NULL)) {
         int32_t tret = g_axk_osal->task_create(axk_link_poll_task, NULL, "axk_link", 2048U,
-                                               AXK_PRIO_NORM);
+                                               AXK_PRIO_HIGH);
 
         AXK_LOGI("[link] poll task %s", (tret == AXK_OK) ? "ok" : "FAIL");
     }

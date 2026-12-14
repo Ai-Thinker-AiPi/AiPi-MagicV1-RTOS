@@ -339,7 +339,7 @@ def main():
     snd.add_argument("--hex", default=None)
     snd.add_argument("--case", dest="cases", default=None)
     snd.add_argument("--wait", type=float, default=8.0, help="等设备摘要的超时（秒）")
-    snd.add_argument("--pace-bytes", type=int, default=1024, help="每包节流字节数")
+    snd.add_argument("--pace-bytes", type=int, default=512, help="每包节流字节数")
     snd.add_argument("--pace-delay", type=float, default=0.002, help="每包之间的等待（秒）")
     dec = sub.add_parser("decode")
     dec.add_argument("--file", required=True)

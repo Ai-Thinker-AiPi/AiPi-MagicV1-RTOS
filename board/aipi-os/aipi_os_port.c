@@ -265,7 +265,10 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
         return axk_usb_cdc_send(buf, len);
     }
 
-    if ((buf == NULL) || (len == 0U)) {
+    if (len == 0U) {
+        return 0;
+    }
+    if (buf == NULL) {
         return AXK_ERROR;
     }
 
@@ -343,7 +346,10 @@ static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
         return axk_usb_cdc_recv(buf, len);
     }
 
-    if ((buf == NULL) || (len == 0U)) {
+    if (len == 0U) {
+        return 0;
+    }
+    if (buf == NULL) {
         return AXK_ERROR;
     }
     if (chan == (uint8_t)AXK_CHAN_LOG) {
@@ -369,7 +375,10 @@ static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
 /** @brief 6/9 Flash 读 */
 static int32_t axk_port_flash_read(uint32_t addr, void *buf, uint32_t len)
 {
-    if ((buf == NULL) || (len == 0U)) {
+    if (len == 0U) {
+        return AXK_OK;
+    }
+    if (buf == NULL) {
         return AXK_ERROR;
     }
     return (bflb_flash_read(addr, (uint8_t *)buf, len) == 0) ? AXK_OK : AXK_ERROR;
@@ -378,7 +387,10 @@ static int32_t axk_port_flash_read(uint32_t addr, void *buf, uint32_t len)
 /** @brief 7/9 Flash 写，返回值反映真实落盘结果 */
 static int32_t axk_port_flash_write(uint32_t addr, const void *buf, uint32_t len)
 {
-    if ((buf == NULL) || (len == 0U)) {
+    if (len == 0U) {
+        return AXK_OK;
+    }
+    if (buf == NULL) {
         return AXK_ERROR;
     }
     return (bflb_flash_write(addr, (uint8_t *)buf, len) == 0) ? AXK_OK : AXK_ERROR;
@@ -388,7 +400,7 @@ static int32_t axk_port_flash_write(uint32_t addr, const void *buf, uint32_t len
 static int32_t axk_port_flash_erase(uint32_t addr, uint32_t len)
 {
     if (len == 0U) {
-        return AXK_ERROR;
+        return AXK_OK;
     }
     return (bflb_flash_erase(addr, len) == 0) ? AXK_OK : AXK_ERROR;
 }

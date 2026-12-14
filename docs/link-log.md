@@ -31,3 +31,7 @@
 | 2026-12-14 19:50 | M2a/M2b | 第二轮双轨评审（Standards R2 / Spec R2） | 1 硬违规 + 1 真缺陷 | — | Standards：epoch/send 注释错位、init 注释被前向声明占用、剩余单字母变量；Spec：SUSPEND 后 RESUME 不复位 ready → CDC 永久死 |
 | 2026-12-14 20:00 | M2a/M2b | 修复：RESUME 恢复 ready 并重 arm OUT（v2 suspend 会清 FIFO）、port len==0 契约、摘要重试改为遇 0 即停、注释/命名清理 | — | — | 另删除未用 ops 表与 epoch API |
 | 2026-12-14 20:05 | M2a/M2b | 复测：向量 A/B/C + 200 KB | **PASS** | 200 KB 1.26 s | 摘要 CRC 全对；200 KB reason=0 ok=1 blks=204 |
+| 2026-12-14 20:20 | M2a/M2b | port len==0 契约（send/recv/flash）统一 | PASS | — | Spec 指出的最后小缺陷：非 HOST 通道也按 axk_port.h 返回 0/AXK_OK |
+| 2026-12-14 20:30 | M3 | 200 KB 随机文件 10×（首轮） | 8/10 | 1.3~16.2 s | 偶发丢字节：RX 环 8 KB 被打满；第 8 次把残留半帧并入下一包（GAP） |
+| 2026-12-14 20:40 | M3 | 加固：RX 环 16→32 KB、poll 任务优先级 HIGH、OUT 按 MPS 收 + 64 B 分片、arm 前先验空间（NAK 反压） | — | — | 每步复测 |
+| 2026-12-14 20:50 | M3 | 200 KB 随机文件 10× × 2 轮 | **20/20 PASS** | 最大 1.79 s（≤5 s） | CRC32 全部与 PC 一致；无丢块；pacing 512 B/2 ms |
