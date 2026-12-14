@@ -16,7 +16,9 @@
 /**
  * @brief 初始化上位机链路（绑定回环后端）
  *
- * @return int32_t 0 成功；-1 失败
+ * @return int32_t 返回码
+ *              - AXK_OK: 成功
+ *              - AXK_ERROR: 失败
  */
 int32_t axk_link_app_init(void);
 
@@ -28,10 +30,12 @@ int32_t axk_link_app_init(void);
 void axk_link_app_poll(void);
 
 /**
- * @brief 阻塞式自环自测（T1–T6 快集）
+ * @brief 阻塞式自环自测（T2–T6 + M1 吞吐）
  *
- * @param[in] kb 载荷大小（KB）；0 用默认 200 KB
- * @return int32_t 0 通过；-1 失败
+ * @param[in] kb 自定义载荷大小（KB）；0 表示跑全套用例
+ * @return int32_t 返回码
+ *              - AXK_OK: 全部用例通过
+ *              - AXK_ERROR: 有失败用例
  */
 int32_t axk_link_app_selftest(uint32_t kb);
 

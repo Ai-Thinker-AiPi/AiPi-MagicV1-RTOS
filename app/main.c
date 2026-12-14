@@ -335,7 +335,7 @@ static int32_t run_os_boot_task(void *arg)
     }
 
     /* 上位机数据链路（M0/M1：回环后端先验证协议层） */
-    if (axk_link_app_init() != 0) {
+    if (axk_link_app_init() != AXK_OK) {
         AXK_LOGW("[link] init failed");
     }
 

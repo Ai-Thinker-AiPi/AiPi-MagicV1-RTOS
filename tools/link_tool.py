@@ -8,6 +8,7 @@
 """
 import argparse
 import binascii
+import os
 import re
 import sys
 
@@ -23,7 +24,6 @@ XFER_MAGIC0 = 0xA9
 XFER_MAGIC1 = 0x4C
 XFER_VER = 0x01
 XFER_HDR_LEN = 13
-EOT_LEN = 3
 
 
 def crc16_xmodem(data, crc=0):
@@ -163,7 +163,6 @@ def decode_frames(data):
 # 向量 A/B 的逐字节基线从制品文档直接读（libs/aipi-os/docs/host-link.md §九），
 # 避免把长 hex 抄进代码后与文档漂移。
 def _doc_vectors():
-    import os
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "..", "libs", "aipi-os", "docs", "host-link.md")
     with open(path, encoding="utf-8") as f:
@@ -173,23 +172,22 @@ def _doc_vectors():
         m = re.search(r"### 向量 " + name + r"[^\n]*\n\s*```\n(.*?)```", text, re.S)
         if not m:
             raise SystemExit("找不到向量 " + name)
-        hexstr = "".join(line.strip().split()[0] if False else "".join(line.split())
-                         for line in m.group(1).strip().splitlines())
+        hexstr = "".join("".join(line.split()) for line in m.group(1).strip().splitlines())
         out[name] = bytes.fromhex(hexstr)
     return out
 
 
 def cmd_vectors(_args):
     vectors = _doc_vectors()
-    EXPECTED_A, EXPECTED_B = vectors["A"], vectors["B"]
+    expected_a, expected_b = vectors["A"], vectors["B"]
     ok = True
     a = encode(b"", 11)
     b = encode(b"hello", 7)
     c = encode(bytes(range(200)), 0x1234)
-    print(f"A: len={len(a)} expect={len(EXPECTED_A)} match={a == EXPECTED_A}")
-    ok &= (a == EXPECTED_A)
-    print(f"B: len={len(b)} expect={len(EXPECTED_B)} match={b == EXPECTED_B}")
-    ok &= (b == EXPECTED_B)
+    print(f"A: len={len(a)} expect={len(expected_a)} match={a == expected_a}")
+    ok &= (a == expected_a)
+    print(f"B: len={len(b)} expect={len(expected_b)} match={b == expected_b}")
+    ok &= (b == expected_b)
     # 向量 C 在文档里不列全文，只列关键字段：id=12 34 / len=C8 / blocks=00 02 / hdr_crc=A2 1D
     area_c = c[3:3 + BLOCK_SHORT]
     c_ok = (len(c) == 402) and (area_c[5:7] == (0x1234).to_bytes(2, "big")) and \
@@ -205,6 +203,29 @@ def cmd_vectors(_args):
         ok &= good
     return 0 if ok else 1
 
+
+def cmd_selftest(_args):
+    """T1-T4 离线自检：向量 + 编解码往返 + 块号/切块规则。"""
+    rc = cmd_vectors(_args)
+    ok = (rc == 0)
+    cases = [
+        ("empty", b""),
+        ("hello", b"hello"),
+        ("cross", bytes(range(200))),
+        ("200k", bytes((i * 37) & 0xFF for i in range(200 * 1024))),
+        ("wrap300k", bytes((i * 91) & 0xFF for i in range(300 * 1024))),
+    ]
+    for name, payload in cases:
+        frames, errs, got = decode_frames(encode(payload, 0x1234))
+        data_blks = [f[1] for f in frames if f[0] == "data"]
+        seq_ok = all(data_blks[i] == (1 if data_blks[i - 1] == 255 else data_blks[i - 1] + 1)
+                     for i in range(1, len(data_blks)))
+        good = (not errs) and (got == payload) and seq_ok
+        print(f"{name}: frames={len(frames)} errors={errs} payload_ok={got == payload} "
+              f"seq_ok={seq_ok} blocks={len(data_blks)} -> {'PASS' if good else 'FAIL'}")
+        ok &= good
+    print("selftest", "ALL PASS" if ok else "FAILED")
+    return 0 if ok else 1
 
 def cmd_encode(args):
     payload = bytes.fromhex(args.data) if args.data else b""
@@ -226,6 +247,7 @@ def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("vectors")
+    sub.add_parser("selftest")
     enc = sub.add_parser("encode")
     enc.add_argument("--id", type=lambda s: int(s, 0), default=1)
     enc.add_argument("--data", default="")
@@ -234,6 +256,8 @@ def main():
     args = ap.parse_args()
     if args.cmd == "vectors":
         return cmd_vectors(args)
+    if args.cmd == "selftest":
+        return cmd_selftest(args)
     if args.cmd == "encode":
         return cmd_encode(args)
     if args.cmd == "decode":
