@@ -958,11 +958,6 @@ static int32_t axk_link_poll_task(void *arg)
 }
 
 /**
- * @brief 周期驱动（主循环调用）
- *
- * @return void
- */
-/**
  * @brief T15 批量发送泵：每次 poll 推一块；主机不读时 axk_link_send 返回 TIMEOUT（背压）
  *
  * @param[in] link_err 本轮是否已出现链路错误
@@ -988,7 +983,7 @@ static void axk_link_host_bulk_poll(bool link_err)
             s_axk_bulk_seq += want;
             s_axk_bulk_remain -= want;
         } else if (ret == AXK_TIMEOUT) {
-            s_axk_bulk_short++; /* 后端短写/背压事件（制品同时计 tx_partial） */
+            s_axk_bulk_short++; /* 本泵遇到的背压(AXK_TIMEOUT)次数；tx_partial 由制品计 */
         } else {
             (void)axk_link_reset(&s_axk_link); /* 硬失败必须 reset 丢弃半帧 */
             s_axk_bulk_active = false;
@@ -1016,6 +1011,11 @@ static void axk_link_host_bulk_poll(bool link_err)
     }
 }
 
+/**
+ * @brief 周期驱动（主循环与 2 ms 轮询任务都调用）：搬环、喂链路、处理控制命令
+ *
+ * @return void
+ */
 void axk_link_app_poll(void)
 {
     if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_lock != NULL)) {

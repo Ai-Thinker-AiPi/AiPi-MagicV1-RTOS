@@ -35,6 +35,9 @@ def main():
     s.write(b"AXKRST")
     s.flush()
     time.sleep(0.3)
+    # 等上一次批量发送遗留的 TX 环排空（AXKRST 只停泵，不清环）后再取快照
+    time.sleep(1.0)
+    s.reset_input_buffer()
     # 取发送前快照（tx_partial/tx_bytes 是累计值，必须用差值断言）
     s.write(b"AXK?")
     s.flush()
@@ -44,11 +47,10 @@ def main():
         c = s.read(256)
         if c:
             snap += c
-            if b"AXKSTATS" in snap:
+            if b"AXKSTATS" in snap and b"\r\n" in snap[snap.find(b"AXKSTATS"):]:
                 break
         else:
             time.sleep(0.01)
-    m0 = re.search(rb"AXKSTATS[^\r\n]*", snap)
     def stat(name, blob):
         mm = re.search(rb"tx_" + name + rb"=(\d+)", blob)
         return int(mm.group(1)) if mm else 0
@@ -108,7 +110,7 @@ def main():
         c = s.read(256)
         if c:
             snap2 += c
-            if b"AXKSTATS" in snap2:
+            if b"AXKSTATS" in snap2 and b"\r\n" in snap2[snap2.find(b"AXKSTATS"):]:
                 break
         else:
             time.sleep(0.01)

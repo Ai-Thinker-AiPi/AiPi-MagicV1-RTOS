@@ -15,6 +15,8 @@ CASES = {
     "none": (0, {"eot": 1, "xfers_ok": 1}),
     "crc": (4, {"crc_err": 1, "xfers_bad": 1}),
     "drop": (4, {"gaps": 1, "xfers_bad": 1, "eot": 1}),
+    "drop-last": (2, {"xfers_bad": 1, "eot": 1}),
+    "blk": (3, {"xfers_bad": 1, "eot": 1}),
     "burst": (0, {"desync": 4}),
     "short": (None, {"short": 1}),
     "eot-miss": (None, {}),
@@ -32,7 +34,6 @@ def run_case(tool, port, payload, fault):
     m = re.search(r"reason=(\d+)", out)
     if m:
         reason = int(m.group(1))
-    ok_flag = bool(re.search(r"ok=1", out))
     delta = {}
     dm = re.search(r"stats-delta ([^\r\n]*)", out)
     if dm:

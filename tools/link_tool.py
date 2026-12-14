@@ -333,6 +333,27 @@ def cmd_send(args):
     elif args.fault == "short":
         # EOT 只发一半 → 半帧超时（rx_short_events）
         frames[-1] = frames[-1][:max(1, len(frames[-1]) // 2)]
+    elif args.fault == "drop-last":
+        # 删掉最后一个数据块（块号仍连续）→ 结算 LEN_MISMATCH
+        if len(frames) > 3:
+            del frames[-2]
+    elif args.fault == "blk":
+        # 改元数据块声明的 total_blocks（+1）并重算头 CRC 与帧 CRC → 块号连续但数量与声明不符 → BLK_MISMATCH
+        mf = bytearray(frames[0])
+        area = mf[3:3 + BLOCK_SHORT]
+        area = bytearray(area)
+        blocks = (area[2 + 9] << 8) | area[2 + 10]
+        blocks = (blocks + 1) & 0xFFFF
+        area[2 + 9] = (blocks >> 8) & 0xFF
+        area[2 + 10] = blocks & 0xFF
+        hc = crc16_xmodem(area[2:2 + 11])
+        area[2 + 11] = (hc >> 8) & 0xFF
+        area[2 + 12] = hc & 0xFF
+        mf[3:3 + BLOCK_SHORT] = area
+        fc = crc16_xmodem(area)
+        mf[3 + BLOCK_SHORT] = (fc >> 8) & 0xFF
+        mf[3 + BLOCK_SHORT + 1] = fc & 0xFF
+        frames[0] = bytes(mf)
     elif args.fault == "eot-miss":
         # 不发 EOT → 不结算
         frames = frames[:-1]
@@ -441,7 +462,8 @@ def main():
     snd.add_argument("--hex", default=None)
     snd.add_argument("--case", dest="cases", default=None)
     snd.add_argument("--wait", type=float, default=8.0, help="等设备摘要的超时（秒）")
-    snd.add_argument("--fault", choices=["crc", "drop", "burst", "short", "eot-miss"], default=None,
+    snd.add_argument("--fault", choices=["crc", "drop", "burst", "short", "eot-miss",
+                                          "drop-last", "blk"], default=None,
                      help="M4 故障注入")
     snd.add_argument("--no-reset", action="store_true", help="发送前不先 AXKRST 清状态")
     snd.add_argument("--pace-bytes", type=int, default=512, help="每包节流字节数")

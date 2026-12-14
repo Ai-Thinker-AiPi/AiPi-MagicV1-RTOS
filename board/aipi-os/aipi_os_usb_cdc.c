@@ -430,6 +430,7 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
         s_axk_cdc_ready = false;
         s_axk_cdc_tx_busy = false;
         s_axk_cdc_rx_paused = false;
+        s_axk_cdc_rx_armed = false;
         /* T14：断连/复位后旧环数据属于上一个连接，必须丢弃，避免下次连接串包 */
         {
             uintptr_t flags = bflb_irq_save();
