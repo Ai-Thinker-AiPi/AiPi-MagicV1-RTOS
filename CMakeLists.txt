@@ -32,6 +32,24 @@ sdk_add_system_include_directories(libs/aipi-os/config)
 # 日志级别是外部构建配置：产品侧默认 info(3)；release 出货可改 0（只留启动横幅）
 sdk_add_compile_definitions(-DAXK_CONFIG_LOG_LEVEL=3)
 
+# 可复现构建：SDK 默认开 LTO，LTO 的符号名/分区用随机种子，同样的源码两次
+# `make` 会产出不同字节（CRC 不同）——断点续传要靠镜像 CRC 判定，必须钉死种子。
+# 注意：只影响"同样的源码多次构建"，不改变功能。
+add_compile_options(-frandom-seed=0x4d5656)
+add_link_options(-frandom-seed=0x4d5656)
+
+# 固件标识：用 git 短 hash，而不是 __DATE__/__TIME__。
+# 编译器时间戳每次重编都会变，会让"同样的源码"产出不同镜像，断点续传的 CRC 判据随之失效。
+execute_process(COMMAND git rev-parse --short HEAD
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE AXK_FW_COMMIT
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET)
+if(NOT AXK_FW_COMMIT)
+    set(AXK_FW_COMMIT "nogit")
+endif()
+sdk_add_compile_definitions(-DAXK_FW_COMMIT="${AXK_FW_COMMIT}")
+
 # 产品各层：目录补齐源码后逐个放开，源码统一挂在 SDK 预置的 app 静态库上
 # （项目宏会以 --whole-archive 链接 app，注册表类符号不会被裁掉）。
 #   add_subdirectory(app)             产品功能：boot / link / capability / ui / wireless

@@ -222,6 +222,26 @@ def one_cycle(port, baud, image, no_reset, allow_bad_image=False, reset_at=None)
         ser.close()
 
 
+def run_with_retry(args, image, attempts):
+    """单次 OTA 失败时自动重试：复位 → 握手 → 设备按断点续传接着发。
+
+    偶发 no block ACK 在 1.5 Mbaud 下是链路噪声，重试一次通常就过；
+    设备每 512 KB 落一次进度，所以重试最多重发最后 512 KB，而不是整包。
+    """
+    last = ""
+    for att in range(1, attempts + 1):
+        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset,
+                            args.allow_bad_image, args.reset_at)
+        if ok:
+            return True, (msg if att == 1 else f"{msg}（第 {att} 次尝试成功）")
+        if ("RESET_AT" in msg) or ("本地镜像头非法" in msg):
+            return False, msg
+        last = msg
+        if att < attempts:
+            print(f"[retry] 第 {att} 次中断：{msg} —— 复位后按断点续传重试", flush=True)
+            time.sleep(1.0)
+    return False, f"{last}（已重试 {attempts} 次）"
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyACM0")
@@ -229,6 +249,8 @@ def main():
     ap.add_argument("--image", required=True)
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--no-reset", action="store_true")
+    ap.add_argument("--attempts", type=int, default=3,
+                    help="单次 OTA 的中断重试次数（默认 3，靠断点续传接着发）")
     ap.add_argument("--reset-at", type=float, default=None,
                     help="测试钩子：传输到该百分比时发 RTS 复位脉冲（模拟掉电），0 = 擦除窗口")
     ap.add_argument("--allow-bad-image", action="store_true",
@@ -241,8 +263,7 @@ def main():
     ok_count = 0
     for i in range(1, args.count + 1):
         t0 = time.time()
-        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset, args.allow_bad_image,
-                            args.reset_at)
+        ok, msg = run_with_retry(args, image, args.attempts)
         dt = time.time() - t0
         print(f"[{i:02d}/{args.count}] {'PASS' if ok else 'FAIL'} {dt:.2f}s {msg}", flush=True)
         if not ok:

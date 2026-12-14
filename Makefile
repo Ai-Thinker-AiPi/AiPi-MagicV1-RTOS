@@ -12,6 +12,11 @@
 # CHIP / BOARD 必须显式传入（SDK 默认值是 bl616dk，不会告警）。
 # bl618dg 的 CPU_ID 默认 ap，由 SDK 的 board.build 补齐。
 
+# 可复现构建：SDK 会把 __DATE__/__TIME__ 编进镜像（"Build:HH:MM:SS, Mon DD YYYY"），
+# 同样的源码两次 make 出来的镜像 CRC 不同 —— 断点续传按镜像 CRC 判定，必须钉死。
+# GCC 认 SOURCE_DATE_EPOCH：设了它 __DATE__/__TIME__ 就固定成这个时间。
+export SOURCE_DATE_EPOCH ?= 1765000000
+
 # 工具链：PATH 里没有 riscv64-unknown-elf-gcc 时，自动尝试本机常见安装目录
 ifeq ($(shell command -v riscv64-unknown-elf-gcc 2>/dev/null),)
   TOOLCHAIN_BIN ?= $(firstword $(wildcard $(HOME)/toolchains/riscv64-unknown-elf/bin /opt/riscv/bin /opt/riscv64/bin))

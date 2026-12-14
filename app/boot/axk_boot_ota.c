@@ -384,6 +384,8 @@ int axk_boot_ota_poll(void)
 
     crc ^= 0xFFFFFFFFU;
     if (crc != img_crc) {
+        /* 整包 CRC 不对：已写的前缀不可信，把续传进度清零，主机重试时整包重来 */
+        (void)axk_ota_meta_set_progress(0U);
         return axk_ota_fail(uart, "AXKOTA:ERR-CRC\r\n");
     }
 

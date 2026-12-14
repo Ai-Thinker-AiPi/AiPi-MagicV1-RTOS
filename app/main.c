@@ -456,8 +456,8 @@ int main(void)
     axk_boot_banner();
     /* 升级成功判据：主机断言"复位后打印的 bank == AXKOTA:OK 里回报的 bank"，
      * 所以这行必须带 bank；build 供现场确认烧进去的是哪一次编译 */
-    AXK_LOGI("[boot] fw bank=%d ver=%s build=%s %s", axk_boot_ota_active_bank(), axk_sys_version(),
-             __DATE__, __TIME__);
+    AXK_LOGI("[boot] fw bank=%d ver=%s commit=%s", axk_boot_ota_active_bank(), axk_sys_version(),
+             AXK_FW_COMMIT);
 
     if (run_selftest() != AXK_OK) {
         AXK_LOGE("[magicv1] boot selftest failed, halted");
