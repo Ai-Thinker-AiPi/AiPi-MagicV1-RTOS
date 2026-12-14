@@ -101,8 +101,6 @@ static volatile uint32_t s_axk_cdc_rx_wr;
 /** @brief TX 读/写下标 */
 static volatile uint32_t s_axk_cdc_tx_rd;
 static volatile uint32_t s_axk_cdc_tx_wr;
-/** @brief 连接纪元：每次 USB 复位/断开 +1 */
-static volatile uint32_t s_axk_cdc_epoch;
 /** @brief 统计 */
 static volatile uint32_t s_axk_cdc_rx_bytes;
 static volatile uint32_t s_axk_cdc_tx_bytes;
@@ -355,8 +353,12 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
         (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
         break;
     case USBD_EVENT_RESUME:
-        /* 挂起后恢复不重新 arm OUT：SDK usb_console 的用法是只在 CONFIGURED 时 arm，
-         * 恢复后 OUT 传输仍在，重复 arm 会导致双读 */
+        /* BL618 的 suspend 中断里 bflb_usb_v2 会把 F0..F7/CXF 全部 FIFO 复位，
+         * 已 arm 的 OUT 传输被丢弃，所以恢复时必须 ready=true 并重新 arm OUT，
+         * 否则主机唤醒后设备永远收不到数据（chan_recv 一直 AXK_ERROR）。 */
+        s_axk_cdc_ready = true;
+        s_axk_cdc_tx_busy = false;
+        (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
         break;
     case USBD_EVENT_RESET:
     case USBD_EVENT_DISCONNECTED:
@@ -370,7 +372,6 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
             s_axk_cdc_rx_wr = 0U;
             s_axk_cdc_tx_rd = 0U;
             s_axk_cdc_tx_wr = 0U;
-            s_axk_cdc_epoch++;
             bflb_irq_restore(flags);
         }
         break;
@@ -450,13 +451,8 @@ bool axk_usb_cdc_ready(void)
  *
  * @param[in] buf 数据，len>0 时不可为空
  * @param[in] len 字节数
- * @return int32_t 实际写入字节数（0 = TX 环满/未就绪）；AXK_ERROR 参数非法
+ * @return int32_t 实际写入字节数（0 = TX 环满）；AXK_ERROR 参数非法或尚未枚举
  */
-uint32_t axk_usb_cdc_epoch(void)
-{
-    return s_axk_cdc_epoch;
-}
-
 int32_t axk_usb_cdc_send(const uint8_t *buf, uint16_t len)
 {
     uint32_t send_cnt;

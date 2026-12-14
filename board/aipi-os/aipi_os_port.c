@@ -253,6 +253,12 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
 static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len)
 {
     if (chan == (uint8_t)AXK_CHAN_HOST) {
+        if (len == 0U) {
+            return 0;
+        }
+        if (buf == NULL) {
+            return AXK_ERROR;
+        }
         if (!axk_usb_cdc_ready()) {
             return AXK_ERROR;
         }
@@ -325,6 +331,12 @@ static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
     int ret;
 
     if (chan == (uint8_t)AXK_CHAN_HOST) {
+        if (len == 0U) {
+            return 0;
+        }
+        if (buf == NULL) {
+            return AXK_ERROR;
+        }
         if (!axk_usb_cdc_ready()) {
             return AXK_ERROR; /* 未连接/已断开：链路错误而非"暂无数据" */
         }

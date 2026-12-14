@@ -28,3 +28,6 @@
 | 2026-12-14 19:20 | M2a/M2b | 修复：chunk=64、改名 axk_usb_cdc_*、互斥/环重入、断开清环、poll 任务 2 ms、摘要回传、发送节流 | — | — | 另修复 tx_kick 竞态（读下标在 write 后推进导致同包双发+下溢持续发 0，实测 1.35 MB/s 零流） |
 | 2026-12-14 19:30 | M2a/M2b | 复测：echo 100 KB / 向量 A·B·C 摘要 / 200 KB / 复位×5 重枚举 | **PASS** | echo 664 KB/s；200 KB 1.33 s | 摘要求证：hello/empty/cross 与 expect_crc 一致；200 KB reason=0 ok=1；5 次复位 5 次 present False→True |
 | 2026-12-14 19:35 | M2a | 10 min 空闲稳定 | 待下轮 | — | 设备保持上电；下轮先查 COM9 仍在 + 发一帧 hello 摘要 |
+| 2026-12-14 19:50 | M2a/M2b | 第二轮双轨评审（Standards R2 / Spec R2） | 1 硬违规 + 1 真缺陷 | — | Standards：epoch/send 注释错位、init 注释被前向声明占用、剩余单字母变量；Spec：SUSPEND 后 RESUME 不复位 ready → CDC 永久死 |
+| 2026-12-14 20:00 | M2a/M2b | 修复：RESUME 恢复 ready 并重 arm OUT（v2 suspend 会清 FIFO）、port len==0 契约、摘要重试改为遇 0 即停、注释/命名清理 | — | — | 另删除未用 ops 表与 epoch API |
+| 2026-12-14 20:05 | M2a/M2b | 复测：向量 A/B/C + 200 KB | **PASS** | 200 KB 1.26 s | 摘要 CRC 全对；200 KB reason=0 ok=1 blks=204 |

@@ -86,7 +86,7 @@ typedef enum {
 
 /** @brief 后端选择 */
 static axk_link_backend_t s_axk_backend;
-/** @brief 主机后端每轮主循环最多 poll 的次数（每次取 ≤256 B，8 轮≈2 KB） */
+/** @brief 主机后端每次 poll 最多调用 axk_link_poll 的次数（每次取 ≤256 B，64 次≈16 KB） */
 #define AXK_LINK_HOST_POLL_ROUNDS 64U
 /** @brief 主机通道接收累计（M2b：每次结算后清零） */
 
@@ -288,10 +288,6 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
         s_axk_rx_crc = axk_link_crc32(data, (uint32_t)len, s_axk_rx_crc);
         return;
     }
-    /* 元数据块：块号 1、13 字节、magic/版本（只在传输开头出现一次） */
-    if ((s_axk_test.data_blocks == 0U) && axk_link_is_meta_block(blk, data, len)) {
-        return;
-    }
     if (blk != s_axk_test.expect_blk) {
         s_axk_test.blk_errors++;
     }
@@ -330,29 +326,31 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
     (void)ctx;
     if (!s_axk_test.testing) {
         char line[96];
-        int n = snprintf(line, sizeof(line),
-                         "AXKLINK id=0x%04x reason=%d len=%u blks=%u ok=%u crc=%08x\r\n",
-                         (unsigned)xfer_id, (int)reason, (unsigned)got_len,
-                         (unsigned)(s_axk_rx_blocks & 0xFFFFU),
-                         (reason == AXK_LINK_XFER_OK) ? 1U : 0U,
-                         (unsigned)(s_axk_rx_crc ^ 0xFFFFFFFFU));
+        int line_len = snprintf(line, sizeof(line),
+                                "AXKLINK id=0x%04x reason=%d len=%u blks=%u ok=%u crc=%08x\r\n",
+                                (unsigned)xfer_id, (int)reason, (unsigned)got_len,
+                                (unsigned)(s_axk_rx_blocks & 0xFFFFU),
+                                (reason == AXK_LINK_XFER_OK) ? 1U : 0U,
+                                (unsigned)(s_axk_rx_crc ^ 0xFFFFFFFFU));
 
         AXK_LOGI("[link] xfer id=0x%04x reason=%d len=%u blks=%u ok=%u crc=%08x",
                  (unsigned)xfer_id, (int)reason, (unsigned)got_len,
                  (unsigned)(s_axk_rx_blocks & 0xFFFFU), (reason == AXK_LINK_XFER_OK) ? 1U : 0U,
                  (unsigned)(s_axk_rx_crc ^ 0xFFFFFFFFU));
         /* M2b 摘要：只看设备日志需要串口；走 HOST 通道回一行文本，PC 工具可直接断言 */
-        if ((n > 0) && (g_axk_port != NULL) && (g_axk_port->chan_send != NULL)) {
+        if ((line_len > 0) && (g_axk_port != NULL) && (g_axk_port->chan_send != NULL)) {
             uint32_t off = 0U;
-            uint32_t left = (uint32_t)n;
+            uint32_t left = (uint32_t)line_len;
 
             for (uint32_t tries = 0U; (left > 0U) && (tries < 200U); tries++) {
-                int32_t w = g_axk_port->chan_send((uint8_t)AXK_CHAN_HOST, (const uint8_t *)line + off,
-                                                  (uint16_t)left);
-                if (w > 0) {
-                    off += (uint32_t)w;
-                    left -= (uint32_t)w;
+                int32_t written = g_axk_port->chan_send((uint8_t)AXK_CHAN_HOST,
+                                                        (const uint8_t *)line + off, (uint16_t)left);
+                if (written <= 0) {
+                    /* 环满/未就绪：摘要不是协议数据，放弃剩余字节，避免在回调里忙等 */
+                    break;
                 }
+                off += (uint32_t)written;
+                left -= (uint32_t)written;
             }
         }
         s_axk_rx_blocks = 0U;
@@ -425,22 +423,6 @@ static int32_t axk_host_recv(void *ctx, uint8_t *buf, uint16_t len)
     }
     return g_axk_port->chan_recv((uint8_t)AXK_CHAN_HOST, buf, len);
 }
-
-/** @brief 主机通道后端契约 */
-static const axk_link_ops_t s_axk_host_ops = {
-    .open = axk_host_open,
-    .close = axk_host_close,
-    .send = axk_host_send,
-    .recv = axk_host_recv,
-};
-
-/** @brief 回环后端契约 */
-static const axk_link_ops_t s_axk_loop_ops = {
-    .open = axk_loop_open,
-    .close = axk_loop_close,
-    .send = axk_loop_send,
-    .recv = axk_loop_recv,
-};
 
 /**
  * @brief 统一后端 open：按 s_axk_backend 分发
@@ -770,12 +752,18 @@ static int32_t axk_link_run_case(const axk_link_case_cfg_t *cfg)
 }
 
 /**
- * @brief 初始化上位机链路（绑定回环后端）
+ * @brief 轮询任务：主机后端 2 ms 一次，避免主循环 50 ms 节奏下 RX 环被 620 KB/s 打满
  *
- * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ * @param[in] arg 未使用
+ * @return int32_t 不会返回
  */
 static int32_t axk_link_poll_task(void *arg);
 
+/**
+ * @brief 初始化上位机链路（回环后端 + 启动 USB-CDC 通道 + 轮询任务）
+ *
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
 int32_t axk_link_app_init(void)
 {
     int32_t ret;
@@ -795,7 +783,6 @@ int32_t axk_link_app_init(void)
         AXK_LOGE("[link] init failed ret=%d", (int)ret);
         return AXK_ERROR;
     }
-    s_axk_backend = AXK_LINK_BACKEND_LOOP;
     s_axk_rx_blocks = 0U;
     s_axk_rx_crc = 0xFFFFFFFFU;
     if (axk_link_set_xfer_sink(&s_axk_link, axk_link_on_xfer, NULL) != AXK_OK) {
@@ -929,7 +916,7 @@ int32_t axk_link_app_selftest(uint32_t kb)
         AXK_LOGE("[link] selftest: loopback 已关闭（先 link loopback on）");
         return AXK_ERROR;
     }
-    if (s_axk_backend != 0U) {
+    if (s_axk_backend != AXK_LINK_BACKEND_LOOP) {
         AXK_LOGE("[link] selftest: 仅回环后端可用（先 link backend loop）");
         return AXK_ERROR;
     }

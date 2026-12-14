@@ -5,8 +5,8 @@
  * @date    2026-12-14
  *
  * 职责：把 axk_link（制品 v0.0.20）接成产品侧的上位机通道。
- * 当前阶段（M0/M1）：后端是板内回环（loopback）桩，验证协议层与收发状态机；
- * M2 起后端换成 USB-CDC（AXK_CHAN_HOST）。
+ * 后端：板内回环（M1，selftest 用）与 USB-CDC（AXK_CHAN_HOST，M2b 起）。
+ * 所有收发都经 g_axk_port 平台契约，app 不直接碰 board/bflb。
  */
 #ifndef AXK_LINK_APP_H
 #define AXK_LINK_APP_H

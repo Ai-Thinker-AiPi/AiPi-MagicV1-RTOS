@@ -314,7 +314,8 @@ def cmd_send(args):
             got_crc = int(m.group(6), 16)
             ok = (got_ok == 1) and (reason == 0) and (got_len == len(payload)) and \
                  (got_id == xfer_id) and (got_crc == expect_crc)
-            print(f"sent {len(out)} bytes -> {args.port} | digest id=0x{got_id:04x} reason={reason} "
+            print(f"sent {len(out)} bytes (pace {args.pace_bytes}B/{args.pace_delay*1000:.1f}ms) -> {args.port} | "
+                  f"digest id=0x{got_id:04x} reason={reason} "
                   f"len={got_len} blks={got_blks} ok={got_ok} crc={got_crc:08x} "
                   f"expect_crc={expect_crc:08x} -> {'PASS' if ok else 'FAIL'}")
     finally:

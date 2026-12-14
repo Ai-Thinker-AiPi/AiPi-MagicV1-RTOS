@@ -32,7 +32,7 @@ bool axk_usb_cdc_ready(void);
  *
  * @param[in] buf 数据，len>0 时不可为空
  * @param[in] len 字节数
- * @return int32_t 实际写入字节数（0 = TX 环满/未就绪）；AXK_ERROR 参数非法
+ * @return int32_t 实际写入字节数（0 = TX 环满）；AXK_ERROR 参数非法或尚未枚举
  */
 int32_t axk_usb_cdc_send(const uint8_t *buf, uint16_t len);
 
@@ -63,11 +63,5 @@ void axk_usb_cdc_set_echo(bool on);
  */
 void axk_usb_cdc_stats(uint32_t *rx, uint32_t *tx, uint32_t *drop);
 
-/**
- * @brief 读连接纪元：每次 USB 复位/断开都会 +1（T14 断连时重置链路用）
- *
- * @return uint32_t 纪元计数
- */
-uint32_t axk_usb_cdc_epoch(void);
 
 #endif /* AIPI_OS_USB_CDC_H */
