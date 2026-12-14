@@ -29,7 +29,7 @@
 #define AXK_LINK_LOOP_RING_SIZE 8192U
 /** @brief 回环环形缓冲掩码 */
 #define AXK_LINK_LOOP_RING_MASK (AXK_LINK_LOOP_RING_SIZE - 1U)
-/** @brief 自测发送缓冲大小（按库块规则逐包发：≤1022 B，8 KB 环不会满） */
+/** @brief 自测发送缓冲大小（v0.0.21+ 库自行按 total_len 攒块，这里按块长上限备缓冲） */
 #define AXK_LINK_SELFTEST_CHUNK 4096U
 /** @brief 自测等待结算的超时（毫秒，仅当 now_ms 可用时参考） */
 #define AXK_LINK_SELFTEST_WAIT_MS 5000U
@@ -764,9 +764,8 @@ static int32_t axk_link_run_case(const axk_link_case_cfg_t *cfg)
         uint32_t rem = total_len - sent;
         uint32_t chunk;
 
-        /* 关键：axk_link_send 按"本次调用"切块，必须按库自己的块规则喂，
-         * 否则声明的 total_blocks 与实际块数对不上（实测 4096 B/次 → 每调用 4 长+1 短，
-         * 204800 B 变成 250 块 vs 声明 204 块 → 结算 BLK_MISMATCH）。 */
+        /* v0.0.21 起块只由 total_len 决定、与调用方怎么分片无关；这里仍按库的块长
+         * （>882 用 1022，否则 ≤126）分片发送，保持发送粒度与线上块一致（非必需）。 */
         if (rem > 882U) {
             chunk = (rem > AXK_LINK_PAYLOAD_LONG) ? AXK_LINK_PAYLOAD_LONG : rem;
         } else {

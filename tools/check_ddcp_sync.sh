@@ -1,28 +1,44 @@
 #!/bin/sh
-# 校验 DDCP 协议头在「库(third_party/ddcp)」与「AiPi-OS(libs/aipi-os)」之间一致。
+# 校验 DDCP 协议头在 AiPi-OS 制品内自洽，并在 third_party/ddcp 存在时与库源码一致。
 #
-# 为什么必须一致：设备侧（BL618）的报文实现来自 libs/aipi-os/lib/libaxk_core.a，
-# 插件侧（Power 板 CH32V203）编译 third_party/ddcp 的源码；两侧头文件一旦漂移，
-# 分帧/字段语义会静默不一致。CI 与升级 SDK 后都该跑一次。
+# 背景：设备侧（BL618）报文实现来自 libs/aipi-os/lib/libaxk_core.a，制品 VERSION.json 记录
+# 其打包的 ddcp_tag；MANIFEST.json 记录每个文件的 sha256。third_party/ddcp 子模块已在
+# aa20354 移除（Power 板插件恢复自包含实现），所以默认只做制品自检。
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-LIB="$ROOT/third_party/ddcp/include/axk/comm"
-OS="$ROOT/libs/aipi-os/include/axk/comm"
-fail=0
+OS="$ROOT/libs/aipi-os"
+LIB="$ROOT/third_party/ddcp"
 
-for f in axk_ddcp.h axk_ddcp_plugin.h axk_ddcp_cjson.h; do
-    if [ ! -f "$LIB/$f" ] || [ ! -f "$OS/$f" ]; then
-        echo "MISSING $f"
-        fail=1
+python3 - "$OS" "$LIB" <<'PY'
+import hashlib, json, os, sys
+os_dir, lib_dir = sys.argv[1], sys.argv[2]
+ver = json.load(open(os.path.join(os_dir, "VERSION.json"), encoding="utf-8"))
+man = json.load(open(os.path.join(os_dir, "MANIFEST.json"), encoding="utf-8"))
+files = man.get("files", {})
+print(f"artifact: {ver.get('lib_tag')} ddcp_tag={ver.get('ddcp_tag')}")
+fail = 0
+for name in ("axk_ddcp.h", "axk_ddcp_plugin.h", "axk_ddcp_cjson.h"):
+    rel = f"include/axk/comm/{name}"
+    if rel not in files:
+        print(f"MISSING manifest entry {rel}")
+        fail = 1
         continue
-    fi
-    if cmp -s "$LIB/$f" "$OS/$f"; then
-        echo "OK      $f"
-    else
-        echo "DIFF    $f   (third_party/ddcp \\$ $(git -C "$ROOT/third_party/ddcp" describe --tags --always 2>/dev/null || echo '?') )"
-        fail=1
-    fi
-done
-
-[ "$fail" = 0 ] && echo "ddcp headers in sync" || echo "ddcp headers OUT OF SYNC"
-exit $fail
+    p = os.path.join(os_dir, rel)
+    h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    if h != files[rel]:
+        print(f"DIFF    {name} (sha256 != MANIFEST)")
+        fail = 1
+    elif os.path.isdir(os.path.join(lib_dir, "include")):
+        lp = os.path.join(lib_dir, rel)
+        if not os.path.exists(lp):
+            print(f"MISSING third_party {name}")
+            fail = 1
+        elif open(lp, "rb").read() != open(p, "rb").read():
+            print(f"DIFF    {name} (third_party/ddcp vs 制品)")
+            fail = 1
+        else:
+            print(f"OK      {name}")
+    else:
+        print(f"OK      {name} (artifact only; third_party/ddcp removed)")
+sys.exit(1 if fail else 0)
+PY

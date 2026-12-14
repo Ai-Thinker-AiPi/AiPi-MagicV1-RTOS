@@ -9,17 +9,17 @@
 
 | 项 | 状态 |
 |---|---|
-| 制品 | `aipi-os-beta-v0.0.21`（7faca03，ddcp=v1.5.1；v0.0.21 修块数口径与背压重试两个 P0）：`include/axk/comm/axk_link.h` + `lib/libaxk_core.a`，纯逻辑、不依赖 OSAL/平台表 |
-| 产品侧 | `app/link/` 只有 `.gitkeep`；`board/aipi-os/aipi_os_port.c` 的 `AXK_CHAN_HOST` 直接 `return AXK_ERROR` |
-| PC 工具 | **制品里没有**（`tools/link/axk_link_tool.py` 只在源码仓）→ 本仓需自建 `tools/link_tool.py`，用 `docs/host-link.md` 的三组逐字节向量对拍 |
-| 静态内存 | `axk_link_t` 内含 2×1029 B 帧缓冲 ≈ 2 KB + 统计；建议静态分配，不进堆 |
-| 传输 | 未定（见 G0）；`ops` 只要 `open/close/send/recv` 四个函数，换传输只改一个文件 |
+| 制品 | `aipi-os-beta-v0.0.22`（tag commit 52f489a / kernel 9b43dff，ddcp=v1.5.2）：v0.0.21 修块数口径与背压重试两个 P0，v0.0.22 对齐 DDCP 子模块 tag（lib/include 与 v0.0.21 完全一致）；`include/axk/comm/axk_link.h` + `lib/libaxk_core.a`，纯逻辑、不依赖 OSAL/平台表 |
+| 产品侧 | `app/link/` 已实现 M0–M5（`axk_link_app.c`，回环 + HOST 后端）；`board/aipi-os/` 的 `AXK_CHAN_HOST` 已接 USB-CDC（`aipi_os_usb_cdc.c`，CherryUSB Device CDC ACM） |
+| PC 工具 | **制品里没有**；本仓自建 `tools/link_tool.py`（vectors/selftest/send/--fault）+ `cdc_echo_test.py`/`m4_fault_check.py`/`t15_tx_backpressure.py`/`t17_soak.py` |
+| 静态内存 | `axk_link_t` ≈ 3.2 KB（2×1029 B 帧缓冲 + v0.0.21 新增 1022 B 发送攒块缓冲 + 统计）；必须静态分配，不进堆 |
+| 传输 | 已定 USB-CDC（见 G0）；`ops` 只要 `open/close/send/recv` 四个函数，换传输只改一个文件 |
 
 ## 2. G0 结论：HOST 通道走 USB-CDC
 
 **产品定位**：`app/link` 是"上位机下载逻辑"的入口，因此 HOST 通道**只走 USB-CDC**。
 
-**OS 侧接口说明（已核对制品 v0.0.21）**：传输本身是留给平台的，没有强制 CDC——
+**OS 侧接口说明（已核对制品 v0.0.22）**：传输本身是留给平台的，没有强制 CDC——
 
 | 出处 | 原文 |
 |---|---|
@@ -129,7 +129,7 @@
 | 回归基线 | 每次提交前 | T1–T5 必须绿；M3 之后加 T6 |
 
 **指标（每轮记录）**：吞吐（KB/s）、丢块数、`rx_desync_bytes`、单次传输耗时、
-代码体积增量、静态 RAM 增量（`axk_link_t` ≈ 2 KB + 上层缓冲）。
+代码体积增量、静态 RAM 增量（`axk_link_t` ≈ 3.2 KB + 上层缓冲）。
 
 **退出条件（app/link 交付）**：M2–M4 全绿 + 3 次连续回归无回退 + 文档更新
 （`docs/link-plan.md` 收口、`docs/uart-ota.md` 不动）。
