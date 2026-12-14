@@ -43,3 +43,8 @@
 | 2026-12-14 18:15 | M2a | 10 min 空闲稳定 | **PASS** | — | 10 min 无操作后发 hello：digest reason=0 crc=3610a686（设备一直在线） |
 | 2026-12-14 18:40 | M4 | 控制通道加空闲门禁 + drop 改中间块 | 6/6 PASS | — | drop→GAP（reason=4）+ gaps+1；short/eot-miss 后设备可继续下一次传输 |
 | 2026-12-14 18:50 | M5 | T15 设备→主机背压（先不读 2 s） | **PASS** | 9 s | 200000 B 全收、序列完整、bulk_short=888（TX 环满短写） |
+| 2026-12-14 18:55 | M4/M5 | 第二轮评审整改 | — | — | rx_armed 在 RESET/DISCONNECT/SUSPEND 未清 → 重枚举后 RX 永久死（实缺陷）；T15 改走 axk_link 发送路径才有 tx_partial/tx_err；块统一 126 B 避免逐调用切块多出发块 |
+| 2026-12-14 19:05 | M4 | 复测 6/6 | **PASS** | — | crc→GAP+crc_err=1、drop→GAP+gaps=1、burst→OK+desync=4、short→short=1、eot-miss 无结算；short/eot-miss 后均能再传 |
+| 2026-12-14 19:08 | M5 | T15 设备→主机背压（axk_link 发送路径） | **PASS** | — | 199584 B 全收、frames=1586、errors=0、tx_partial=1（主机停读 1.5 s 造成短写） |
+| 2026-12-14 19:10 | M5 | 重枚举后收数据（验证 rx_armed 修复） | **PASS** | — | 复位重枚举后 cross 向量 reason=0 crc=ed086180 |
+| 2026-12-14 19:12 | M5 | T17 1 h 长稳 | 启动 | — | tools/t17_soak.py，200 KB/6 s，日志 t17_soak.log，待后续轮次汇总 |

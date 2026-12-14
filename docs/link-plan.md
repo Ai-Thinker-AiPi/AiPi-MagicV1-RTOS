@@ -83,7 +83,7 @@
 - **验收**：每种故障映射到正确结算（`GAP` / `LEN_MISMATCH` / `BLK_MISMATCH` / 半帧超时），
   且 `rx_crc_err`、`rx_desync_bytes`、`rx_short_events`、`rx_xfer_gaps` 计数与注入次数吻合
 
-### M5 · 长稳与异常恢复（1 天）
+### M5 · 长稳与异常恢复（1 天）✅ T14/T15 已过；T17 1 h 长稳进行中
 - 反复插拔、传输中断连、主机端点的背压（PC 不读）与 stall、1 小时连续传输
 - **验收**：T13–T17 全绿；无内存泄漏（静态分配，先确认没有动态分配）；stats 单调不回退
 

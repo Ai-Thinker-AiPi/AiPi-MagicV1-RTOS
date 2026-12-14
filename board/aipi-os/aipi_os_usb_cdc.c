@@ -341,7 +341,10 @@ static void axk_cdc_rx_arm(void)
     s_axk_cdc_rx_paused = false;
     s_axk_cdc_rx_armed = true;
     bflb_irq_restore(flags);
-    (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
+    if (usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf,
+                           AXK_CDC_XFER_CHUNK) != 0) {
+        s_axk_cdc_rx_armed = false; /* 启动失败：允许下一次重试 */
+    }
 }
 
 /**
@@ -409,6 +412,7 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
         s_axk_cdc_ready = true;
         s_axk_cdc_tx_busy = false;
         s_axk_cdc_rx_paused = false;
+        s_axk_cdc_rx_armed = false; /* 总线复位/重枚举后旧 arm 已失效，必须清掉再 arm */
         axk_cdc_rx_arm();
         break;
     case USBD_EVENT_RESUME:
@@ -418,6 +422,7 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
         s_axk_cdc_ready = true;
         s_axk_cdc_tx_busy = false;
         s_axk_cdc_rx_paused = false;
+        s_axk_cdc_rx_armed = false;
         axk_cdc_rx_arm();
         break;
     case USBD_EVENT_RESET:
@@ -439,6 +444,8 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
     case USBD_EVENT_SUSPEND:
         s_axk_cdc_ready = false;
         s_axk_cdc_tx_busy = false;
+        s_axk_cdc_rx_paused = false;
+        s_axk_cdc_rx_armed = false;
         break;
     default:
         break;
