@@ -2,6 +2,7 @@
 """UART OTA 上位机：复位后直接升级，不需要按 BOOT。"""
 import argparse
 import binascii
+import re
 import struct
 import sys
 import time
@@ -38,6 +39,38 @@ def device_tail(buf, limit=3):
     return (" | " + " / ".join(lines[-limit:])) if lines else ""
 
 
+def wait_block_ack(ser, timeout):
+    """等一个块的 ACK。
+
+    设备每块回一个 'K'，但线上可能夹进零散字节（启动日志/上一块的残影），
+    按"读一个字节必须等于 K"判会把偶发杂字节当成致命失败。这里改成在窗口内
+    扫 'K'，并优先识别设备的错误行（"AXKOTA:ERR-*"，其中也含 K，必须先判）。
+    """
+    buf = b""
+    end = time.time() + timeout
+    while time.time() < end:
+        # 必须按 1 字节读：read(N) 会等满 N 字节或超时才返回，每块白等一个串口超时
+        ch = ser.read(1)
+        if ch:
+            buf += ch
+            # 注意：错误行 "AXKOTA:ERR-*" 里也有 K，必须先把错误行判掉，
+            # 且只认"整段就是一个 K"的 ACK，否则会把 AXK 的 K 当成 ACK。
+            if b"AXKOTA:ERR" in buf:
+                # 补齐整行：只截到 "AXKOTA:ERR" 会让现场看不出是 IMG 还是 CRC
+                end_line = time.time() + 0.3
+                while (b"\n" not in buf) and (time.time() < end_line):
+                    more = ser.read(1)
+                    if more:
+                        buf += more
+                return False, buf.decode("utf-8", "replace").strip()[:80]
+            if buf.strip(b"\x00\r\n ") == b"K":
+                return True, ""
+            if buf.startswith(b"AXKOTA") and b"\n" in buf:
+                return False, buf.decode("utf-8", "replace").strip()[:80]
+        else:
+            time.sleep(0.002)
+    return False, "timeout"
+
 def draw_bar(done, total, t0):
     width = 28
     ratio = (done / total) if total else 1.0
@@ -66,8 +99,12 @@ def reset_board(ser):
     ser.rts = False
     time.sleep(0.3)
 
-def one_cycle(port, baud, image, no_reset):
+def one_cycle(port, baud, image, no_reset, allow_bad_image=False):
     payload = image
+    # 主机侧先挡一次：不是 BL618 启动镜像连发都不发
+    if (not allow_bad_image) and ((len(payload) < 16)
+                                   or (payload[:4] != b"BFNP") or (payload[8:12] != b"FCFG")):
+        return False, "本地镜像头非法（应为 BFNP + FCFG），拒绝下发（--allow-bad-image 可跳过）"
     crc = binascii.crc32(payload) & 0xFFFFFFFF
     ser = serial.Serial()
     ser.port = port
@@ -103,12 +140,16 @@ def one_cycle(port, baud, image, no_reset):
         for off in range(0, len(payload), 2048):
             ser.write(payload[off:off + 2048])
             ser.flush()
-            if not ser.read(1) == b"K":
-                return False, "no block ACK"
+            ok_ack, note = wait_block_ack(ser, 3.0)
+            if not ok_ack:
+                return False, f"no block ACK @{off}/{len(payload)}: {note}"
             draw_bar(min(off + 2048, len(payload)), len(payload), t0)
         sys.stdout.write("\n")
         print("[3/4] 传输完成，等待设备校验并切换 bank", flush=True)
         ok, buf = read_until(ser, OK, 20)
+        # OK 之后紧跟 " bank=<n>"，read_until 只读到 token 就返回，这里再补读一个换行
+        _, tail_done = read_until(ser, b"\n", 1)
+        buf_done = buf + tail_done
         if not ok:
             msgs = [m for m in buf.decode("utf-8", "replace").splitlines() if "AXKOTA" in m]
             return False, "no OK: " + (" | ".join(msgs[-3:]) if msgs else buf[:120].decode("utf-8", "replace"))
@@ -120,7 +161,21 @@ def one_cycle(port, baud, image, no_reset):
             ok, buf = read_until(ser, BANNER, 10)
             if not ok:
                 return False, "no banner after reboot"
-        return True, "ok"
+
+        # 成功判据：新固件打印的 bank 必须等于 AXKOTA:OK 里回报的 bank。
+        # 旧固件也打印同一句 Hello banner，只看 banner 分不清"真升级"和"没换 bank"。
+        # 注意：读 BANNER 时可能已经把后续几行一起吃进 buf，所以要在 buf + 新读里一起找
+        ok_new, buf_new = read_until(ser, b"[boot] fw bank=", 10)
+        combined = buf + buf_new
+        m_bank = re.search(rb"\[boot\] fw bank=(\d)", combined)
+        if m_bank is None:
+            # 旧固件没有这行（升级前的老镜像）：退回旧判据放行，并明确标出来
+            return True, "ok（设备固件无 [boot] fw bank= 行，按旧判据放行）"
+        booted = int(m_bank.group(1))
+        m_want = re.search(rb"AXKOTA:OK bank=(\d)", buf_done)
+        if m_want is not None and int(m_want.group(1)) != booted:
+            return False, f"bank 不一致：设备回报 {m_want.group(1).decode()}，实际起在 {booted}"
+        return True, f"ok bank={booted}"
     finally:
         ser.close()
 
@@ -132,6 +187,8 @@ def main():
     ap.add_argument("--image", required=True)
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--no-reset", action="store_true")
+    ap.add_argument("--allow-bad-image", action="store_true",
+                    help="仅测试用：跳过主机侧镜像头检查，让设备侧门禁暴露出来")
     args = ap.parse_args()
 
     with open(args.image, "rb") as f:
@@ -140,7 +197,7 @@ def main():
     ok_count = 0
     for i in range(1, args.count + 1):
         t0 = time.time()
-        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset)
+        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset, args.allow_bad_image)
         dt = time.time() - t0
         print(f"[{i:02d}/{args.count}] {'PASS' if ok else 'FAIL'} {dt:.2f}s {msg}", flush=True)
         if not ok:

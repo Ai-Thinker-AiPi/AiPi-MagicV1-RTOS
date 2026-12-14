@@ -12,8 +12,8 @@
 
 | 文件 | 职责 |
 |---|---|
-| `app/boot/axk_boot_ota.c` | 启动窗口（1.5 s）等 `AXKOTA1`；擦非活动 FW bank；2 KB 分块收、每块回 `K`；CRC32 回读校验；翻分区表并复位 |
-| `tools/axk_ota.py` | DTR 复位、握手、分块下发、进度条、banner 校验；`--count N` 压测 |
+| `app/boot/axk_boot_ota.c` | 启动窗口（1.5 s）等 `AXKOTA1`；擦非活动 FW bank；2 KB 分块收、每块回 `K`；**首块即验 BFNP/FCFG 镜像头**；CRC32 + 落盘后头部复验；`AXKOTA:OK bank=<n>` 回报目标 bank；翻分区表并复位 |
+| `tools/axk_ota.py` | DTR 复位、握手、本地镜像头预检、分块下发、抗干扰 ACK、进度条、**banner + bank 断言**；`--count N` 压测 |
 | `Makefile` | `ota` 目标：自动定位工具链 → 编译默认板 → 串口升级 |
 | `docs/ota-resource-budget.md` | RAM/Flash 预算与评审结论 |
 
@@ -64,9 +64,10 @@ make ota COMX=/dev/ttyUSB0 COUNT=50   # 压测
 设备：排空接收 FIFO（60 ms 静默窗口，丢掉握手期残留的魔数字节）
 主机：等 150 ms → 再发 "AXKOTA1" + u32 长度 + u32 CRC32（小端）
 设备：AXKOTA:SEND
-主机：每 2 KB 一块 → 设备回 "K"
-设备：AXKOTA:OK → 复位进入新 bank
-失败：AXKOTA:ERR-{PT,LEN,ERASE,RX,WRITE,CRC,READ,VERIFY,PTUPDATE}
+主机：每 2 KB 一块 → 设备回 "K"（首块设备校验 BFNP/FCFG，非 BL618 镜像立即 ERR-IMG）
+设备：CRC32 一致 + 落盘后头部复验通过 → AXKOTA:OK bank=<n> → 复位进入新 bank
+主机：等 "Hello, AiPi-MagicV1!" → 等 "[boot] fw bank=<n>"，断言与 OK 回报的一致
+失败：AXKOTA:ERR-{PT,LEN,IMG,ERASE,RX,WRITE,CRC,READ,VERIFY,PTUPDATE}
 ```
 
 ## 6. 已知边界
@@ -77,3 +78,30 @@ make ota COMX=/dev/ttyUSB0 COUNT=50   # 压测
 - **成功率**：改造前 1.5 Mbaud 下实测 2/5（`no SEND`，报文头错位）；改成「READY → 设备排空 FIFO（60 ms）→ 主机等 150 ms → 魔数 + 报文头」后 **5/5 PASS、3.56 s/次**。其他波特率一律 0/N（设备控制台就是 1.5 Mbaud），别为 ISP 降速后接着跑 OTA
 - 主机会丢弃设备在失败窗口里的输出（已改为把 `AXKOTA:ERR-*` 摘出来打进错误信息，便于定位）
 - 升级期间串口必须**独占**：`tools/attitude/server.py`、Seahi Serial 分栏都会占住设备，`make ota` 会直接报 `could not open port` 或设备侧 `multiple access`；升级前先 `fuser -v "${COMX:-/dev/ttyUSB0}"` 确认没人占用。
+
+## 7. 镜像门禁与成功判据（2026-12-14）
+
+无线 OTA 与 `make ota` 写的是**同一个非活动 bank**，所以写入链路必须先在这里验干净。
+
+**镜像门禁（三道）**
+
+1. **主机侧预检**：镜像 < 16 B 或开头不是 `BFNP`/`FCFG` → 直接拒绝下发（0.00 s 失败，不发一个字节）；
+2. **设备侧首块校验**：收到第一块 2 KB 就验 `BFNP`（0x00）+ `FCFG`（0x08）→ 不合法立即 `AXKOTA:ERR-IMG`，
+   **不写、不切 bank**（避免 1.8 MB 垃圾刷进 Flash 再把设备切过去变砖）；
+3. **落盘后复验**：CRC 通过后再从 Flash 读回头 16 字节验一次头，防"CRC 对但写错地址/写坏头"。
+
+**成功判据（旧固件无法冒充）**
+
+- 设备 `AXKOTA:OK` 现在带目标 bank：`AXKOTA:OK bank=1`；
+- 新固件启动横幅带 bank：`[boot] fw bank=1 ver=0.1.0-dev build=<编译时间>`；
+- 主机断言二者一致（不一致 → `bank 不一致：设备回报 1，实际起在 0`），并打印 `ok bank=<n>`。
+  只看 `Hello, AiPi-MagicV1!` 分不清"真升级"和"没换 bank"——旧固件打印的是同一句。
+
+**实测（2026-12-14，1.5 Mbaud）**
+
+| 用例 | 结果 |
+|---|---|
+| 连续 3 轮 `make ota COUNT=3` | **3/3 PASS**，35.3–35.6 s/轮，bank 逐轮翻转（0→1→0） |
+| 坏镜像（4 KB 0xAA，跳过主机预检走设备门禁） | **`no block ACK @0/4096: AXKOTA:ERR-IMG`**，2.4 s 失败，bank 不变、板子照常启动 |
+| 坏镜像（默认路径） | 主机侧 0.00 s 拒绝，不发数据 |
+

@@ -10,6 +10,7 @@
  *
  * 内存：静态 2 KB 收包缓冲 + 静态分区表，无动态分配。
  */
+#include <stdbool.h>
 #include <string.h>
 
 #include "bflb_core.h"
@@ -30,6 +31,7 @@
 #define AXK_OTA_DRAIN_MS    60U     /* READY 之后排空 FIFO 的静默窗口（主机等 150 ms 再发） */
 #define AXK_OTA_POLL_US     20U     /* 无字节时的让出间隔，避免忙等占满 CPU */
 #define AXK_OTA_RX_TIMEOUT  10000U
+#define AXK_OTA_IMG_MIN_LEN 16U     /* BL618 bootheader：BFNP + FCFG 两段魔数的最小可读长度 */
 
 /* 收包缓冲与分区表复用同一块 RAM：分区表只在传输前后访问，传输期间可被数据覆盖 */
 static union {
@@ -61,6 +63,23 @@ static uint32_t axk_ota_crc32(const uint8_t *data, uint32_t len, uint32_t crc)
         }
     }
     return crc;
+}
+
+/**
+ * @brief 校验 BL618 启动镜像头（0x00 "BFNP"，0x08 "FCFG"）
+ *
+ * @param[in] p   镜像起始字节指针，可为空
+ * @param[in] len 可读长度
+ * @return bool   true = 是合法的 BL618 启动镜像头
+ * @note  主机侧截断/改错/传成 .elf 都会在这里被挡住；不校验就直接写非活动 bank
+ *        并切过去等于把设备刷成砖。
+ */
+static bool axk_ota_img_hdr_ok(const uint8_t *p, uint32_t len)
+{
+    if ((p == NULL) || (len < AXK_OTA_IMG_MIN_LEN)) {
+        return false;
+    }
+    return (memcmp(p, "BFNP", 4U) == 0) && (memcmp(p + 8U, "FCFG", 4U) == 0);
 }
 
 /**
@@ -212,6 +231,7 @@ int axk_boot_ota_poll(void)
     uint32_t erase_len;
     uint32_t addr;
     uint8_t inactive;
+    uint8_t lead[AXK_OTA_IMG_MIN_LEN];
     pt_table_id_type active;
     int ret;
 
@@ -252,7 +272,7 @@ int axk_boot_ota_poll(void)
 
     inactive = (uint8_t)(!(s_axk_fw_entry.active_index & 0x01U));
     addr = s_axk_fw_entry.start_address[inactive];
-    if ((img_len == 0U) || (img_len > s_axk_fw_entry.max_len[inactive])) {
+    if ((img_len < AXK_OTA_IMG_MIN_LEN) || (img_len > s_axk_fw_entry.max_len[inactive])) {
         return axk_ota_fail(uart, "AXKOTA:ERR-LEN\r\n");
     }
 
@@ -271,6 +291,10 @@ int axk_boot_ota_poll(void)
         }
         if (axk_ota_read(uart, s_axk_ota_buf, chunk, AXK_OTA_RX_TIMEOUT) != 0) {
             return axk_ota_fail(uart, "AXKOTA:ERR-RX\r\n");
+        }
+        /* 首块即验镜像头：不是 BL618 镜像就立刻停，别白写 1.8 MB 垃圾 */
+        if ((off == 0U) && (!axk_ota_img_hdr_ok(s_axk_ota_buf, chunk))) {
+            return axk_ota_fail(uart, "AXKOTA:ERR-IMG\r\n");
         }
         crc = axk_ota_crc32(s_axk_ota_buf, chunk, crc);
 
@@ -306,6 +330,14 @@ int axk_boot_ota_poll(void)
         return axk_ota_fail(uart, "AXKOTA:ERR-VERIFY\r\n");
     }
 
+    /* 落盘后再从 Flash 读回头部复验：CRC 对得上但写错地址/写坏头，同样不能切 bank */
+    if (bflb_flash_read(addr, lead, sizeof(lead)) != 0) {
+        return axk_ota_fail(uart, "AXKOTA:ERR-READ\r\n");
+    }
+    if (!axk_ota_img_hdr_ok(lead, sizeof(lead))) {
+        return axk_ota_fail(uart, "AXKOTA:ERR-IMG\r\n");
+    }
+
     /* 缓冲区在传输期间被覆盖，提交前重新读取分区表 */
     active = pt_table_get_active_partition_need_lock(s_axk_pt_stuff);
     if ((active == PT_TABLE_ID_INVALID) ||
@@ -320,8 +352,37 @@ int axk_boot_ota_poll(void)
         return axk_ota_fail(uart, "AXKOTA:ERR-PTUPDATE\r\n");
     }
 
-    axk_ota_send(uart, "AXKOTA:OK\r\n");
+    /* 把目标 bank 一起回给主机：主机据此断言"复位后起的确实是这个 bank" */
+    {
+        char msg[24];
+
+        (void)memcpy(msg, "AXKOTA:OK bank=", 15U);
+        msg[15] = (char)('0' + (char)(inactive & 0x01U));
+        (void)memcpy(&msg[16], "\r\n", 3U);
+        axk_ota_send(uart, msg);
+    }
     bflb_mtimer_delay_ms(200U);
     (void)GLB_SW_System_Reset();
     return 1;
+}
+
+/**
+ * @brief 查询当前运行的固件 bank（只读分区表，供启动 banner 打印）
+ *
+ * @return int 0/1 = 当前 bank 下标；-1 = 分区表不可用
+ * @note  只读分区表头，不写 Flash；OTA 传输期间不要调用（缓冲区会被复用）。
+ */
+int axk_boot_ota_active_bank(void)
+{
+    pt_table_id_type active;
+
+    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    active = pt_table_get_active_partition_need_lock(s_axk_pt_stuff);
+    if (active == PT_TABLE_ID_INVALID) {
+        return -1;
+    }
+    if (pt_table_get_active_entries_by_name(&s_axk_pt_stuff[active], (uint8_t *)"FW", &s_axk_fw_entry) != 0) {
+        return -1;
+    }
+    return (int)(s_axk_fw_entry.active_index & 0x01U);
 }
