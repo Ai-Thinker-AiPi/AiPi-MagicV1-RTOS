@@ -969,8 +969,11 @@ void axk_link_app_poll(void)
                 }
                 /* 测试控制命令：必须在"空闲"时（无进行中的传输 + 距上次收字节 >100 ms）
                  * 才识别，避免把真实链路数据里恰好等于命令的 4/6 字节吞掉。 */
-                bool idle = (!s_axk_host_xfer_active) &&
-                            ((axk_link_now_ms() - s_axk_host_last_rx_ms) >= 100U);
+                uint32_t since_rx = axk_link_now_ms() - s_axk_host_last_rx_ms;
+                /* 正常空闲（无进行中传输 + 100 ms 静默）或"卡住的半传输"（500 ms 静默，
+                 * 例如 short/eot-miss 后没有结算）都算空闲，否则故障后无法查询/复位。 */
+                bool idle = ((!s_axk_host_xfer_active) && (since_rx >= 100U)) ||
+                            (since_rx >= 500U);
 
                 if (idle && (got == 4) && (memcmp(rx_buf, "AXK?", 4) == 0)) {
                     s_axk_host_last_rx_ms = axk_link_now_ms();

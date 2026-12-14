@@ -40,3 +40,6 @@
 | 2026-12-14 21:10 | M5 | T14 中途复位/断开 → 重连再传 | PASS | — | 传 200 KB 到 2 s 时板子复位，主机侧 ClearCommError；重枚举后 cross 向量 reason=0 crc=ed086180，无串包 |
 | 2026-12-14 21:12 | M5 | T15 无节流 200 KB 单次写入（NAK 反压） | PASS | 2.87 s | pace 65536B/0ms，digest reason=0 blks=204，无丢失 |
 | 2026-12-14 21:15 | M5 | T17 1 h 长稳 | 启动 | — | 待后续轮次查看 soak 日志 |
+| 2026-12-14 18:15 | M2a | 10 min 空闲稳定 | **PASS** | — | 10 min 无操作后发 hello：digest reason=0 crc=3610a686（设备一直在线） |
+| 2026-12-14 18:40 | M4 | 控制通道加空闲门禁 + drop 改中间块 | 6/6 PASS | — | drop→GAP（reason=4）+ gaps+1；short/eot-miss 后设备可继续下一次传输 |
+| 2026-12-14 18:50 | M5 | T15 设备→主机背压（先不读 2 s） | **PASS** | 9 s | 200000 B 全收、序列完整、bulk_short=888（TX 环满短写） |

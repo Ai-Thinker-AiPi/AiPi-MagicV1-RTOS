@@ -56,6 +56,7 @@ def main():
     failed = 0
     for fault, (want_reason, want_delta) in CASES.items():
         reason, delta, out = run_case(args.tool, args.port, payload, fault)
+        ok_flag = bool(re.search(r"ok=1", out))
         ok = (reason == want_reason) and all(delta.get(k, 0) >= v for k, v in want_delta.items())
         if fault in ("none", "burst"):
             ok = ok and ok_flag
