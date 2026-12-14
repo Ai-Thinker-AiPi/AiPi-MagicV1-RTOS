@@ -1,3 +1,7 @@
+> **DEPRECATED（2026-12-14）**：本目录是早期4能力 `power.*`（1.1 status/1.2 set_ch打包/1.3 read_adc/1.4 err_clear）的
+> 自包含插件原型，仅保留作无硬件 loopback 历史参考；**与真实 Power 板固件 v0.2.0（8能力 1.1~1.8）不兼容**。
+> 真实运行契约以 Power 仓 `docs/ddcp-integration.md` 和主控 `docs/power-board-ddcp.md` 为准，不要上板/接入真实 UART2。
+
 # Power 板固件（CH32V203G6U6）· DDCP 服务核心
 
 > 本目录只放**可移植核心**：不依赖 CH32 标准外设库，也不依赖 MounRiver 工程结构。

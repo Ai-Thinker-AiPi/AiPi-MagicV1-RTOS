@@ -1,194 +1,97 @@
-# Power 板 ↔ Core 板：DDCP 接口约定
+# Power 板 ↔ Core 板：DDCP 接口约定（固件 Power v0.2.0）
 
-> 适用：AiPi-MagicV1 Power 板（CH32V203G6U6）与 Core 板（BL618DG）之间的串口协议。
-> 传输沿用 DDCP：**MCP / JSON-RPC 2.0，一行一条 JSON，`\n` 分帧**（规范见 `AiPi-OS/docs/ddcp-mcp.md`）。
+> 更新：2026-12-14。以 Power 仓 `docs/ddcp-integration.md` 为运行契约；本文给 Core 侧接线/驱动要点。
+> 适用：AiPi-MagicV1 Power 板（CH32V203G6U6）↔ Core 板 BL618DG。协议 DDCP v1.5.2。
+> ⚠️ 本文件旧的 4 条 `power.*` 能力约定（1.1=status/1.2=set_ch/1.3=read_adc/1.4=err_clear）已废弃；
+>    实际固件为下面 8 条 `1.x` 能力。旧 `firmware/power/power_plugin.c` 仅保留作 loopback 历史参考，不得上板/接入真实链路。
 
-## 1. 物理层
+## 1. 物理层（实测接线）
 
 | 项 | 值 |
 |---|---|
-| 波特率 | 115200，8N1，无流控 |
-| Core 侧 | **UART2**：**GPIO14=TX（UART2_TXD）、GPIO13=RX（UART2_RXD）**，见下方接线说明 |
-| Power 侧 | USART2：PA2=TX（`EXT_TXD`）、PA3=RX（`EXT_RXD`） |
-| 调试口 | Power 侧另有一路单向 `LOG_TXD`（PA9），仅供日志 |
-| 接地 | **必须共地**，否则误码 |
+| 串口 | 115200 8N1，无流控；一行一条 JSON，`\n` 结束，≤512 B，`\r` 忽略 |
+| Core | UART2：**GPIO14=TX（UART2_TXD）→ EXT_TX → Power EXT_RXD(PA3)**；**GPIO13=RX ← EXT_RX ← Power TX(PA2)** |
+| Power | USART2 PA2=TX→EXT_TXD(U36-5)，PA3=RX→EXT_RXD(U36-3)；日志 PA9→USART1 115200 只发 |
+| 接地 | 必须共地；长线/带载5A看地噪声，必要时加粗/缩短地线 |
+| 无关 | CH9438(SPI→8UART) 不承载 Power DDCP；不要在共享/耦合线上发测试流干扰 RX |
+| 初始化顺序 | 先显示初始化 → `chan_open(AXK_CHAN_PLUGIN,115200)` → `axk_ddcp_app_start()`；显示前配 IO14 为 UART 会卡屏 |
 
-### 1.1 接线与方向（实测确认）
+**固件侧 v0.2.0 改进**：USART2 TX 为768B环形队列/TXE中断异步发送，RXNE中断收双缓冲；出站应答入队即继续收，
+不再因发送33ms阻塞丢下一帧。队列满会丢该应答并计 errors→主机100ms超时同 id 重发；**请严格一问一答**，勿洪泛列表查询。
+总线上不得出现非 JSON；Power 正式构建默认关闭 ASCII console。
 
-网表命名是**对端视角**，且两板之间是**交叉接线**（Core 的 `EXT_TX` 接到对端的 `EXT_RX`）。
-因此 Core 侧的 UART2 方向必须按下面的映射配置，写反则「能发不能收」或完全不通：
+## 2. 握手
 
-| Core 引脚 | 复用功能 | 寄存器实测 | 连到的网表 |
-|---|---|---|---|
-| **GPIO14** | `UART2_TXD` | `IO14(tx) sig2=10` | `EXT_TX`（对端接收） |
-| **GPIO13** | `UART2_RXD` | `IO13(rx) sig1=11` | `EXT_RX`（对端发送） |
-
-> 早期代码是 `GPIO13=TX / GPIO14=RX`（按网表字面理解），实测与接线相反，已纠正。
-
-### 1.2 与 CH9438 的关系：**无关**
-
-- Power 板的 DDCP **只走 UART2**（Core GPIO13/14 ↔ Power USART2 PA2/PA3）。
-- **CH9438（SPI0 → 8×UART，SPI2TTL）是独立的串口扩展**，不承载 DDCP，也不是访问 Power 板的路径。
-- 因此：**不要在 CH9438 的任何通道上周期性发测试数据**——若它与插件总线有共用/耦合，
-  这些字节会污染对端接收（实测 Power 板日志出现 `drop` 计数增长）。
-  CH9438 只保留版本探测与必要配置，收发测试仅在单独验证该芯片时临时启用。
-
-### 1.3 初始化顺序（必须遵守）
-
-`chan_open(AXK_CHAN_PLUGIN, 115200)` 必须在 **显示初始化（`axk_lcd_display_init`）之后**调用：
-实测在 `display_init` 之前把 IO14 配成 UART 会让显示初始化卡死（屏不亮）。
-同理，DDCP 运行时（`axk_ddcp_app_start`）要在 `chan_open` 之后启动，否则首次握手打在空链路上。
-
-## 2. 帧格式
-
-- 一行一条完整 JSON，以 `\n` 结束；`\r` 忽略；
-- 单行 ≤ **512 字节**，超限整行丢弃；
-- 半行空闲 > **5 ms** 视为残帧丢弃（Core 侧 `AXK_DDCP_IDLE_MS`）；
-- 回包 `id` 必须与请求一致。
-
-## 3. 握手
-
-```json
+```
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"aipi-os","version":"0.1.0"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"power-ch32v203","version":"0.1.0"}}}
-→ {"jsonrpc":"2.0","method":"notifications/initialized"}          // 通知，不回应
-→ {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-← {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"1.1","description":"power.status"}, ...]}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"aipi-power","version":"0.2.0"}}}
+→ {"jsonrpc":"2.0","method":"notifications/initialized"}      （无 id，不回应）
+→ {"jsonrpc":"2.0","id":2,"method":"tools/list"}              → result.tools[8]（约379 B）
+→ {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"1.1","arguments":{"value":1}}}
+← {"jsonrpc":"2.0","id":3,"result":{"value":1}}
+→ {"jsonrpc":"2.0","id":4,"method":"ping"}                     → result:{}
 ```
+`arguments.value` 必填 int16；缺参/类型错 -32602 且不执行；未知本插件工具 -32601；非本插件号静默。
+应答预算100ms；超时同 id 同参数重发一次；ch/mask 设目标态幂等、read 只读。
 
-工具名格式 `插件号.能力号`，本板固定 **插件 1**。
+## 3. 8 条能力（plugin_id=1）
 
-## 4. 工具定义
+| cap | alias | 入参 value | 出参 | 说明 |
+|---|---|---|---|---|
+| 1.1–1.6 | `ch1 on/off`…`ch6 on/off` | 1=开 0=关；其它 -32002 | 软件命令态6位掩码 | U2..U7 EN=PB7/PB4/PB3/PA10/PA15/PA12 |
+| 1.7 | `read 0-11` | 索引见下 | 对应读数 | **只读**，不会改输出 |
+| 1.8 | `mask 0-63` | 0–63；>63 -32002 | 应用后命令态掩码 | **写掩码**，0 会关掉全部六路！读掩码只能用 1.7 value=9 |
 
-调用格式：
+### 3.1 `1.7 read` 只读索引（v0.2.0 扩展）
 
-```json
-→ {"jsonrpc":"2.0","id":N,"method":"tools/call","params":{"name":"1.2","arguments":{"value":257}}}
-← {"jsonrpc":"2.0","id":N,"result":{"value":0}}
+| index | 返回 |
+|---|---|
+| 0–5 | CH1..6 **按 Rshunt/Gain 换算的实际电流** int16 mA；快照未就绪/陈旧(>750ms)/该路ADC满轨 → **-32005** |
+| 6 | U13 AP22814 FLG，0正常或VBUS不在位，1=VBUS在位且故障；只覆盖 U13 USB输入开关，不含六路 |
+| 7 | 外部ADC输入电压（mV，×2 还原）；陈旧/未就绪/满轨→-32005 |
+| 8 | 负载在位位图 bit0..5（电流>7mA；丢失/未采样→-32005）；**是电流推断，不是物理插入识别** |
+| 9 | **软件命令态掩码（只读）**——`pwr mask` 读这个，不得调用写能力1.8 |
+| 10 | ADC 正满轨位图 bit0..5 电流、bit6 外部ADC（饱和值不能当有效电流） |
+| 11 | 健康位图：bit0 CLOCK_HSI(降级), bit1 USB_PRESENT, bit2 CAL_OK, bit3 TELEMETRY_OK, bit4 ADC_OK, bit5 U13_FAULT |
+
+实际电流说明：Power 固件对每路256次过采样(Q16)后按 INA180A3 增益100、10 mΩ分流、VREF3300mV 算电流，并扣除启动零漂；零点/增益/Rshunt温漂误差需上板标定，not metrology grade。
+读当前值是**每250ms一次的遥测快照**（状态任务采样~65ms），不是即时ADC。若要更快须改采样时基。
+
+### 3.2 负载在位事件
+
+握手完成前发生的边沿也会保留，握手后发；只有已握手才自动发送：
 ```
-
-**入参/出参都是单个 int16 `value`**（V1a 能力 ABI 就这么窄）。
-
-| 工具 | name | value 入参 | value 出参 |
-|---|---|---|---|
-| 状态位图 | `1.1` power.status | 忽略（0） | bit0..5 = CH1..CH6 使能；bit6 = POWER_ERR（1=故障）；bit7 = EXP_ADC_EN |
-| 开关通道 | `1.2` power.set_ch | `(ch << 8) | en`，ch=1..6，en=0/1 | 0 成功；参数非法回 -32602 |
-| 读电流 | `1.3` power.read_adc | 1..6=CH1..6 电流，7=EXP_ADC，8=BAT_VCC | 电流 mA（int16 饱和；EXP_ADC/BAT_VCC 为 mV 或原始值，由实现约定） |
-| 清故障 | `1.4` power.err_clear | 忽略 | 0 |
-
-示例：开 CH1 → `value = (1<<8)|1 = 257`；关 CH1 → `value = (1<<8)|0 = 256`。
-
-## 5. 错误码
-
-| 场景 | error.code | 说明 |
-|---|---|---|
-| JSON 解析失败 | -32700 | 报文不是合法 JSON |
-| 方法不存在 / 工具号未知 | -32601 | 例如 `"name":"1.9"` |
-| 能力执行失败 | **-32603** | 能力函数返回错误（如通道越界）；库统一映射为 internal error |
-| 协议层参数非法 | -32602 | 报文结构缺字段等（业务参数校验走 -32603） |
-
-## 6. 两侧实现位置
-
-| 侧 | 代码 |
-|---|---|
-| 协议头（唯一出处） | `libs/aipi-os/include/axk/comm/axk_ddcp.h`（AiPi-OS 自带） |
-| Power 板（CH32V203） | `firmware/power/power_plugin.c`：4 条能力 + 最小 JSON-RPC 解析 + HAL，见 `firmware/power/README.md` |
-| Core 板（BL618） | `app/ddcp/axk_ddcp_app.c`（DDCP 运行时，报文实现来自 `libs/aipi-os/lib/libaxk_core.a`）+ `app/power/axk_power_test.c`（联调测试） |
-
-> 说明：AiPi-OS 只提供设备侧实现（`libaxk_core.a` 里的 `axk_ddcp_*`），
-> **不提供插件侧实现**，因此 Power 板侧按上面的头文件自行实现，报文格式以头文件注释为准。
-
-## 7. 验收判据（上板后）
-
-Core 侧串口应看到：
-
-```text
-[ddcp] ...                                   ← 握手完成
-[pwr] ddcp ready, caps=N, start power test
-[pwr] status=0x81 (ch1..6 en, err, exp_en)   ← bit7=EXP_ADC_EN、bit0=CH1
-[pwr] set_ch1 on / off
-[pwr] ch1=... mA
-[pwr] exp_adc=...
+{"jsonrpc":"2.0","method":"notifications/event","params":{"name":"1.N","value":1}}  // 负载在位
+{"jsonrpc":"2.0","method":"notifications/event","params":{"name":"1.N","value":0}}  // 不在位
 ```
+>7mA立即置位(单次采样无滤波，浪涌可能触发)；<5mA连续8次(约2s)清位；5~7mA保持。关闭通道→电流0→约2s同样发0（不是物理拔出）。
+轻载<7mA不检出；主控应结合命令态与时间判断，不应把事件名当“物理插拔传感器”。
 
-不接 Power 板时：握手超时并周期重试，**不影响**其它功能（WiFi/屏/触摸照常）。
+## 4. 错误码
 
-## 8. 电流换算（已从原理图/BOM 查到实际器件）
-
-| 项 | 值 | 来源 |
-|---|---|---|
-| 电流检测放大器 | **INA180A3IDBVR**，增益 **100 V/V**，带宽 150 kHz，Vos 25 µV | U23..U28（BOM） |
-| 采样电阻 | **10 mΩ**，1 W，1206，±1%，±50 ppm/℃ | R22/R26…（BOM） |
-| 采样电阻功耗 | 1.74 A 时仅 30 mW（额定 1 W） | I²R |
-
-**传递函数**：
-
-```
-Vout = I × Rshunt × Gain = I × 0.01 Ω × 100 = I × 1 V/A   →  1 mV ↔ 1 mA
-mV = ADC_code × 3300 / 4096 ≈ ADC_code × 0.8057
-mA = mV
-满量程（3.3 V 参考）= 3.3 A     分辨率 ≈ 0.81 mA/LSB
-```
-
-注意：**单口 1.74 A 限流点**对应 Vout ≈ 1.74 V，远低于 3.3 V，量程充裕。
-`power.read_adc` 返回的就是 `mA`（= `ADC_code × 3300 / 4096`），把上式直接写进 HAL 即可。
-`EXP_ADC`（PA7）与 `BAT_VCC`（PB0，经分压）**不是电流**，其换算各自独立，需按分压比标定。
-
-## 9. 待上板验证清单
-
-> 每项都写明「怎么测、判据、不通过怎么办」，硬件到位后逐条勾。
-
-### ① 电流换算精度
-
-| 项 | 内容 |
+| 情况 | code |
 |---|---|
-| 怎么测 | 用电子负载/功率电阻在 CH1 上取 0.2 / 0.5 / 1.0 / 1.5 A 四点，对比 `power.read_adc(1)` 与实际值 |
-| 判据 | 误差 < **±3 %**（电阻 ±1 % + 增益误差 + ADC 参考误差），零点漂移 < 5 mA |
-| 不通过 | 先查 INA180 供电与 REF 脚接法（单电源时 REF 是否接 GND）、再查分压/换算系数；必要时按实测做两点标定（`mA = k·code + b`） |
+| 未知工具（本插件号内）/未知method | -32601 |
+| 参数越界（ch值2、mask>63、read>11、类型错） | -32002（类型结构错为-32602） |
+| 校准锁期间 ch/mask 写 | -32003 稍后重试 |
+| 驱动未初始化/遥测未就绪陈旧/ADC满轨/应答入队失败 | -32005；查 read11 健康与 read10 满轨 |
+| JSON语法错/缺value/arguments非对象 | -32700/-32602（能取id回显） |
+| 非本插件 tool 2.x | 静默不回应 |
 
-### ② POWER_ERR 极性与锁存
+## 5. Core 侧实现现状（2026-12-14）
 
-| 项 | 内容 |
-|---|---|
-| 怎么测 | CH 输出短路或过流，观察 `power.status` 的 bit6；再撤掉故障看是否自恢复 |
-| 判据 | 明确记录「0 = 正常 / 1 = 故障」的**实际极性**；明确是**自恢复**还是**锁存**（若锁存，`power.err_clear` 必须能清） |
-| 不通过 | 极性反了改 HAL 一行；锁存但清不掉，说明 U13 的 FLG 需要断电或使能翻转才能复位，需在固件里加"关闭→延时→重开"的恢复序列 |
+- **正在用的 CLI**：`app/power/axk_power_cli.c` 已对齐 8 能力。`pwr mask` 已修为调用 `1.7 read value=9` 只读命令态
+  （旧实现误调1.8传0→六路全关的严重事故已修）。`pwr on/off/all/none/read/scan/raw` 走正确能力号。
+- **旧/未启用代码**：`firmware/power/power_plugin.c`、`app/power/axk_power_test.c`、`app/power/axk_power_local_plugin.c`
+  的4工具实现仅loopback历史参考（默认宏关闭，不可作为真实 Power 固件/接口文档）。`axk_power_test_start` 未启用。
+- `pwr seq` 命令逐口开启后按>=10mA判断PLUGGED，是Core侧显示阈值；固件自身事件阈值为7mA/5mA，两处语义/阈值不要混。
+- `pwr read` 返回负值（旧流误解）不再出现：固件将负归零；满轨返回 -32005，CLI显示FAIL。
+- 验证：以 Power 仓 `tools/ddcp_selftest/run.sh` 应答断言+`tools/host_tests/run.sh`算法断言为最低门槛；上板按Power`docs/firmware.md`清单。
 
-### ③ 115200 波特率误码率
+## 6. 上板验收清单（摘要）
 
-| 项 | 内容 |
-|---|---|
-| 怎么测 | 连续跑 `power.status` 10⁵ 次（约 10 h）统计超时/解析失败；或发 1 MB 带 CRC 的测试流 |
-| 判据 | 误帧率 < **1e-6**（10⁵ 次调用 0 失败） |
-| 不通过 | 降到 **57600** 重测（Core 侧 `AXK_POWER_LINK_BAUD`、Power 侧 USART2 同步改）；再不行查排线长度/地回流/串扰 |
-
-### ④ 共地质量
-
-| 项 | 内容 |
-|---|---|
-| 怎么测 | 万用表测 Core GND ↔ Power GND 直流压差；示波器看带载 5 A 时的地噪声（20 MHz 带宽） |
-| 判据 | 直流压差 < **10 mV**；地噪声峰峰 < 100 mV；期间通信零误码 |
-| 不通过 | 加粗/并联地线、缩短排线、单点星型接地（参见 `电源板_方案判断` 的四条硬规则） |
-
-### ⑤ 上电与热插拔时序（补充）
-
-| 项 | 内容 |
-|---|---|
-| 怎么测 | ① Core 先上电、Power 后上电；② Power 先上电、Core 后上电；③ 运行中拔插排线 20 次 |
-| 判据 | 任一侧单独重启后，Core 侧应在 **3 s 内**重新完成握手并恢复轮询；不出现死等、不出现 `axk_power_test` 卡死 |
-| 不通过 | 检查 DDCP 运行时的重连策略（握手超时后是否重新 `initialize`）与半行超时（5 ms）是否把残帧清掉 |
-
-### ⑥ 负载开关时序（补充）
-
-| 项 | 内容 |
-|---|---|
-| 怎么测 | 快速连续开/关 CH1（1 s 内 10 次），同时读 `status` 与电流 |
-| 判据 | 状态位图与电流读数一致，无"开了但电流为 0"的错位（说明 EN 与采样通道对应正确） |
-| 不通过 | 核对 `VOUT_CHn` 与 `CHn_ADC` 的通道映射（引脚重分配后 CH2/CH3 已挪到 PA0/PB1） |
-
-## 10. 风险与约束（写进产品文档）
-
-1. **6 口不能同时满载**：母线 7 A 限流，6×1.74 A = 10.5 A，多口满载会把母线拉低（见 `电源板_方案判断`）；
-2. **电流检测单向**：INA180 只测一个方向，反向电流显示为 0（域 B 不允许反灌）；
-3. **`value` 只有 int16**：`read_adc` 上限 32767 mA（32.7 A），本板量程 3.3 A，够用；若将来换大电流档需扩 ABI；
-4. **POWER_ERR 是单根汇总线**：只能知道"有一路故障"，定位到具体通道要靠读各 CH 电流判断。
+1. 115200/共地/误码：连续≥10^5次混合调用（含最大512B请求、tools/list、坏JSON、超时同id重发）；统计超时/错误/复位；做“应答发送期间到下一帧”并发注入。
+2. 电流精度：每路0/0.2/0.5/1.0/1.5A（以外部台式表为准）全温区，记误差/噪声/零漂；满轨约3.3V返回-32005；短路由SY6280硬件限流（RSET3.9k标称1.744A）验证，软件不承担快速短路保护。
+3. U13 FLG：USB-only/电池-only/切换，PB5/PB6实测；纯电池不应误报故障。PB5/PB6 5V耐受/钳位需查原厂脚表+实测。
+4. 冷启动HSE不可用→HSI回落health bit0可见且115200误码满足要求；掉电/看门狗复位后六路默认关断、主控3s内重握手。
+5. INA180输出端100nF(C48等)直挂超出数据手册1nF最大容性负载，示波器确认；有振荡应改板后再评精度。

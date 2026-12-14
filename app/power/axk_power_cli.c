@@ -29,14 +29,15 @@
 
 #define PWR_CAP_BASE 1U
 #define PWR_CAP_READ 7U
-#define PWR_CAP_MASK 8U
+#define PWR_CAP_SET_MASK 8U
+#define PWR_READ_CMD_MASK 9U   /* 1.7 只读索引：软件命令态掩码，绝不调用写能力 1.8 */
 #define PWR_CH_NUM 6U
 #define PWR_PLUG_THRESHOLD_MA 10
 #define PWR_CALL_RETRY 5U
 #define PWR_CALL_GAP_MS 220U
 
 /**
- * @brief 调一条 Power 能力（带重试：单次超时 100 ms，Power 板约 1 s 才应答）
+ * @brief 调一条 Power 能力（带重试：单次超时 100 ms；Power v0.2.0 正常几十 ms 内应答）
  *
  * @param[in]  cap 能力号
  * @param[in]  in  入参
@@ -184,10 +185,11 @@ static int cmd_pwr(int argc, char **argv)
     } else if (strcmp(sub, "mask") == 0) {
         int16_t v = 0;
 
-        if (pwr_call((uint8_t)PWR_CAP_MASK, 0, &v) == 0) {
-            AXK_LOGI("pwr mask = 0x%02x", (unsigned)(uint8_t)v);
+        /* 只读：1.7 read 的索引9。旧实现误调 1.8(mask写)传0，会把六路全部关断！ */
+        if (pwr_call((uint8_t)PWR_CAP_READ, (int16_t)PWR_READ_CMD_MASK, &v) == 0) {
+            AXK_LOGI("pwr mask(cmd) = 0x%02x", (unsigned)((uint16_t)v & 0x3FU));
         } else {
-            AXK_LOGE("pwr mask FAIL");
+            AXK_LOGE("pwr mask read FAIL");
         }
     } else if (strcmp(sub, "all") == 0) {
         pwr_all(true);

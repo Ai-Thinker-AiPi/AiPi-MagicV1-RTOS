@@ -7,7 +7,7 @@
  * 指令（在控制台 UART0 输入，回车结束）：
  *   pwr               帮助
  *   pwr list          列出 Power 板暴露的能力
- *   pwr mask          读状态掩码（cap 1.8）
+ *   pwr mask          读绑定侧软件命令态掩码（只读 cap 1.7 = 索引9；不是写掩码 1.8）
  *   pwr on  <1-6>     开某路（cap 1.<ch> = 1）
  *   pwr off <1-6>     关某路（cap 1.<ch> = 0）
  *   pwr all           六路全开
@@ -15,6 +15,7 @@
  *   pwr read <1-6>    读某路电流 mA（cap 1.7 = ch）
  *   pwr scan [thr]    全开 → 逐路读电流 → 按阈值判定是否接入（默认 10 mA）
  *   pwr raw <p> <c> <v>  直接调用任意能力（调试用）
+ *   pwr list          8 条能力；1.7 的只读索引 6=U13故障 7=外部ADC 8=在位 9=命令态 10=满轨 11=健康
  */
 #ifndef AXK_POWER_CLI_H
 #define AXK_POWER_CLI_H
