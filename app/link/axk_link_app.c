@@ -80,13 +80,14 @@ static bool s_axk_lock_ready;
 /**
  * @brief 取链路互斥（shell 命令用，等最多 1 s）
  *
- * @return void
+ * @return bool true = 已持有；false = 超时/未创建（调用方不得 unlock）
  */
-static void axk_link_lock(void)
+static bool axk_link_lock(void)
 {
-    if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_lock != NULL)) {
-        (void)g_axk_osal->mutex_lock(&s_axk_lock, 1000U);
+    if ((!s_axk_lock_ready) || (g_axk_osal == NULL) || (g_axk_osal->mutex_lock == NULL)) {
+        return false;
     }
+    return (g_axk_osal->mutex_lock(&s_axk_lock, 1000U) == AXK_OK);
 }
 
 /**
@@ -448,21 +449,31 @@ static void axk_link_stat_snap(const axk_link_stats_t *st, axk_link_stat_snap_t 
     snap->rx_xfers_ok = st->rx_xfers_ok;
 }
 
+/** @brief 一个自测用例的参数 */
+typedef struct {
+    const char *name;       /**< 用例名（打印用） */
+    uint16_t xfer_id;       /**< 传输 id */
+    uint32_t total_len;     /**< 载荷总字节数 */
+    const uint8_t *literal; /**< 非空 = 用字面载荷（T3 "hello"） */
+    uint32_t min_kbps;      /**< 要求的最低吞吐（KB/s），0 = 不检查 */
+    uint32_t max_ms;        /**< 允许的最大耗时（毫秒），0 = 不检查 */
+} axk_link_case_cfg_t;
+
 /**
  * @brief 跑一个自测用例：begin → send → end → 等结算 → 核对
  *
- * @param[in] name      用例名（打印用）
- * @param[in] xfer_id   传输 id
- * @param[in] total_len 载荷总字节数
- * @param[in] literal   非空 = 用字面载荷（T3 "hello"）
- * @param[in] min_kbps  要求的最低吞吐（KB/s），0 = 不检查
- * @param[in] max_ms    允许的最大耗时（毫秒），0 = 不检查
+ * @param[in] cfg 用例参数
  * @return int32_t AXK_OK 通过；AXK_ERROR 失败
- * @note  吞吐/耗时用 now_us 算（64 位）；时钟不可用时不做吞吐判定但会打印 0。
+ * @note  吞吐/耗时用 now_us 算（64 位）；时钟不可用时吞吐为 0（M1 用例会因此失败）。
  */
-static int32_t axk_link_run_case(const char *name, uint16_t xfer_id, uint32_t total_len,
-                                 const uint8_t *literal, uint32_t min_kbps, uint32_t max_ms)
+static int32_t axk_link_run_case(const axk_link_case_cfg_t *cfg)
 {
+    const char *name = cfg->name;
+    uint16_t xfer_id = cfg->xfer_id;
+    uint32_t total_len = cfg->total_len;
+    const uint8_t *literal = cfg->literal;
+    uint32_t min_kbps = cfg->min_kbps;
+    uint32_t max_ms = cfg->max_ms;
     const axk_link_stats_t *st = axk_link_stats_get(&s_axk_link);
     axk_link_stat_snap_t before;
     uint32_t sent = 0U;
@@ -529,6 +540,8 @@ static int32_t axk_link_run_case(const char *name, uint16_t xfer_id, uint32_t to
         kbps = (uint32_t)(((uint64_t)total_len * 1000000U) / (1024U * elapsed_us));
     }
 
+    s_axk_test.tx_crc ^= 0xFFFFFFFFU;
+    s_axk_test.rx_crc ^= 0xFFFFFFFFU;
     ok = s_axk_test.xfer_done && (s_axk_test.reason == AXK_LINK_XFER_OK) &&
          (s_axk_test.got_len == total_len) && (s_axk_test.got_blks == blocks) &&
          (s_axk_test.mismatch == 0U) && (s_axk_test.blk_errors == 0U) &&
@@ -627,28 +640,30 @@ int32_t axk_link_app_selftest(uint32_t kb)
         AXK_LOGE("[link] selftest: loopback 已关闭（先 link loopback on）");
         return AXK_ERROR;
     }
-    axk_link_lock();
+    if (!axk_link_lock()) {
+        AXK_LOGE("[link] selftest: 取互斥失败（poll 或其它命令正在用）");
+        return AXK_ERROR;
+    }
 
     if (kb != 0U) {
-        ret = axk_link_run_case("custom", 0x5A00U, kb * 1024U, NULL, 0U, 0U);
+        const axk_link_case_cfg_t custom = { "custom", 0x5A00U, kb * 1024U, NULL, 0U, 0U };
+
+        ret = axk_link_run_case(&custom);
     } else {
         static const uint8_t s_hello[5] = { 'h', 'e', 'l', 'l', 'o' };
+        static const axk_link_case_cfg_t cases[] = {
+            { "T2-empty", 0x5A02U, 0U, NULL, 0U, 0U },
+            { "T3-small", 0x5A03U, 5U, s_hello, 0U, 0U },
+            { "T4-cross", 0x5A04U, 200U, NULL, 0U, 0U },
+            { "T5-200k", 0x5A05U, 200U * 1024U, NULL, 0U, 30000U },
+            { "T6-wrap", 0x5A06U, 300U * 1024U, NULL, 0U, 0U },
+            { "M1-1000blk", 0x5A07U, 1024U * 1024U, NULL, 1024U, 0U },
+        };
 
-        ret = axk_link_run_case("T2-empty", 0x5A02U, 0U, NULL, 0U, 0U);
-        if (axk_link_run_case("T3-small", 0x5A03U, 5U, s_hello, 0U, 0U) != AXK_OK) {
-            ret = AXK_ERROR;
-        }
-        if (axk_link_run_case("T4-cross", 0x5A04U, 200U, NULL, 0U, 0U) != AXK_OK) {
-            ret = AXK_ERROR;
-        }
-        if (axk_link_run_case("T5-200k", 0x5A05U, 200U * 1024U, NULL, 0U, 30000U) != AXK_OK) {
-            ret = AXK_ERROR;
-        }
-        if (axk_link_run_case("T6-wrap", 0x5A06U, 300U * 1024U, NULL, 0U, 0U) != AXK_OK) {
-            ret = AXK_ERROR;
-        }
-        if (axk_link_run_case("M1-1000blk", 0x5A07U, 1024U * 1024U, NULL, 1024U, 0U) != AXK_OK) {
-            ret = AXK_ERROR;
+        for (uint32_t i = 0U; i < (sizeof(cases) / sizeof(cases[0])); i++) {
+            if (axk_link_run_case(&cases[i]) != AXK_OK) {
+                ret = AXK_ERROR;
+            }
         }
     }
     axk_link_unlock();
@@ -715,19 +730,25 @@ static int cmd_link(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "reset") == 0) {
-        axk_link_lock();
-        (void)axk_link_reset(&s_axk_link);
-        axk_link_loop_clear();
-        axk_link_unlock();
-        AXK_LOGI("link reset done（统计保留）");
+        if (axk_link_lock()) {
+            (void)axk_link_reset(&s_axk_link);
+            axk_link_loop_clear();
+            axk_link_unlock();
+            AXK_LOGI("link reset done（统计保留）");
+        } else {
+            AXK_LOGE("link reset: 取互斥失败");
+        }
         return 0;
     }
 
     if ((strcmp(argv[1], "loopback") == 0) && (argc >= 3)) {
-        axk_link_lock();
-        s_axk_loop_on = (strcmp(argv[2], "on") == 0);
-        axk_link_unlock();
-        AXK_LOGI("link loopback %s", s_axk_loop_on ? "on" : "off");
+        if (axk_link_lock()) {
+            s_axk_loop_on = (strcmp(argv[2], "on") == 0);
+            axk_link_unlock();
+            AXK_LOGI("link loopback %s", s_axk_loop_on ? "on" : "off");
+        } else {
+            AXK_LOGE("link loopback: 取互斥失败");
+        }
         return 0;
     }
 
