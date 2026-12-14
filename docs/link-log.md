@@ -19,3 +19,4 @@
 | 2026-12-14 18:10 | M0+M1 | Standards 评审 R3 | FAIL | — | run_case 6 参数（规范 >5 用结构体）；顺带指出 lock 返回值被丢弃 |
 | 2026-12-14 18:10 | M0+M1 | Spec 评审 R3 | **PASS** | — | 实机证据仍 pending（硬件阻塞），其余 M0/M1 实现满足计划 |
 | 2026-12-14 18:20 | M0+M1 | 修复提交 | — | — | 3cf05ff：用例参数改 axk_link_case_cfg_t、lock 返回 bool 并检查、CRC32 最终异或 |
+| 2026-12-14 18:25 | M0+M1 | Standards 评审 R4 | **PASS** | — | gate commit 3cf05ff；剩余仅 judgement 项（cmd_link 取锁失败仍返回 0，shell 惯例） |
