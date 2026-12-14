@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "shell.h"
@@ -77,10 +78,18 @@ static uint8_t s_axk_test_tx[AXK_LINK_SELFTEST_CHUNK];
 static axk_mutex_t s_axk_lock;
 /** @brief 互斥是否已创建 */
 static bool s_axk_lock_ready;
-/** @brief 后端：0 = 回环，1 = AXK_CHAN_HOST（USB-CDC） */
-static uint8_t s_axk_backend;
+/** @brief 后端类型 */
+typedef enum {
+    AXK_LINK_BACKEND_LOOP = 0, /**< 板内回环（M1） */
+    AXK_LINK_BACKEND_HOST = 1  /**< 上位机通道 AXK_CHAN_HOST（USB-CDC，M2b） */
+} axk_link_backend_t;
+
+/** @brief 后端选择 */
+static axk_link_backend_t s_axk_backend;
+/** @brief 主机后端每轮主循环最多 poll 的次数（每次取 ≤256 B，8 轮≈2 KB） */
+#define AXK_LINK_HOST_POLL_ROUNDS 64U
 /** @brief 主机通道接收累计（M2b：每次结算后清零） */
-static uint32_t s_axk_rx_bytes;
+
 static uint32_t s_axk_rx_blocks;
 static uint32_t s_axk_rx_crc;
 
@@ -242,6 +251,20 @@ static int32_t axk_loop_recv(void *ctx, uint8_t *buf, uint16_t len)
 }
 
 /**
+ * @brief 是否元数据块（块号 1、13 字节、magic/版本）
+ *
+ * @param[in] blk  块号
+ * @param[in] data 载荷
+ * @param[in] len  载荷长度
+ * @return bool true = 元数据块
+ */
+static bool axk_link_is_meta_block(uint8_t blk, const uint8_t *data, uint16_t len)
+{
+    return (blk == 1U) && (len == AXK_LINK_XFER_HDR_LEN) && (data[0] == AXK_LINK_XFER_MAGIC0) &&
+           (data[1] == AXK_LINK_XFER_MAGIC1) && (data[2] == AXK_LINK_XFER_VER);
+}
+
+/**
  * @brief 收到校验通过的块：自测时核对块号并逐字节比对
  *
  * @param[in] ctx 上下文（未使用）
@@ -257,20 +280,16 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
         return;
     }
     /* 元数据块：块号 1、13 字节、magic/版本（只在传输开头出现一次） */
-    if ((blk == 1U) && (len == AXK_LINK_XFER_HDR_LEN) && (data[0] == AXK_LINK_XFER_MAGIC0) &&
-        (data[1] == AXK_LINK_XFER_MAGIC1) && (data[2] == AXK_LINK_XFER_VER)) {
+    if (axk_link_is_meta_block(blk, data, len)) {
         return;
     }
     if (!s_axk_test.testing) {
-        s_axk_rx_bytes += (uint32_t)len;
         s_axk_rx_blocks++;
         s_axk_rx_crc = axk_link_crc32(data, (uint32_t)len, s_axk_rx_crc);
         return;
     }
     /* 元数据块：块号 1、13 字节、magic/版本（只在传输开头出现一次） */
-    if ((s_axk_test.data_blocks == 0U) && (blk == 1U) && (len == AXK_LINK_XFER_HDR_LEN) &&
-        (data[0] == AXK_LINK_XFER_MAGIC0) && (data[1] == AXK_LINK_XFER_MAGIC1) &&
-        (data[2] == AXK_LINK_XFER_VER)) {
+    if ((s_axk_test.data_blocks == 0U) && axk_link_is_meta_block(blk, data, len)) {
         return;
     }
     if (blk != s_axk_test.expect_blk) {
@@ -310,11 +329,32 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
 {
     (void)ctx;
     if (!s_axk_test.testing) {
+        char line[96];
+        int n = snprintf(line, sizeof(line),
+                         "AXKLINK id=0x%04x reason=%d len=%u blks=%u ok=%u crc=%08x\r\n",
+                         (unsigned)xfer_id, (int)reason, (unsigned)got_len,
+                         (unsigned)(s_axk_rx_blocks & 0xFFFFU),
+                         (reason == AXK_LINK_XFER_OK) ? 1U : 0U,
+                         (unsigned)(s_axk_rx_crc ^ 0xFFFFFFFFU));
+
         AXK_LOGI("[link] xfer id=0x%04x reason=%d len=%u blks=%u ok=%u crc=%08x",
                  (unsigned)xfer_id, (int)reason, (unsigned)got_len,
                  (unsigned)(s_axk_rx_blocks & 0xFFFFU), (reason == AXK_LINK_XFER_OK) ? 1U : 0U,
                  (unsigned)(s_axk_rx_crc ^ 0xFFFFFFFFU));
-        s_axk_rx_bytes = 0U;
+        /* M2b 摘要：只看设备日志需要串口；走 HOST 通道回一行文本，PC 工具可直接断言 */
+        if ((n > 0) && (g_axk_port != NULL) && (g_axk_port->chan_send != NULL)) {
+            uint32_t off = 0U;
+            uint32_t left = (uint32_t)n;
+
+            for (uint32_t tries = 0U; (left > 0U) && (tries < 200U); tries++) {
+                int32_t w = g_axk_port->chan_send((uint8_t)AXK_CHAN_HOST, (const uint8_t *)line + off,
+                                                  (uint16_t)left);
+                if (w > 0) {
+                    off += (uint32_t)w;
+                    left -= (uint32_t)w;
+                }
+            }
+        }
         s_axk_rx_blocks = 0U;
         s_axk_rx_crc = 0xFFFFFFFFU;
         return;
@@ -400,6 +440,64 @@ static const axk_link_ops_t s_axk_loop_ops = {
     .close = axk_loop_close,
     .send = axk_loop_send,
     .recv = axk_loop_recv,
+};
+
+/**
+ * @brief 统一后端 open：按 s_axk_backend 分发
+ *
+ * @param[in] ctx 上下文
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+static int32_t axk_ops_open(void *ctx)
+{
+    return (s_axk_backend == AXK_LINK_BACKEND_HOST) ? axk_host_open(ctx) : axk_loop_open(ctx);
+}
+
+/**
+ * @brief 统一后端 close：按 s_axk_backend 分发
+ *
+ * @param[in] ctx 上下文
+ * @return int32_t AXK_OK 成功
+ */
+static int32_t axk_ops_close(void *ctx)
+{
+    return (s_axk_backend == AXK_LINK_BACKEND_HOST) ? axk_host_close(ctx) : axk_loop_close(ctx);
+}
+
+/**
+ * @brief 统一后端 send：按 s_axk_backend 分发
+ *
+ * @param[in] ctx 上下文
+ * @param[in] buf 数据
+ * @param[in] len 长度
+ * @return int32_t 实际写入字节数；<0 失败
+ */
+static int32_t axk_ops_send(void *ctx, const uint8_t *buf, uint16_t len)
+{
+    return (s_axk_backend == AXK_LINK_BACKEND_HOST) ? axk_host_send(ctx, buf, len)
+                                                    : axk_loop_send(ctx, buf, len);
+}
+
+/**
+ * @brief 统一后端 recv：按 s_axk_backend 分发
+ *
+ * @param[in] ctx 上下文
+ * @param[out] buf 目标缓冲
+ * @param[in] len 最大长度
+ * @return int32_t 实际读取字节数；0 = 暂无数据；<0 失败
+ */
+static int32_t axk_ops_recv(void *ctx, uint8_t *buf, uint16_t len)
+{
+    return (s_axk_backend == AXK_LINK_BACKEND_HOST) ? axk_host_recv(ctx, buf, len)
+                                                    : axk_loop_recv(ctx, buf, len);
+}
+
+/** @brief 统一后端契约（切换后端只改 s_axk_backend，不重新 init，统计保持单调） */
+static const axk_link_ops_t s_axk_ops = {
+    .open = axk_ops_open,
+    .close = axk_ops_close,
+    .send = axk_ops_send,
+    .recv = axk_ops_recv,
 };
 
 /**
@@ -676,6 +774,8 @@ static int32_t axk_link_run_case(const axk_link_case_cfg_t *cfg)
  *
  * @return int32_t AXK_OK 成功；AXK_ERROR 失败
  */
+static int32_t axk_link_poll_task(void *arg);
+
 int32_t axk_link_app_init(void)
 {
     int32_t ret;
@@ -688,14 +788,14 @@ int32_t axk_link_app_init(void)
     if ((g_axk_osal != NULL) && (g_axk_osal->mutex_create != NULL)) {
         s_axk_lock_ready = (g_axk_osal->mutex_create(&s_axk_lock, "axk_link") == AXK_OK);
     }
-    ret = axk_link_init(&s_axk_link, &s_axk_loop_ops, NULL,
+    s_axk_backend = AXK_LINK_BACKEND_LOOP;
+    ret = axk_link_init(&s_axk_link, &s_axk_ops, NULL,
                         axk_link_on_block, NULL, NULL, NULL);
     if (ret != AXK_OK) {
         AXK_LOGE("[link] init failed ret=%d", (int)ret);
         return AXK_ERROR;
     }
-    s_axk_backend = 0U;
-    s_axk_rx_bytes = 0U;
+    s_axk_backend = AXK_LINK_BACKEND_LOOP;
     s_axk_rx_blocks = 0U;
     s_axk_rx_crc = 0xFFFFFFFFU;
     if (axk_link_set_xfer_sink(&s_axk_link, axk_link_on_xfer, NULL) != AXK_OK) {
@@ -707,7 +807,17 @@ int32_t axk_link_app_init(void)
         AXK_LOGE("[link] open failed ret=%d", (int)ret);
         return AXK_ERROR;
     }
-    AXK_LOGI("[link] ready (ops=loop)");
+    /* 启动上位机通道的 USB-CDC（经平台契约 chan_open，app 不直接碰 board/USB 实现） */
+    if ((g_axk_port != NULL) && (g_axk_port->chan_open != NULL)) {
+        (void)g_axk_port->chan_open((uint8_t)AXK_CHAN_HOST, 0U);
+    }
+    AXK_LOGI("[link] ready (ops=loop, backend=loop)");
+    if ((g_axk_osal != NULL) && (g_axk_osal->task_create != NULL)) {
+        int32_t tret = g_axk_osal->task_create(axk_link_poll_task, NULL, "axk_link", 2048U,
+                                               AXK_PRIO_NORM);
+
+        AXK_LOGI("[link] poll task %s", (tret == AXK_OK) ? "ok" : "FAIL");
+    }
     return AXK_OK;
 }
 
@@ -719,33 +829,53 @@ int32_t axk_link_app_init(void)
  */
 int32_t axk_link_app_set_backend(uint8_t use_host)
 {
-    const axk_link_ops_t *ops = (use_host != 0U) ? &s_axk_host_ops : &s_axk_loop_ops;
+    axk_link_backend_t want = (use_host != 0U) ? AXK_LINK_BACKEND_HOST : AXK_LINK_BACKEND_LOOP;
+    axk_link_backend_t old = s_axk_backend;
     int32_t ret;
 
     if (!axk_link_lock()) {
         return AXK_ERROR;
     }
-    (void)axk_link_reset(&s_axk_link);
+    if (want == old) {
+        axk_link_unlock();
+        return AXK_OK;
+    }
+    s_axk_backend = want;
     axk_link_loop_clear();
-    s_axk_rx_bytes = 0U;
     s_axk_rx_blocks = 0U;
     s_axk_rx_crc = 0xFFFFFFFFU;
-    ret = axk_link_init(&s_axk_link, ops, NULL, axk_link_on_block, NULL, NULL, NULL);
-    if (ret == AXK_OK) {
-        ret = axk_link_set_xfer_sink(&s_axk_link, axk_link_on_xfer, NULL);
-    }
-    if (ret == AXK_OK) {
-        ret = axk_link_open(&s_axk_link);
-    }
-    if (ret == AXK_OK) {
-        s_axk_backend = (use_host != 0U) ? 1U : 0U;
-        AXK_LOGI("link backend %s", (use_host != 0U) ? "host (AXK_CHAN_HOST)" : "loop");
-    } else {
-        AXK_LOGE("link backend switch failed ret=%d", (int)ret);
+    (void)axk_link_close(&s_axk_link);
+    (void)axk_link_reset(&s_axk_link);
+    ret = axk_link_open(&s_axk_link);
+    if (ret != AXK_OK) {
+        s_axk_backend = old;
+        (void)axk_link_open(&s_axk_link);
+        AXK_LOGE("link backend switch failed ret=%d（已回退）", (int)ret);
         ret = AXK_ERROR;
+    } else {
+        AXK_LOGI("link backend %s", (want == AXK_LINK_BACKEND_HOST) ? "host (AXK_CHAN_HOST)" : "loop");
     }
     axk_link_unlock();
     return ret;
+}
+
+/**
+ * @brief 轮询任务：主机后端 2 ms 一次，避免主循环 50 ms 节奏下 RX 环被 620 KB/s 打满
+ *
+ * @param[in] arg 未使用
+ * @return int32_t 不会返回
+ */
+static int32_t axk_link_poll_task(void *arg)
+{
+    (void)arg;
+    AXK_LOGI("[link] poll task running");
+    for (;;) {
+        axk_link_app_poll();
+        if ((g_axk_osal != NULL) && (g_axk_osal->task_delay != NULL)) {
+            g_axk_osal->task_delay(2U);
+        }
+    }
+    return 0;
 }
 
 /**
@@ -761,13 +891,23 @@ void axk_link_app_poll(void)
         }
     }
     if (!s_axk_test.testing) {
-        if (s_axk_backend == 1U) {
-            for (uint32_t i = 0U; i < 64U; i++) {
+        if (s_axk_backend == AXK_LINK_BACKEND_HOST) {
+            bool link_err = false;
+
+            for (uint32_t i = 0U; i < AXK_LINK_HOST_POLL_ROUNDS; i++) {
                 if (axk_link_poll(&s_axk_link, axk_link_now_ms()) != AXK_OK) {
+                    link_err = true;
                     break;
                 }
             }
-            (void)axk_link_tick(&s_axk_link, axk_link_now_ms());
+            if (link_err) {
+                /* 断连/读失败：丢弃半帧与块号状态（统计保留），重连后重新 begin */
+                (void)axk_link_reset(&s_axk_link);
+                s_axk_rx_blocks = 0U;
+                s_axk_rx_crc = 0xFFFFFFFFU;
+            } else {
+                (void)axk_link_tick(&s_axk_link, axk_link_now_ms());
+            }
         } else {
             axk_link_pump();
         }
@@ -865,7 +1005,7 @@ static int cmd_link(int argc, char **argv)
 
     if (strcmp(argv[1], "info") == 0) {
         AXK_LOGI("link backend=%s loopback=%s testing=%s loop_drop=%u",
-                 (s_axk_backend == 1U) ? "host" : "loop",
+                 (s_axk_backend == AXK_LINK_BACKEND_HOST) ? "host" : "loop",
                  s_axk_loop_on ? "on" : "off", s_axk_test.testing ? "on" : "off",
                  (unsigned)s_axk_loop_drop);
         return 0;

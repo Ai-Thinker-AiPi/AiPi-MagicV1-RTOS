@@ -24,3 +24,7 @@
 | 2026-12-14 18:50 | M2a | USB-CDC 枚举（serial 设备名录） | PASS | — | usbipd: ffff:0002「USB 串行设备 (COM9)」；串口设备名出现 → 枚举成功（产品串 AiPi-MagicV1 HOST） |
 | 2026-12-14 18:55 | M2a | CDC 回环 100 KB（新脚本 cdc_echo_test） | PASS | 620 KB/s，match=True，0 丢字节 | 设备侧 echo on；读侧线程并行读 |
 | 2026-12-14 19:00 | M2b | PC 工具发向量 A/B/C 到 COM9，CH340 看结算 | **ALL PASS** | — | hello: id=7 len=5 blks=1 ok=1 crc=3610a686；empty: id=0xb len=0 ok=1 crc=0；cross: id=0x1234 len=200 blks=2 ok=1 crc=ed086180 |
+| 2026-12-14 19:10 | M2a/M2b | 首轮双轨评审（Standards R1 / Spec R1） | FAIL | — | Standards：app 直调 board、ISR 拷贝 >64B、命名 aipi_os_*、单字母变量、include 分组、临界区注释；Spec：M2a 拔插/10min/Linux 未测、T14 断连未清环、T16 未验证可能丢字节、send 缺摘要、后端切换丢统计 |
+| 2026-12-14 19:20 | M2a/M2b | 修复：chunk=64、改名 axk_usb_cdc_*、互斥/环重入、断开清环、poll 任务 2 ms、摘要回传、发送节流 | — | — | 另修复 tx_kick 竞态（读下标在 write 后推进导致同包双发+下溢持续发 0，实测 1.35 MB/s 零流） |
+| 2026-12-14 19:30 | M2a/M2b | 复测：echo 100 KB / 向量 A·B·C 摘要 / 200 KB / 复位×5 重枚举 | **PASS** | echo 664 KB/s；200 KB 1.33 s | 摘要求证：hello/empty/cross 与 expect_crc 一致；200 KB reason=0 ok=1；5 次复位 5 次 present False→True |
+| 2026-12-14 19:35 | M2a | 10 min 空闲稳定 | 待下轮 | — | 设备保持上电；下轮先查 COM9 仍在 + 发一帧 hello 摘要 |

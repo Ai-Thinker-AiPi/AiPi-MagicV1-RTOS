@@ -18,14 +18,14 @@
  *
  * @return int32_t AXK_OK 成功（或已初始化）；AXK_ERROR 失败
  */
-int32_t aipi_os_usb_cdc_init(void);
+int32_t axk_usb_cdc_init(void);
 
 /**
  * @brief 上位机是否已配置（主机完成枚举）
  *
  * @return bool true = 已配置可收发
  */
-bool aipi_os_usb_cdc_ready(void);
+bool axk_usb_cdc_ready(void);
 
 /**
  * @brief 向主机发送（写入 TX 环，允许短写）
@@ -34,7 +34,7 @@ bool aipi_os_usb_cdc_ready(void);
  * @param[in] len 字节数
  * @return int32_t 实际写入字节数（0 = TX 环满/未就绪）；AXK_ERROR 参数非法
  */
-int32_t aipi_os_usb_cdc_send(const uint8_t *buf, uint16_t len);
+int32_t axk_usb_cdc_send(const uint8_t *buf, uint16_t len);
 
 /**
  * @brief 从主机接收（非阻塞，从 RX 环取）
@@ -43,7 +43,7 @@ int32_t aipi_os_usb_cdc_send(const uint8_t *buf, uint16_t len);
  * @param[in]  len 最多读取字节数
  * @return int32_t 实际读取字节数（0 = 暂无数据）；AXK_ERROR 参数非法
  */
-int32_t aipi_os_usb_cdc_recv(uint8_t *buf, uint16_t len);
+int32_t axk_usb_cdc_recv(uint8_t *buf, uint16_t len);
 
 /**
  * @brief 是否开启设备侧回环（把收到的字节原样发回；M2a 验收用）
@@ -51,7 +51,7 @@ int32_t aipi_os_usb_cdc_recv(uint8_t *buf, uint16_t len);
  * @param[in] on true = 开
  * @return void
  */
-void aipi_os_usb_cdc_set_echo(bool on);
+void axk_usb_cdc_set_echo(bool on);
 
 /**
  * @brief 读统计（诊断用）
@@ -61,6 +61,13 @@ void aipi_os_usb_cdc_set_echo(bool on);
  * @param[out] drop RX 环满丢弃字节数，可为空
  * @return void
  */
-void aipi_os_usb_cdc_stats(uint32_t *rx, uint32_t *tx, uint32_t *drop);
+void axk_usb_cdc_stats(uint32_t *rx, uint32_t *tx, uint32_t *drop);
+
+/**
+ * @brief 读连接纪元：每次 USB 复位/断开都会 +1（T14 断连时重置链路用）
+ *
+ * @return uint32_t 纪元计数
+ */
+uint32_t axk_usb_cdc_epoch(void);
 
 #endif /* AIPI_OS_USB_CDC_H */

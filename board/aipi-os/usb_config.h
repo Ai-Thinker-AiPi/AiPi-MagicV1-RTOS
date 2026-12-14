@@ -1,6 +1,8 @@
 /**
  * @file    usb_config.h
  * @brief   CherryUSB 配置（产品侧）：上位机通道 USB-CDC 用
+ * @author  Ai-Thinker AiPi 团队
+ * @date    2026-12-14
  *
  * 与 SDK 的 usb_app/usb_config.h 同一套裁剪：诊断输出关掉（不能借正在建的 CDC 打日志），
  * BL618DG 走 USB2.0 HS。D+ = IO40 / D- = IO41（见 board_gpio.c 的 board_usb_gpio_init）。

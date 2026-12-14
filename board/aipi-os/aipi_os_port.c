@@ -197,7 +197,7 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
         return AXK_OK;
     }
     if (chan == (uint8_t)AXK_CHAN_HOST) {
-        return aipi_os_usb_cdc_init();
+        return axk_usb_cdc_init();
     }
     if (chan != (uint8_t)AXK_CHAN_PLUGIN) {
         return AXK_ERROR;
@@ -253,7 +253,10 @@ static int32_t axk_port_chan_open(uint8_t chan, uint32_t baud)
 static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len)
 {
     if (chan == (uint8_t)AXK_CHAN_HOST) {
-        return aipi_os_usb_cdc_send(buf, len);
+        if (!axk_usb_cdc_ready()) {
+            return AXK_ERROR;
+        }
+        return axk_usb_cdc_send(buf, len);
     }
 
     if ((buf == NULL) || (len == 0U)) {
@@ -322,7 +325,10 @@ static int32_t axk_port_chan_recv(uint8_t chan, uint8_t *buf, uint16_t len)
     int ret;
 
     if (chan == (uint8_t)AXK_CHAN_HOST) {
-        return aipi_os_usb_cdc_recv(buf, len);
+        if (!axk_usb_cdc_ready()) {
+            return AXK_ERROR; /* 未连接/已断开：链路错误而非"暂无数据" */
+        }
+        return axk_usb_cdc_recv(buf, len);
     }
 
     if ((buf == NULL) || (len == 0U)) {

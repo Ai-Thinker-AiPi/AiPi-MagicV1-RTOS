@@ -11,6 +11,7 @@ import binascii
 import os
 import re
 import sys
+import time
 
 SOH = 0x01
 STX = 0x02
@@ -274,16 +275,51 @@ def cmd_send(args):
     if xfer_id is None:
         xfer_id = {"empty": 11, "hello": 7, "cross": 0x1234}.get(args.cases, 1)
     out = encode(payload, xfer_id)
+    expect_crc = binascii.crc32(payload) & 0xFFFFFFFF
     ser = serial.Serial(args.port, args.baud, timeout=args.timeout)
+    ok = False
     try:
         ser.dtr = True
         ser.rts = True
-        ser.write(out)
-        ser.flush()
-        print(f"sent {len(out)} bytes (payload {len(payload)}, id={xfer_id}) -> {args.port}")
+        # 主机侧节流：设备 RX 环只有 8 KB，一次 write 206 KB 会把环瞬间打满（实测 drop 189 KB）。
+        # 按 1 KB 分包发、每包让出 2 ms：200 KB 约多花 0.4 s，设备轮询任务能跟上。
+        for start in range(0, len(out), args.pace_bytes):
+            ser.write(out[start:start + args.pace_bytes])
+            ser.flush()
+            if args.pace_bytes < len(out):
+                time.sleep(args.pace_delay)
+        # 等设备摘要（AXKLINK ... 一行文本，由设备在传输结算后经同一 CDC 发回）
+        buf = b""
+        end = time.time() + args.wait
+        m = None
+        while time.time() < end:
+            chunk = ser.read(256)
+            if chunk:
+                buf += chunk
+                m = re.search(rb"AXKLINK id=0x([0-9A-Fa-f]+) reason=(\d+) len=(\d+) blks=(\d+) "
+                              rb"ok=(\d+) crc=([0-9A-Fa-f]+)", buf)
+                if m is not None:
+                    break
+            else:
+                time.sleep(0.01)
+        if m is None:
+            print(f"sent {len(out)} bytes (payload {len(payload)}, id={xfer_id}) -> {args.port} | "
+                  f"NO DIGEST (tail={buf[-80:]!r})")
+        else:
+            got_id = int(m.group(1), 16)
+            reason = int(m.group(2))
+            got_len = int(m.group(3))
+            got_blks = int(m.group(4))
+            got_ok = int(m.group(5))
+            got_crc = int(m.group(6), 16)
+            ok = (got_ok == 1) and (reason == 0) and (got_len == len(payload)) and \
+                 (got_id == xfer_id) and (got_crc == expect_crc)
+            print(f"sent {len(out)} bytes -> {args.port} | digest id=0x{got_id:04x} reason={reason} "
+                  f"len={got_len} blks={got_blks} ok={got_ok} crc={got_crc:08x} "
+                  f"expect_crc={expect_crc:08x} -> {'PASS' if ok else 'FAIL'}")
     finally:
         ser.close()
-    return 0
+    return 0 if ok else 1
 
 def main():
     ap = argparse.ArgumentParser()
@@ -301,6 +337,9 @@ def main():
     snd.add_argument("--file", default=None)
     snd.add_argument("--hex", default=None)
     snd.add_argument("--case", dest="cases", default=None)
+    snd.add_argument("--wait", type=float, default=8.0, help="等设备摘要的超时（秒）")
+    snd.add_argument("--pace-bytes", type=int, default=1024, help="每包节流字节数")
+    snd.add_argument("--pace-delay", type=float, default=0.002, help="每包之间的等待（秒）")
     dec = sub.add_parser("decode")
     dec.add_argument("--file", required=True)
     args = ap.parse_args()

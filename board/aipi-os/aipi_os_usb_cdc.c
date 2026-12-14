@@ -49,6 +49,8 @@
 #endif
 /** @brief 配置描述符长度 */
 #define AXK_CDC_CONFIG_SIZE (9U + CDC_ACM_DESCRIPTOR_LEN)
+/** @brief 每次端点传输的字节数上限（ISR 内单次拷贝 ≤64 B，符合中断规范） */
+#define AXK_CDC_XFER_CHUNK  64U
 /** @brief RX/TX 环大小（2 的幂） */
 #define AXK_CDC_RX_RING     8192U
 #define AXK_CDC_TX_RING     8192U
@@ -99,6 +101,8 @@ static volatile uint32_t s_axk_cdc_rx_wr;
 /** @brief TX 读/写下标 */
 static volatile uint32_t s_axk_cdc_tx_rd;
 static volatile uint32_t s_axk_cdc_tx_wr;
+/** @brief 连接纪元：每次 USB 复位/断开 +1 */
+static volatile uint32_t s_axk_cdc_epoch;
 /** @brief 统计 */
 static volatile uint32_t s_axk_cdc_rx_bytes;
 static volatile uint32_t s_axk_cdc_tx_bytes;
@@ -183,14 +187,14 @@ static const struct usb_descriptor s_axk_cdc_descriptor = {
 static uint32_t axk_cdc_rx_push_locked(const uint8_t *data, uint32_t len)
 {
     uint32_t free_space = AXK_CDC_RX_RING - (s_axk_cdc_rx_wr - s_axk_cdc_rx_rd);
-    uint32_t n = (len < free_space) ? len : free_space;
+    uint32_t push_cnt = (len < free_space) ? len : free_space;
 
-    for (uint32_t i = 0U; i < n; i++) {
+    for (uint32_t i = 0U; i < push_cnt; i++) {
         s_axk_cdc_rx_ring[(s_axk_cdc_rx_wr + i) & AXK_CDC_RX_MASK] = data[i];
     }
-    s_axk_cdc_rx_wr += n;
-    s_axk_cdc_rx_drop += (len - n);
-    return n;
+    s_axk_cdc_rx_wr += push_cnt;
+    s_axk_cdc_rx_drop += (len - push_cnt);
+    return push_cnt;
 }
 
 /**
@@ -202,16 +206,17 @@ static uint32_t axk_cdc_rx_push_locked(const uint8_t *data, uint32_t len)
  */
 static uint32_t axk_cdc_tx_push(const uint8_t *data, uint32_t len)
 {
+    /* 临界区：TX 环可能被 USB 中断回调同时推进，字节读写必须关中断保护 */
     uintptr_t flags = bflb_irq_save();
     uint32_t free_space = AXK_CDC_TX_RING - (s_axk_cdc_tx_wr - s_axk_cdc_tx_rd);
-    uint32_t n = (len < free_space) ? len : free_space;
+    uint32_t push_cnt = (len < free_space) ? len : free_space;
 
-    for (uint32_t i = 0U; i < n; i++) {
+    for (uint32_t i = 0U; i < push_cnt; i++) {
         s_axk_cdc_tx_ring[(s_axk_cdc_tx_wr + i) & AXK_CDC_TX_MASK] = data[i];
     }
-    s_axk_cdc_tx_wr += n;
+    s_axk_cdc_tx_wr += push_cnt;
     bflb_irq_restore(flags);
-    return n;
+    return push_cnt;
 }
 
 /**
@@ -223,31 +228,48 @@ static void axk_cdc_tx_kick(void)
 {
     uintptr_t flags;
     uint32_t avail;
-    uint32_t n;
+    uint32_t chunk;
+    bool busy;
 
-    if ((!s_axk_cdc_ready) || s_axk_cdc_tx_busy) {
+    /* 临界区：busy 由任务（send）和 USB 中断（in_cb/out_cb）双方读写 */
+    flags = bflb_irq_save();
+    busy = s_axk_cdc_tx_busy;
+    s_axk_cdc_tx_busy = true;
+    bflb_irq_restore(flags);
+    if ((!s_axk_cdc_ready) || busy) {
+        if (!busy) {
+            s_axk_cdc_tx_busy = false;
+        }
         return;
     }
+
+    /* 临界区：取包 + 推进读下标必须原子完成。
+     * 不能等 usbd_ep_start_write 之后再推进：HS 下 IN 完成中断可能在启动后立刻到达，
+     * in_cb 会重入 tx_kick 把同一包再发一遍，读下标双倍推进导致 wr-rd 下溢 →
+     * 设备从此持续发零字节（实测 1.35 MB/s 的 0）。 */
     flags = bflb_irq_save();
     avail = s_axk_cdc_tx_wr - s_axk_cdc_tx_rd;
-    n = (avail > AXK_CDC_MPS) ? AXK_CDC_MPS : avail;
-    for (uint32_t i = 0U; i < n; i++) {
+    chunk = (avail > AXK_CDC_XFER_CHUNK) ? AXK_CDC_XFER_CHUNK : avail;
+    for (uint32_t i = 0U; i < chunk; i++) {
         s_axk_cdc_in_buf[i] = s_axk_cdc_tx_ring[(s_axk_cdc_tx_rd + i) & AXK_CDC_TX_MASK];
     }
+    s_axk_cdc_tx_rd += chunk;
+    s_axk_cdc_tx_bytes += chunk;
     bflb_irq_restore(flags);
 
-    if (n == 0U) {
-        return;
-    }
-    s_axk_cdc_tx_busy = true;
-    if (usbd_ep_start_write(AXK_CDC_BUS_ID, AXK_CDC_IN_EP, s_axk_cdc_in_buf, n) != 0) {
+    if (chunk == 0U) {
         s_axk_cdc_tx_busy = false;
         return;
     }
-    flags = bflb_irq_save();
-    s_axk_cdc_tx_rd += n;
-    bflb_irq_restore(flags);
-    s_axk_cdc_tx_bytes += n;
+    if (usbd_ep_start_write(AXK_CDC_BUS_ID, AXK_CDC_IN_EP, s_axk_cdc_in_buf, chunk) != 0) {
+        /* 启动失败：回滚读下标，下次重试同一包 */
+        flags = bflb_irq_save();
+        s_axk_cdc_tx_rd -= chunk;
+        s_axk_cdc_tx_bytes -= chunk;
+        bflb_irq_restore(flags);
+        s_axk_cdc_tx_busy = false;
+        return;
+    }
 }
 
 /**
@@ -268,11 +290,19 @@ static void axk_cdc_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
         return;
     }
     if ((nbytes != 0U) && ((nbytes % AXK_CDC_MPS) == 0U)) {
-        /* 整包发送要补 ZLP，否则主机可能认为还有后续 */
-        (void)usbd_ep_start_write(AXK_CDC_BUS_ID, AXK_CDC_IN_EP, NULL, 0U);
+        /* 整包发送要补 ZLP，否则主机可能认为还有后续；此时仍算 busy。
+         * ZLP 也启动失败时必须清 busy，否则 TX 永久卡死。 */
+        if (usbd_ep_start_write(AXK_CDC_BUS_ID, AXK_CDC_IN_EP, NULL, 0U) != 0) {
+            s_axk_cdc_tx_busy = false;
+        }
         return;
     }
-    s_axk_cdc_tx_busy = false;
+    /* 临界区：清 busy，随后 kick 会在锁内重新置位 */
+    {
+        uintptr_t flags = bflb_irq_save();
+        s_axk_cdc_tx_busy = false;
+        bflb_irq_restore(flags);
+    }
     axk_cdc_tx_kick();
 }
 
@@ -287,24 +317,25 @@ static void axk_cdc_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 static void axk_cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     uintptr_t flags;
-    uint32_t n = (nbytes > AXK_CDC_MPS) ? AXK_CDC_MPS : nbytes;
+    uint32_t recv_len = (nbytes > AXK_CDC_XFER_CHUNK) ? AXK_CDC_XFER_CHUNK : nbytes;
 
     (void)busid;
     (void)ep;
     if (!s_axk_cdc_ready) {
         return;
     }
-    if (n != 0U) {
+    if (recv_len != 0U) {
+        /* 临界区：与任务侧 recv 的读下标推进互斥 */
         flags = bflb_irq_save();
-        (void)axk_cdc_rx_push_locked(s_axk_cdc_out_buf, n);
+        (void)axk_cdc_rx_push_locked(s_axk_cdc_out_buf, recv_len);
+        s_axk_cdc_rx_bytes += recv_len;
         bflb_irq_restore(flags);
-        s_axk_cdc_rx_bytes += n;
         if (s_axk_cdc_echo) {
-            (void)axk_cdc_tx_push(s_axk_cdc_out_buf, n);
+            (void)axk_cdc_tx_push(s_axk_cdc_out_buf, recv_len);
             axk_cdc_tx_kick();
         }
     }
-    (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_MPS);
+    (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
 }
 
 /**
@@ -319,13 +350,30 @@ static void axk_cdc_event_cb(uint8_t busid, uint8_t event)
     (void)busid;
     switch (event) {
     case USBD_EVENT_CONFIGURED:
-    case USBD_EVENT_RESUME:
         s_axk_cdc_ready = true;
         s_axk_cdc_tx_busy = false;
-        (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_MPS);
+        (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
+        break;
+    case USBD_EVENT_RESUME:
+        /* 挂起后恢复不重新 arm OUT：SDK usb_console 的用法是只在 CONFIGURED 时 arm，
+         * 恢复后 OUT 传输仍在，重复 arm 会导致双读 */
         break;
     case USBD_EVENT_RESET:
     case USBD_EVENT_DISCONNECTED:
+        s_axk_cdc_ready = false;
+        s_axk_cdc_tx_busy = false;
+        /* T14：断连/复位后旧环数据属于上一个连接，必须丢弃，避免下次连接串包 */
+        {
+            uintptr_t flags = bflb_irq_save();
+
+            s_axk_cdc_rx_rd = 0U;
+            s_axk_cdc_rx_wr = 0U;
+            s_axk_cdc_tx_rd = 0U;
+            s_axk_cdc_tx_wr = 0U;
+            s_axk_cdc_epoch++;
+            bflb_irq_restore(flags);
+        }
+        break;
     case USBD_EVENT_SUSPEND:
         s_axk_cdc_ready = false;
         s_axk_cdc_tx_busy = false;
@@ -350,7 +398,7 @@ static struct usbd_endpoint s_axk_cdc_in_ep = {
  *
  * @return int32_t AXK_OK 成功（或已初始化）；AXK_ERROR 失败
  */
-int32_t aipi_os_usb_cdc_init(void)
+int32_t axk_usb_cdc_init(void)
 {
     int ret;
 
@@ -392,7 +440,7 @@ int32_t aipi_os_usb_cdc_init(void)
  *
  * @return bool true = 已配置可收发
  */
-bool aipi_os_usb_cdc_ready(void)
+bool axk_usb_cdc_ready(void)
 {
     return s_axk_cdc_ready;
 }
@@ -404,9 +452,14 @@ bool aipi_os_usb_cdc_ready(void)
  * @param[in] len 字节数
  * @return int32_t 实际写入字节数（0 = TX 环满/未就绪）；AXK_ERROR 参数非法
  */
-int32_t aipi_os_usb_cdc_send(const uint8_t *buf, uint16_t len)
+uint32_t axk_usb_cdc_epoch(void)
 {
-    uint32_t n;
+    return s_axk_cdc_epoch;
+}
+
+int32_t axk_usb_cdc_send(const uint8_t *buf, uint16_t len)
+{
+    uint32_t send_cnt;
 
     if (len == 0U) {
         return 0;
@@ -415,11 +468,11 @@ int32_t aipi_os_usb_cdc_send(const uint8_t *buf, uint16_t len)
         return AXK_ERROR;
     }
     if (!s_axk_cdc_ready) {
-        return 0;
+        return AXK_ERROR;
     }
-    n = axk_cdc_tx_push(buf, (uint32_t)len);
+    send_cnt = axk_cdc_tx_push(buf, (uint32_t)len);
     axk_cdc_tx_kick();
-    return (int32_t)n;
+    return (int32_t)send_cnt;
 }
 
 /**
@@ -429,11 +482,11 @@ int32_t aipi_os_usb_cdc_send(const uint8_t *buf, uint16_t len)
  * @param[in]  len 最多读取字节数
  * @return int32_t 实际读取字节数（0 = 暂无数据）；AXK_ERROR 参数非法
  */
-int32_t aipi_os_usb_cdc_recv(uint8_t *buf, uint16_t len)
+int32_t axk_usb_cdc_recv(uint8_t *buf, uint16_t len)
 {
     uintptr_t flags;
     uint32_t avail;
-    uint32_t n;
+    uint32_t recv_cnt;
 
     if (len == 0U) {
         return 0;
@@ -441,15 +494,16 @@ int32_t aipi_os_usb_cdc_recv(uint8_t *buf, uint16_t len)
     if (buf == NULL) {
         return AXK_ERROR;
     }
+    /* 临界区：与 USB OUT 回调写入 RX 环/写下标互斥 */
     flags = bflb_irq_save();
     avail = s_axk_cdc_rx_wr - s_axk_cdc_rx_rd;
-    n = (avail < (uint32_t)len) ? avail : (uint32_t)len;
-    for (uint32_t i = 0U; i < n; i++) {
+    recv_cnt = (avail < (uint32_t)len) ? avail : (uint32_t)len;
+    for (uint32_t i = 0U; i < recv_cnt; i++) {
         buf[i] = s_axk_cdc_rx_ring[(s_axk_cdc_rx_rd + i) & AXK_CDC_RX_MASK];
     }
-    s_axk_cdc_rx_rd += n;
+    s_axk_cdc_rx_rd += recv_cnt;
     bflb_irq_restore(flags);
-    return (int32_t)n;
+    return (int32_t)recv_cnt;
 }
 
 /**
@@ -458,7 +512,7 @@ int32_t aipi_os_usb_cdc_recv(uint8_t *buf, uint16_t len)
  * @param[in] on true = 开
  * @return void
  */
-void aipi_os_usb_cdc_set_echo(bool on)
+void axk_usb_cdc_set_echo(bool on)
 {
     s_axk_cdc_echo = on;
 }
@@ -471,7 +525,7 @@ void aipi_os_usb_cdc_set_echo(bool on)
  * @param[out] drop RX 环满丢弃字节数，可为空
  * @return void
  */
-void aipi_os_usb_cdc_stats(uint32_t *rx, uint32_t *tx, uint32_t *drop)
+void axk_usb_cdc_stats(uint32_t *rx, uint32_t *tx, uint32_t *drop)
 {
     if (rx != NULL) {
         *rx = s_axk_cdc_rx_bytes;
@@ -502,19 +556,19 @@ static int cmd_usbcdc(int argc, char **argv)
         uint32_t tx = 0U;
         uint32_t drop = 0U;
 
-        aipi_os_usb_cdc_stats(&rx, &tx, &drop);
+        axk_usb_cdc_stats(&rx, &tx, &drop);
         AXK_LOGI("usbcdc ready=%d echo=%d tx_busy=%d rx=%u tx=%u drop=%u",
                  s_axk_cdc_ready ? 1 : 0, s_axk_cdc_echo ? 1 : 0, s_axk_cdc_tx_busy ? 1 : 0,
                  (unsigned)rx, (unsigned)tx, (unsigned)drop);
         return 0;
     }
     if ((strcmp(argv[1], "echo") == 0) && (argc >= 3)) {
-        aipi_os_usb_cdc_set_echo(strcmp(argv[2], "on") == 0);
+        axk_usb_cdc_set_echo(strcmp(argv[2], "on") == 0);
         AXK_LOGI("usbcdc echo %s", s_axk_cdc_echo ? "on" : "off");
         return 0;
     }
     if (strcmp(argv[1], "init") == 0) {
-        (void)aipi_os_usb_cdc_init();
+        (void)axk_usb_cdc_init();
         return 0;
     }
     AXK_LOGI("unknown: usbcdc %s", argv[1]);
