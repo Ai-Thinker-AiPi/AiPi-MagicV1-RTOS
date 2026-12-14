@@ -110,25 +110,25 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         return;
     }
 
-    /* 唤醒优先：刚有触摸 → 立刻回亮（用黑幕淡出，200 ms 内完成） */
+    /* 唤醒优先：刚有触摸 → 立刻回亮（用黑幕淡出，200 ms 内完成）。
+     * 关键：DIM（半暗）与 OFF/SLEEP（全暗）都必须把黑幕淡出到 0。旧实现里 DIM 走
+     * else 分支只写了面板亮度（s_bl_level 本来就是 BRIGHT，apply 直接短路），
+     * 黑幕仍停在 178 → 触摸后屏幕一直半暗；而且 68ec1b7 起唤醒路径不应写 DCS。 */
     if (idle < AXK_BL_WAKE_MS) {
-        bool was_dark = (s_bl_state >= AXK_BL_STATE_OFF);
-
         if (s_bl_state == AXK_BL_STATE_SLEEP) {
             (void)axk_lcd_panel_reenable();
             AXK_LOGI("[bl] wake from sleep");
         }
-        if (was_dark) {
-            /* 不再写亮度：直接黑幕 255 → 0 淡出，观感是从黑缓缓亮起 */
+        /* 半暗、全暗，或正在渐暗途中（state 仍 ACTIVE 但 target 已是 DIM）都要回亮 */
+        if ((s_bl_state != AXK_BL_STATE_ACTIVE) || (s_bl_target_state != AXK_BL_STATE_ACTIVE)) {
             s_bl_target_state = AXK_BL_STATE_ACTIVE;
             s_bl_state = AXK_BL_STATE_ACTIVE;
-            axk_bl_fade_start((s_fade_opa != 0U) ? s_fade_opa : 255U, 0U);
-            AXK_LOGI("[bl] wake fade-in (%ums)", (unsigned)AXK_BL_FADE_MS);
-        } else {
-            s_bl_target_state = AXK_BL_STATE_ACTIVE;
-            s_bl_state = AXK_BL_STATE_ACTIVE;
-            axk_bl_apply(AXK_BL_BRIGHT);
-            axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS);
+            if (s_fade_opa != 0U) {
+                axk_bl_fade_start(s_fade_opa, 0U);
+                AXK_LOGI("[bl] wake fade-in (%ums)", (unsigned)AXK_BL_FADE_MS);
+            } else {
+                axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS);
+            }
         }
         return;
     }
@@ -201,8 +201,9 @@ static int cmd_bl(int argc, char **argv)
     if (strcmp(argv[1], "status") == 0) {
         static const char *const names[] = { "active", "dim", "off", "sleep" };
 
-        AXK_LOGI("bl: level=%u auto=%s idle=%ums state=%s", (unsigned)s_bl_level, s_bl_auto ? "on" : "off",
-                 (unsigned)axk_touch_idle_ms(), names[(uint32_t)s_bl_state & 3U]);
+        AXK_LOGI("bl: level=%u auto=%s idle=%ums state=%s opa=%u", (unsigned)s_bl_level,
+                 s_bl_auto ? "on" : "off", (unsigned)axk_touch_idle_ms(),
+                 names[(uint32_t)s_bl_state & 3U], (unsigned)s_fade_opa);
         return 0;
     }
 
@@ -336,6 +337,8 @@ static void axk_bl_fade_start(uint16_t from, uint16_t to)
         return;
     }
 
+    /* 若上一次渐变（如正在渐暗）还没结束，先删掉它，避免两个动画抢同一个黑幕 */
+    (void)lv_anim_delete(obj, axk_bl_fade_exec);
     axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS); /* 动画期间用高刷，避免台阶 */
 
     lv_anim_init(&a);
