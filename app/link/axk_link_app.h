@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 /**
- * @brief 初始化上位机链路（绑定回环后端）
+ * @brief 初始化上位机链路：回环后端 + 启动 USB-CDC 通道 + 2 ms 轮询任务（主循环也会驱动）
  *
  * @return int32_t 返回码
  *              - AXK_OK: 成功
