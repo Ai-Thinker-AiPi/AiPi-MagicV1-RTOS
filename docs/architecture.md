@@ -57,7 +57,7 @@ SDK 板级初始化（时钟、堆、控制台）
 ## 五、红线
 
 1. 内核库不含 `main`；入口由本仓 `app/main.c` 提供。
-2. `app/` 只调 `axk_*` 接口，不直接调 `bflb_*`；`bflb_*` 只允许出现在 `board/magicv1/`（及后续 `board/drivers/`）。
+2. `app/` 只调 `axk_*` 接口，不直接调 `bflb_*`/USB SDK；`bflb_*` 只允许出现在 `board/magicv1/`、`board/aipi-os/`（平台适配）及后续 `board/drivers/`。
 3. 不得在本仓修改内核行为（改 `.a` 等于分叉），需要新能力提回 `AiPi-OS` 发版。
 4. 中断里只填环形缓冲，单次不超过 50 微秒；重活交给任务。
 5. 轻档禁止动态内存分配，所有对象静态分配、上限确定。

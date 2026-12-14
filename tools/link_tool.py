@@ -324,7 +324,7 @@ def cmd_send(args):
         f[-1] ^= 0x5A
         frames[idx] = bytes(f)
     elif args.fault == "drop":
-        # 删掉第二帧数据块 → 块号缺口（GAP）
+        # 删掉中间一帧数据块（保留前后块）→ 块号缺口 → 结算 GAP、rx_xfer_gaps+1
         if len(frames) > 3:
             del frames[2]
     elif args.fault == "burst":

@@ -94,6 +94,8 @@ static volatile bool s_axk_cdc_echo;
 static bool s_axk_cdc_inited;
 /** @brief RX 环满导致的暂停：不再 arm OUT，主机侧被 NAK 形成背压 */
 static volatile bool s_axk_cdc_rx_paused;
+/** @brief OUT 是否已 arm（任务与 ISR 都可能 arm，用它防重复 arm） */
+static volatile bool s_axk_cdc_rx_armed;
 
 /** @brief RX 环 */
 static uint8_t s_axk_cdc_rx_ring[AXK_CDC_RX_RING];
@@ -321,16 +323,24 @@ static void axk_cdc_rx_arm(void)
     if (!s_axk_cdc_ready) {
         return;
     }
+    /* 临界区：任务（recv 解除暂停）与 ISR（out_cb 续 arm）都可能调用，
+     * 用 rx_armed 保证一次只 arm 一个 OUT 传输。 */
     flags = bflb_irq_save();
+    if (s_axk_cdc_rx_armed) {
+        bflb_irq_restore(flags);
+        return;
+    }
     free_space = AXK_CDC_RX_RING - (s_axk_cdc_rx_wr - s_axk_cdc_rx_rd);
-    bflb_irq_restore(flags);
     if (free_space < AXK_CDC_XFER_CHUNK) {
-        /* 先保证环里装得下下一包再 arm：这样 OUT 完成时不可能因为环满丢字节，
+        /* 先保证环里装得下下一包再 arm：这样 OUT 完成时不会因环满丢字节，
          * 期间主机的 OUT 被 NAK，形成端到端反压。 */
         s_axk_cdc_rx_paused = true;
+        bflb_irq_restore(flags);
         return;
     }
     s_axk_cdc_rx_paused = false;
+    s_axk_cdc_rx_armed = true;
+    bflb_irq_restore(flags);
     (void)usbd_ep_start_read(AXK_CDC_BUS_ID, AXK_CDC_OUT_EP, s_axk_cdc_out_buf, AXK_CDC_XFER_CHUNK);
 }
 
@@ -350,6 +360,7 @@ static void axk_cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 
     (void)busid;
     (void)ep;
+    s_axk_cdc_rx_armed = false;
     if (!s_axk_cdc_ready) {
         return;
     }
@@ -358,8 +369,8 @@ static void axk_cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
         free_space = AXK_CDC_RX_RING - (s_axk_cdc_rx_wr - s_axk_cdc_rx_rd);
         bflb_irq_restore(flags);
         if (free_space < recv_len) {
-            /* 环不够就整包暂停：不 arm OUT → 主机后续 OUT 被 NAK，usbser 反压到应用层，
-             * 保证不丢字节（消费者的 recv 会腾出空间后恢复 arm）。 */
+            /* 预留策略下不可达（arm 前已确保 space>=MPS）；保底：暂停并丢弃本包，
+             * 避免写越界破坏环，等消费者腾空间后由 recv 恢复 arm。 */
             s_axk_cdc_rx_paused = true;
             return;
         }

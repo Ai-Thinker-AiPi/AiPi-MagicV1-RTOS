@@ -88,6 +88,17 @@ typedef enum {
 static axk_link_backend_t s_axk_backend;
 /** @brief 主机后端每次 poll 最多调用 axk_link_poll 的次数（每次取 ≤256 B，64 次≈16 KB） */
 #define AXK_LINK_HOST_POLL_ROUNDS 64U
+/** @brief 主机后端：是否处于一次传输中（控制命令只在空闲时接受） */
+static bool s_axk_host_xfer_active;
+/** @brief 主机后端：最近一次收到字节的毫秒时刻 */
+static uint32_t s_axk_host_last_rx_ms;
+/** @brief T15：设备→主机批量发送剩余字节/短写次数/已发序号 */
+static uint32_t s_axk_bulk_remain;
+static uint32_t s_axk_bulk_short;
+static uint32_t s_axk_bulk_seq;
+
+static uint32_t axk_link_now_ms(void);
+
 /** @brief 主机通道接收累计（M2b：每次结算后清零） */
 
 static uint32_t s_axk_rx_blocks;
@@ -279,6 +290,9 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
     if ((data == NULL) && (len > 0U)) {
         return;
     }
+    if (!s_axk_test.testing) {
+        s_axk_host_xfer_active = true;
+    }
     /* 元数据块：块号 1、13 字节、magic/版本（只在传输开头出现一次） */
     if (axk_link_is_meta_block(blk, data, len)) {
         return;
@@ -351,12 +365,12 @@ static void axk_link_host_reply_stats(void)
     }
     line_len = snprintf(line, sizeof(line),
                         "AXKSTATS crc_err=%u blk_err=%u desync=%u short=%u gaps=%u eot=%u "
-                        "xfers_ok=%u xfers_bad=%u rx_blk=%u\r\n",
+                        "xfers_ok=%u xfers_bad=%u rx_blk=%u bulk_short=%u\r\n",
                         (unsigned)st->rx_crc_err, (unsigned)st->rx_blk_err,
                         (unsigned)st->rx_desync_bytes, (unsigned)st->rx_short_events,
                         (unsigned)st->rx_xfer_gaps, (unsigned)st->rx_eot,
                         (unsigned)st->rx_xfers_ok, (unsigned)st->rx_xfers_bad,
-                        (unsigned)st->rx_blocks);
+                        (unsigned)st->rx_blocks, (unsigned)s_axk_bulk_short);
     if (line_len > 0) {
         axk_link_host_send_text(line, (uint32_t)line_len);
     }
@@ -370,6 +384,8 @@ static void axk_link_host_reply_stats(void)
 static void axk_link_host_reset_cmd(void)
 {
     (void)axk_link_reset(&s_axk_link);
+    s_axk_host_xfer_active = false;
+    s_axk_host_last_rx_ms = axk_link_now_ms();
     s_axk_rx_blocks = 0U;
     s_axk_rx_crc = 0xFFFFFFFFU;
     axk_link_host_send_text("AXKRST ok\r\n", 11U);
@@ -406,6 +422,8 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
         if (line_len > 0) {
             axk_link_host_send_text(line, (uint32_t)line_len);
         }
+        s_axk_host_xfer_active = false;
+        s_axk_host_last_rx_ms = axk_link_now_ms();
         s_axk_rx_blocks = 0U;
         s_axk_rx_crc = 0xFFFFFFFFU;
         return;
@@ -908,6 +926,8 @@ int32_t axk_link_app_set_backend(uint8_t use_host)
 static int32_t axk_link_poll_task(void *arg)
 {
     (void)arg;
+    /* 有意用 HIGH（架构里"上位机/网=低"是常态建议）：本任务每 2 ms 只做有限次非阻塞搬环，
+     * 用 LOW/NORM 会被显示刷新等长任务饿死，RX 环被填满后主机只能等 NAK，吞吐反而不稳。 */
     AXK_LOGI("[link] poll task running");
     for (;;) {
         axk_link_app_poll();
@@ -947,18 +967,67 @@ void axk_link_app_poll(void)
                 if (got == 0) {
                     break;
                 }
-                /* 测试控制命令（仅在链路空闲时整包到达）：AXK? 查统计 / AXKRST 清空中途状态 */
-                if ((got == 4) && (memcmp(rx_buf, "AXK?", 4) == 0)) {
+                /* 测试控制命令：必须在"空闲"时（无进行中的传输 + 距上次收字节 >100 ms）
+                 * 才识别，避免把真实链路数据里恰好等于命令的 4/6 字节吞掉。 */
+                bool idle = (!s_axk_host_xfer_active) &&
+                            ((axk_link_now_ms() - s_axk_host_last_rx_ms) >= 100U);
+
+                if (idle && (got == 4) && (memcmp(rx_buf, "AXK?", 4) == 0)) {
+                    s_axk_host_last_rx_ms = axk_link_now_ms();
                     axk_link_host_reply_stats();
                     continue;
                 }
-                if ((got == 6) && (memcmp(rx_buf, "AXKRST", 6) == 0)) {
+                if (idle && (got == 6) && (memcmp(rx_buf, "AXKRST", 6) == 0)) {
                     axk_link_host_reset_cmd();
                     continue;
                 }
+                if (idle && (got > 8) && (memcmp(rx_buf, "AXKSEND=", 8) == 0)) {
+                    uint32_t total = 0U;
+
+                    for (int32_t k = 8; k < got; k++) {
+                        if ((rx_buf[k] < (uint8_t)'0') || (rx_buf[k] > (uint8_t)'9')) {
+                            break;
+                        }
+                        total = (total * 10U) + (uint32_t)(rx_buf[k] - (uint8_t)'0');
+                    }
+                    s_axk_bulk_remain = total;
+                    s_axk_bulk_short = 0U;
+                    s_axk_bulk_seq = 0U;
+                    axk_link_host_send_text("AXKSEND start\r\n", 15U);
+                    continue;
+                }
+                s_axk_host_last_rx_ms = axk_link_now_ms();
                 if (axk_link_feed(&s_axk_link, rx_buf, (uint32_t)got, axk_link_now_ms()) != AXK_OK) {
                     link_err = true;
                     break;
+                }
+            }
+            /* T15：设备→主机批量发送；主机不读时 chan_send 短写（0），累计 bulk_short */
+            if ((!link_err) && (s_axk_bulk_remain > 0U) && (g_axk_port != NULL) &&
+                (g_axk_port->chan_send != NULL)) {
+                uint8_t chunk[256];
+                uint32_t want = (s_axk_bulk_remain > sizeof(chunk)) ? (uint32_t)sizeof(chunk)
+                                                                    : s_axk_bulk_remain;
+
+                for (uint32_t k = 0U; k < want; k++) {
+                    chunk[k] = (uint8_t)(s_axk_bulk_seq + k);
+                }
+                int32_t written = g_axk_port->chan_send((uint8_t)AXK_CHAN_HOST, chunk,
+                                                        (uint16_t)want);
+                if (written > 0) {
+                    s_axk_bulk_seq += (uint32_t)written;
+                    s_axk_bulk_remain -= (uint32_t)written;
+                    if (s_axk_bulk_remain == 0U) {
+                        char done[64];
+                        int dl = snprintf(done, sizeof(done), "AXKBULK done short=%u\r\n",
+                                          (unsigned)s_axk_bulk_short);
+
+                        if (dl > 0) {
+                            axk_link_host_send_text(done, (uint32_t)dl);
+                        }
+                    }
+                } else {
+                    s_axk_bulk_short++;
                 }
             }
             if (link_err) {
