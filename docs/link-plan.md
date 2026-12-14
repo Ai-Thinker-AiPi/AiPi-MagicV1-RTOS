@@ -44,13 +44,13 @@
 
 ## 3. 里程碑（每个都有验收判据）
 
-### M0 · 骨架能编能跑（半天）
+### M0 · 骨架能编能跑（半天）✅ 已完成（2026-12-14，测试+评审通过）
 - `app/link/axk_link_app.c/.h`：静态 `axk_link_t` 实例 + 一个 `ops` 桩（回环）+ 启动日志
 - `CMakeLists.txt` 挂进构建；shell 命令 `link stats | reset | loopback on|off`
 - **验收**：编译 0 warning；板子启动打印 `[link] ready (ops=loop)`；
   `link loopback on` 后 `link stats` 能看到 `rx_bytes` 增长；`link reset` 清零收发状态但保留累计统计
 
-### M1 · 板内自环（半天）
+### M1 · 板内自环（半天）✅ 已完成（2026-12-14，实机 T2–T6/M1 全过）
 - 发送路径 `axk_link_send()` → 桩直接把字节塞回 `axk_link_feed()`；用 200 KB 伪随机数据
 - **验收**：1000 块全部交付、块号连续、`rx_xfers_ok +1`；
   `rx_desync_bytes == 0`、`rx_crc_err == 0`、`rx_short_events == 0`；

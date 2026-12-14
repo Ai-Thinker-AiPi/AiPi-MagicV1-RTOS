@@ -498,10 +498,16 @@ static int32_t axk_link_run_case(const axk_link_case_cfg_t *cfg)
     }
 
     while (sent < total_len) {
-        uint32_t chunk = total_len - sent;
+        uint32_t rem = total_len - sent;
+        uint32_t chunk;
 
-        if (chunk > AXK_LINK_SELFTEST_CHUNK) {
-            chunk = AXK_LINK_SELFTEST_CHUNK;
+        /* 关键：axk_link_send 按"本次调用"切块，必须按库自己的块规则喂，
+         * 否则声明的 total_blocks 与实际块数对不上（实测 4096 B/次 → 每调用 4 长+1 短，
+         * 204800 B 变成 250 块 vs 声明 204 块 → 结算 BLK_MISMATCH）。 */
+        if (rem > 882U) {
+            chunk = AXK_LINK_PAYLOAD_LONG;
+        } else {
+            chunk = (rem > AXK_LINK_PAYLOAD_SHORT) ? AXK_LINK_PAYLOAD_SHORT : rem;
         }
         if (literal != NULL) {
             (void)memcpy(s_axk_test_tx, literal + sent, chunk);
