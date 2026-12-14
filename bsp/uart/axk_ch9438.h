@@ -241,13 +241,16 @@ int32_t axk_ch9438_int_level(void);
 int32_t axk_ch9438_sspi_version(uint8_t out[4]);
 
 /**
- * @brief 引脚在位检测：内部上拉/下拉各读一次
+ * @brief 引脚在位检测：内部上拉/下拉各读一次（CS 保持输出高，MISO 探测时临时拉低 CS）
  *
- * @param[in]  pin 引脚号
+ * @param[in]  pin 引脚号（SCK/MISO/MOSI/INT；CS 为本端输出脚，传 CS 直接返回 -1）
  * @param[out] pu  上拉时电平 0/1
  * @param[out] pd  下拉时电平 0/1
  * @return int32_t 0 成功
- * @note pu != pd 表示该脚悬空（外部未接）；两者相同表示有外部驱动/上下拉。
+ *              - -1: 句柄为空、输出指针为空或引脚号不支持
+ * @note pu != pd 只说明该脚没有强驱动源，**不代表未连接**：SCK/MOSI 是芯片输入脚、
+ *       MISO 在 CS 高时三态，高阻是正常状态；判断"连没连上"请用 axk_ch9438_version()
+ *       连读（CLI: ch9438 link）。
  */
 int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd);
 

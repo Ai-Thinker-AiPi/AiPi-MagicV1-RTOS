@@ -128,7 +128,7 @@ static void axk_ch9438_lp_task(void *arg)
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | pins | sspi | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | sleep | recover | lp | alllp | auto");
         return 0;
     }
 
@@ -136,8 +136,8 @@ static int cmd_ch9438(int argc, char **argv)
         axk_ch9438_version_t ver;
         uint8_t cfg = 0U;
 
-        /* 睡眠后必须先唤醒再读，否则读到 0xFF */
-        (void)axk_ch9438_wake();
+        /* 睡眠后必须先唤醒再读，否则读到 0xFF；唤醒结果打出来，避免"命令静默返回" */
+        AXK_LOGI("ch9438 status: wake=%d", (int)axk_ch9438_wake());
         if (axk_ch9438_version(&ver) == 0) {
             AXK_LOGI("ch9438 ver %02x%02x check=%02x", (unsigned)ver.ver1, (unsigned)ver.ver0,
                      (unsigned)ver.check);
@@ -147,6 +147,8 @@ static int cmd_ch9438(int argc, char **argv)
         if (axk_ch9438_reg_read(0x4AU, &cfg) == 0) {
             AXK_LOGI("ch9438 sleep_cfg=0x%02x (mode=%u) auto=%s", (unsigned)cfg, (unsigned)(cfg & 7U),
                      s_ch_auto ? "on" : "off");
+        } else {
+            AXK_LOGW("ch9438 reg 0x4A no response");
         }
         return 0;
     }
@@ -172,21 +174,77 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
+    if (strcmp(argv[1], "link") == 0) {
+        uint32_t total = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 20U;
+        uint32_t ok = 0U;
+        axk_ch9438_version_t ver = { 0U, 0U, 0U };
+
+        if ((total == 0U) || (total > 200U)) {
+            total = 20U;
+        }
+        for (uint32_t i = 0U; i < total; i++) {
+            if (axk_ch9438_version(&ver) == 0) {
+                ok++;
+            }
+        }
+        AXK_LOGI("ch9438 link: %u/%u ok (ver %02x%02x check=%02x)%s", (unsigned)ok, (unsigned)total,
+                 (unsigned)ver.ver1, (unsigned)ver.ver0, (unsigned)ver.check,
+                 (ok == total) ? "" : " —— 有失败，查 Hub 供电/排线");
+        return 0;
+    }
+
     if (strcmp(argv[1], "pins") == 0) {
         static const char *const names[5] = { "CS(IO0)", "SCK(IO1)", "MISO(IO2)", "MOSI(IO3)", "INT(IO4)" };
         static const uint8_t pins[5] = { 0U, 1U, 2U, 3U, 4U };
 
+        /* 判据说明：SCK/MOSI 是芯片输入脚，本身高阻，两次读数不同才正常；
+         * MISO 是芯片输出（CS 高时三态），CS 拉低后两次读数相同才叫连上；
+         * INT 是开漏 + 外部上拉，正常为高。CS 是本端输出脚，不参与探测。 */
         for (uint32_t i = 0U; i < 5U; i++) {
             int32_t pu = -1;
             int32_t pd = -1;
+            const char *verdict = NULL;
 
-            if (axk_ch9438_pin_probe(pins[i], &pu, &pd) == 0) {
-                AXK_LOGI("  %-9s pu=%d pd=%d  %s", names[i], (int)pu, (int)pd,
-                         (pu != pd) ? "FLOATING(未接)" : "connected");
+            if (i == 0U) {
+                AXK_LOGI("  %-9s 跳过（本端输出脚）", names[i]);
+                continue;
+            }
+            if (axk_ch9438_pin_probe(pins[i], &pu, &pd) != 0) {
+                AXK_LOGI("  %-9s 探测失败", names[i]);
+                continue;
+            }
+            if (i == 2U) {
+                verdict = (pu == pd) ? "驱动中·已连接" : "高阻·未接或芯片未上电";
+            } else if (i == 4U) {
+                verdict = (pu != pd) ? "高阻（缺外部上拉）" : ((pu != 0) ? "外部上拉·正常" : "被拉低/短路");
+            } else {
+                verdict = (pu != pd) ? "高阻·输入脚正常" : ((pu != 0) ? "外部上拉" : "外部下拉/短路");
+            }
+            AXK_LOGI("  %-9s pu=%d pd=%d  %s", names[i], (int)pu, (int)pd, verdict);
+        }
+
+        /* 探针改过引脚复用：恢复总线并用"能否读出版本"验收，别让诊断把链路留在坏状态。
+         * 实测探针会让芯片短暂失步，紧接着的第一次读常常失败，必须重试几次再下结论，
+         * 否则会误报"请给 Hub 断电"。 */
+        (void)axk_ch9438_init();
+        (void)axk_ch9438_wake();
+        {
+            axk_ch9438_version_t ver;
+            bool ok = false;
+
+            for (uint32_t i = 0U; i < 10U; i++) {
+                if (axk_ch9438_version(&ver) == 0) {
+                    ok = true;
+                    break;
+                }
+            }
+            if (ok) {
+                AXK_LOGI("ch9438 pins: 总线已恢复，ver %02x%02x", (unsigned)ver.ver1, (unsigned)ver.ver0);
+            } else {
+                AXK_LOGE("ch9438 pins: 总线恢复后芯片无响应（INT=%d），请给 Hub 板断电重上电",
+                         (int)axk_ch9438_int_level());
             }
         }
-        /* 探针把引脚改成了 GPIO 输入，恢复 SPI0 复用 */
-        (void)axk_ch9438_init();
         return 0;
     }
 
@@ -244,7 +302,7 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | pins | sspi | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | sleep | recover | lp | alllp | auto");
     return 0;
 }
 

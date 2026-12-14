@@ -237,6 +237,7 @@ int32_t axk_ch9438_init(void)
                 (void)axk_ch9438_reg_read(AXK_CH9438_REG_CHIP_VER, &v);
                 if (v != 0xFFU) {
                     AXK_LOGI("[ch9438] recovered at %u Hz (try %u)", (unsigned)k_freq[i], (unsigned)t);
+                    bflb_mtimer_delay_ms(2U); /* 等芯片 SPI 稳定，避免紧接着的首次 burst 失败 */
                     return 0;
                 }
             }
@@ -276,26 +277,26 @@ void axk_ch9438_debug_dump(void)
 int32_t axk_ch9438_version(axk_ch9438_version_t *ver)
 {
     uint8_t v[4] = { 0U };
-    uint8_t addr;
 
     if (ver == NULL) {
         return -1;
     }
 
-    (void)addr;
-    axk_ch9438_read_burst(AXK_CH9438_REG_CHIP_VER, v, 4U);
-
-    if (v[3] != 0x7CU) {
-        return -1;
+    /* 必须重试：芯片刚上电或刚被唤醒时，紧接的第一次 burst 常错位
+     * （实测启动阶段第一次读失败、隔 1 ms 再读就正常），只读一次会在开机和
+     * 引脚探针之后误报"芯片无响应"。 */
+    for (uint32_t i = 0U; i < 3U; i++) {
+        axk_ch9438_read_burst(AXK_CH9438_REG_CHIP_VER, v, 4U);
+        if ((v[3] == 0x7CU) && ((uint8_t)(v[0] + v[1]) == v[2])) {
+            ver->ver0 = v[0];
+            ver->ver1 = v[1];
+            ver->check = v[2];
+            return 0;
+        }
+        bflb_mtimer_delay_ms(1U);
     }
-    if ((uint8_t)(v[0] + v[1]) != v[2]) {
-        return -1;
-    }
 
-    ver->ver0 = v[0];
-    ver->ver1 = v[1];
-    ver->check = v[2];
-    return 0;
+    return -1;
 }
 
 int32_t axk_ch9438_reg_read(uint8_t addr, uint8_t *val)
@@ -703,11 +704,10 @@ int32_t axk_ch9438_sspi_version(uint8_t out[4])
     bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_CS);
     bflb_mtimer_delay_us(3U);
 
-    /* 恢复 SPI0 复用，后续仍可用硬件 SPI */
+    /* 软件 SPI 之前把硬件 SPI 关掉了：只恢复引脚复用不够，必须重新 init，
+     * 否则后续所有硬件 SPI 访问都会静默失败。 */
     bflb_spi_deinit(s_ch_spi);
-    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_SCK, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
-    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MISO, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
-    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_MOSI, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    (void)axk_ch9438_init();
 
     return (out[3] == 0x7CU) ? 0 : -1;
 }
@@ -808,11 +808,22 @@ int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd)
     if ((s_ch_gpio == NULL) || (pu == NULL) || (pd == NULL)) {
         return -1;
     }
+    /* CS 是本端输出脚：改成输入就等于把"片选"交给外部电路，测不出连通性还会把芯片卡死 */
+    if ((pin == AXK_CH9438_PIN_CS) || (pin > AXK_CH9438_PIN_INT)) {
+        return -1;
+    }
 
-    /* 内部上拉读一次、内部下拉读一次：
-     * 两次不同 => 该脚悬空（外面没接东西）；
-     * 两次相同且为 1 => 外部上拉或芯片驱动高；
-     * 两次相同且为 0 => 外部下拉/接地/芯片驱动低。 */
+    /* 探针全程把 CS 钉在"输出高"：芯片保持未选中，SCK/MOSI 上的电平变化不会被它当成半条命令。
+     * 实测把 CS 当输入下拉会让芯片卡死，只能给 Hub 板断电恢复。 */
+    bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_CS, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+    bflb_gpio_set(s_ch_gpio, AXK_CH9438_PIN_CS);
+
+    /* MISO 只在 CS 低时由芯片驱动，CS 高时是三态：探它必须先把片选拉低，等 SDO 打开 */
+    if (pin == AXK_CH9438_PIN_MISO) {
+        axk_ch9438_cs(true);
+        bflb_mtimer_delay_us(5U);
+    }
+
     bflb_gpio_init(s_ch_gpio, pin, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_mtimer_delay_us(50U);
     *pu = (int32_t)bflb_gpio_read(s_ch_gpio, pin);
@@ -820,6 +831,11 @@ int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd)
     bflb_gpio_init(s_ch_gpio, pin, GPIO_INPUT | GPIO_PULLDOWN | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_mtimer_delay_us(50U);
     *pd = (int32_t)bflb_gpio_read(s_ch_gpio, pin);
+
+    if (pin == AXK_CH9438_PIN_MISO) {
+        axk_ch9438_cs(false);
+        bflb_mtimer_delay_us(5U);
+    }
 
     return 0;
 }
