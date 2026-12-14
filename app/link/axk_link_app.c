@@ -51,6 +51,9 @@ typedef struct {
     axk_link_xfer_reason_t reason;      /**< 结算结果 */
     uint32_t got_len;                   /**< 结算里的实际长度 */
     uint32_t got_blks;                  /**< 结算里的实际块数 */
+    const uint8_t *lit;                 /**< 非空 = 用字面载荷（T3 的 "hello"） */
+    uint32_t lit_len;                   /**< 字面载荷长度 */
+    uint32_t rx_off;                    /**< 已核对过的载荷偏移 */
 } axk_link_test_t;
 
 /** @brief 链路实例（静态分配，不进堆） */
@@ -69,6 +72,34 @@ static uint32_t s_axk_loop_drop;
 static axk_link_test_t s_axk_test;
 /** @brief 自测发送缓冲（静态分配，不进 shell 任务的 4 KB 栈） */
 static uint8_t s_axk_test_tx[AXK_LINK_SELFTEST_CHUNK];
+/** @brief 链路互斥：boot 任务的 poll 与 shell 命令不能同时动同一个实例 */
+static axk_mutex_t s_axk_lock;
+/** @brief 互斥是否已创建 */
+static bool s_axk_lock_ready;
+
+/**
+ * @brief 取链路互斥（shell 命令用，等最多 1 s）
+ *
+ * @return void
+ */
+static void axk_link_lock(void)
+{
+    if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_lock != NULL)) {
+        (void)g_axk_osal->mutex_lock(&s_axk_lock, 1000U);
+    }
+}
+
+/**
+ * @brief 释放链路互斥
+ *
+ * @return void
+ */
+static void axk_link_unlock(void)
+{
+    if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_unlock != NULL)) {
+        (void)g_axk_osal->mutex_unlock(&s_axk_lock);
+    }
+}
 
 /**
  * @brief 取一次伪随机字节并推进状态（发送/校验两侧用同一个生成器）
@@ -146,7 +177,9 @@ static int32_t axk_loop_close(void *ctx)
  * @param[in] ctx 后端上下文（未使用）
  * @param[in] buf 数据，len>0 时不可为空
  * @param[in] len 字节数
- * @return int32_t 实际写入字节数
+ * @return int32_t 返回值
+ *              - >= 0: 实际写入字节数（允许短写）
+ *              - AXK_ERROR: 参数非法
  * @note 回环关掉时直接丢弃并返回 len（模拟对端不在线）
  */
 static int32_t axk_loop_send(void *ctx, const uint8_t *buf, uint16_t len)
@@ -177,7 +210,10 @@ static int32_t axk_loop_send(void *ctx, const uint8_t *buf, uint16_t len)
  * @param[in] ctx 后端上下文（未使用）
  * @param[out] buf 目标缓冲，len>0 时不可为空
  * @param[in] len 最多读取字节数
- * @return int32_t 实际读取字节数
+ * @return int32_t 返回值
+ *              - 0: 暂无数据
+ *              - > 0: 实际读取字节数
+ *              - AXK_ERROR: 参数非法
  */
 static int32_t axk_loop_recv(void *ctx, uint8_t *buf, uint16_t len)
 {
@@ -215,9 +251,10 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
     if (!s_axk_test.testing) {
         return;
     }
-    /* 元数据块：块号 1、13 字节、magic A9 4C 01（只在传输开头出现一次） */
-    if ((s_axk_test.data_blocks == 0U) && (blk == 1U) && (len == 13U) &&
-        (data[0] == 0xA9U) && (data[1] == 0x4CU) && (data[2] == 0x01U)) {
+    /* 元数据块：块号 1、13 字节、magic/版本（只在传输开头出现一次） */
+    if ((s_axk_test.data_blocks == 0U) && (blk == 1U) && (len == AXK_LINK_XFER_HDR_LEN) &&
+        (data[0] == AXK_LINK_XFER_MAGIC0) && (data[1] == AXK_LINK_XFER_MAGIC1) &&
+        (data[2] == AXK_LINK_XFER_VER)) {
         return;
     }
     if (blk != s_axk_test.expect_blk) {
@@ -226,22 +263,20 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
     s_axk_test.expect_blk = (uint8_t)((blk == 255U) ? 1U : (blk + 1U));
     s_axk_test.data_blocks++;
     for (uint16_t i = 0U; i < len; i++) {
-        if (data[i] != axk_link_rng_next(&s_axk_test.rx_rng)) {
+        uint8_t want;
+
+        if (s_axk_test.lit != NULL) {
+            uint32_t pos = s_axk_test.rx_off + (uint32_t)i;
+            want = (pos < s_axk_test.lit_len) ? s_axk_test.lit[pos] : 0U;
+        } else {
+            want = axk_link_rng_next(&s_axk_test.rx_rng);
+        }
+        if (data[i] != want) {
             s_axk_test.mismatch++;
         }
     }
+    s_axk_test.rx_off += (uint32_t)len;
     s_axk_test.rx_crc = axk_link_crc32(data, (uint32_t)len, s_axk_test.rx_crc);
-}
-
-/**
- * @brief 收到 EOT 回调
- *
- * @param[in] ctx 上下文（未使用）
- * @return void
- */
-static void axk_link_on_eot(void *ctx)
-{
-    (void)ctx;
 }
 
 /**
@@ -287,6 +322,19 @@ static uint32_t axk_link_now_ms(void)
 }
 
 /**
+ * @brief 当前微秒时刻（64 位单调，用于吞吐测量）
+ *
+ * @return uint64_t 微秒
+ */
+static uint64_t axk_link_now_us(void)
+{
+    if ((g_axk_osal == NULL) || (g_axk_osal->now_us == NULL)) {
+        return 0U;
+    }
+    return g_axk_osal->now_us();
+}
+
+/**
  * @brief 泵一次回环：拉取后端字节喂给链路 + 半帧超时检查
  *
  * @return void
@@ -303,16 +351,18 @@ static void axk_link_pump(void)
 }
 
 /**
- * @brief 发一段数据，遇到背压就泵回环后用同一段重试
+ * @brief 背压重试：发/结束返回 AXK_TIMEOUT 时泵回环后用同样参数再试
  *
- * @param[in] data 数据
- * @param[in] len  长度
+ * @param[in] is_end 1 = 调 axk_link_end，0 = 调 axk_link_send
+ * @param[in] data   数据（仅 is_end==0 时使用，可为空）
+ * @param[in] len    长度（仅 is_end==0 时使用）
  * @return int32_t AXK_OK 成功；AXK_ERROR 硬失败或重试超限
  */
-static int32_t axk_link_send_retry(const uint8_t *data, uint32_t len)
+static int32_t axk_link_retry_io(uint8_t is_end, const uint8_t *data, uint32_t len)
 {
     for (uint32_t it = 0U; it < AXK_LINK_SELFTEST_MAX_ITERS; it++) {
-        int32_t ret = axk_link_send(&s_axk_link, data, len);
+        int32_t ret = (is_end != 0U) ? axk_link_end(&s_axk_link)
+                                     : axk_link_send(&s_axk_link, data, len);
 
         if (ret == AXK_OK) {
             return AXK_OK;
@@ -326,24 +376,25 @@ static int32_t axk_link_send_retry(const uint8_t *data, uint32_t len)
 }
 
 /**
- * @brief 结束一次传输（end 也可能因背压返回 AXK_TIMEOUT）
+ * @brief 发一段数据（带背压重试）
  *
- * @return int32_t AXK_OK 成功；AXK_ERROR 硬失败或重试超限
+ * @param[in] data 数据
+ * @param[in] len  长度
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+static int32_t axk_link_send_retry(const uint8_t *data, uint32_t len)
+{
+    return axk_link_retry_io(0U, data, len);
+}
+
+/**
+ * @brief 结束一次传输（带背压重试）
+ *
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
  */
 static int32_t axk_link_end_retry(void)
 {
-    for (uint32_t it = 0U; it < AXK_LINK_SELFTEST_MAX_ITERS; it++) {
-        int32_t ret = axk_link_end(&s_axk_link);
-
-        if (ret == AXK_OK) {
-            return AXK_OK;
-        }
-        if (ret != AXK_TIMEOUT) {
-            return AXK_ERROR;
-        }
-        axk_link_pump();
-    }
-    return AXK_ERROR;
+    return axk_link_retry_io(1U, NULL, 0U);
 }
 
 /**
@@ -366,42 +417,67 @@ static void axk_link_test_reset(uint32_t seed)
     (void)axk_link_reset(&s_axk_link);
 }
 
+/** @brief 用例开始前的统计快照（用来算增量，避免散落一堆局部变量） */
+typedef struct {
+    uint32_t rx_blocks;        /**< 已交付块数 */
+    uint32_t rx_eot;           /**< EOT 次数 */
+    uint32_t rx_crc_err;       /**< CRC 错次数 */
+    uint32_t rx_blk_err;       /**< 块号错次数 */
+    uint32_t rx_desync_bytes;  /**< 重同步丢字节数 */
+    uint32_t rx_short_events;  /**< 半帧事件数 */
+    uint32_t rx_xfer_gaps;     /**< 块号缺口数 */
+    uint32_t rx_xfers_ok;      /**< 收全结算次数 */
+} axk_link_stat_snap_t;
+
+/**
+ * @brief 把当前统计拷进快照
+ *
+ * @param[in]  st   统计指针
+ * @param[out] snap 快照
+ * @return void
+ */
+static void axk_link_stat_snap(const axk_link_stats_t *st, axk_link_stat_snap_t *snap)
+{
+    snap->rx_blocks = st->rx_blocks;
+    snap->rx_eot = st->rx_eot;
+    snap->rx_crc_err = st->rx_crc_err;
+    snap->rx_blk_err = st->rx_blk_err;
+    snap->rx_desync_bytes = st->rx_desync_bytes;
+    snap->rx_short_events = st->rx_short_events;
+    snap->rx_xfer_gaps = st->rx_xfer_gaps;
+    snap->rx_xfers_ok = st->rx_xfers_ok;
+}
+
 /**
  * @brief 跑一个自测用例：begin → send → end → 等结算 → 核对
  *
  * @param[in] name      用例名（打印用）
  * @param[in] xfer_id   传输 id
  * @param[in] total_len 载荷总字节数
+ * @param[in] literal   非空 = 用字面载荷（T3 "hello"）
+ * @param[in] min_kbps  要求的最低吞吐（KB/s），0 = 不检查
+ * @param[in] max_ms    允许的最大耗时（毫秒），0 = 不检查
  * @return int32_t AXK_OK 通过；AXK_ERROR 失败
+ * @note  吞吐/耗时用 now_us 算（64 位）；时钟不可用时不做吞吐判定但会打印 0。
  */
-static int32_t axk_link_run_case(const char *name, uint16_t xfer_id, uint32_t total_len)
+static int32_t axk_link_run_case(const char *name, uint16_t xfer_id, uint32_t total_len,
+                                 const uint8_t *literal, uint32_t min_kbps, uint32_t max_ms)
 {
     const axk_link_stats_t *st = axk_link_stats_get(&s_axk_link);
-    uint32_t blk_ok0;
-    uint32_t xok0;
-    uint32_t crc_err0;
-    uint32_t blk_err0;
-    uint32_t desync0;
-    uint32_t short0;
-    uint32_t gaps0;
-    uint32_t eot0;
+    axk_link_stat_snap_t before;
     uint32_t sent = 0U;
-    uint32_t t0 = axk_link_now_ms();
-    uint32_t elapsed;
+    uint64_t t0_us = axk_link_now_us();
+    uint64_t elapsed_us;
+    uint32_t elapsed_ms;
     uint32_t blocks;
     uint32_t kbps;
     bool ok;
     int32_t ret;
 
     axk_link_test_reset(0xA5A5A5A5U ^ (total_len * 2654435761U));
-    blk_ok0 = st->rx_blocks;
-    xok0 = st->rx_xfers_ok;
-    crc_err0 = st->rx_crc_err;
-    blk_err0 = st->rx_blk_err;
-    desync0 = st->rx_desync_bytes;
-    short0 = st->rx_short_events;
-    gaps0 = st->rx_xfer_gaps;
-    eot0 = st->rx_eot;
+    s_axk_test.lit = literal;
+    s_axk_test.lit_len = total_len;
+    axk_link_stat_snap(st, &before);
 
     ret = axk_link_begin(&s_axk_link, xfer_id, total_len);
     if (ret != AXK_OK) {
@@ -416,8 +492,12 @@ static int32_t axk_link_run_case(const char *name, uint16_t xfer_id, uint32_t to
         if (chunk > AXK_LINK_SELFTEST_CHUNK) {
             chunk = AXK_LINK_SELFTEST_CHUNK;
         }
-        for (uint32_t i = 0U; i < chunk; i++) {
-            s_axk_test_tx[i] = axk_link_rng_next(&s_axk_test.tx_rng);
+        if (literal != NULL) {
+            (void)memcpy(s_axk_test_tx, literal + sent, chunk);
+        } else {
+            for (uint32_t i = 0U; i < chunk; i++) {
+                s_axk_test_tx[i] = axk_link_rng_next(&s_axk_test.tx_rng);
+            }
         }
         s_axk_test.tx_crc = axk_link_crc32(s_axk_test_tx, chunk, s_axk_test.tx_crc);
         if (axk_link_send_retry(s_axk_test_tx, chunk) != AXK_OK) {
@@ -440,31 +520,42 @@ static int32_t axk_link_run_case(const char *name, uint16_t xfer_id, uint32_t to
     }
     s_axk_test.testing = false;
 
-    elapsed = axk_link_now_ms() - t0;
+    elapsed_us = axk_link_now_us() - t0_us;
+    elapsed_ms = (uint32_t)(elapsed_us / 1000U);
     blocks = (uint32_t)axk_link_count_blocks(total_len);
-    if (elapsed == 0U) {
-        kbps = (total_len / 1024U) * 1000U;
+    if (elapsed_us == 0U) {
+        kbps = 0U;
     } else {
-        kbps = ((total_len / 1024U) * 1000U) / elapsed;
+        kbps = (uint32_t)(((uint64_t)total_len * 1000000U) / (1024U * elapsed_us));
     }
 
     ok = s_axk_test.xfer_done && (s_axk_test.reason == AXK_LINK_XFER_OK) &&
          (s_axk_test.got_len == total_len) && (s_axk_test.got_blks == blocks) &&
          (s_axk_test.mismatch == 0U) && (s_axk_test.blk_errors == 0U) &&
          (s_axk_test.tx_crc == s_axk_test.rx_crc) &&
-         ((st->rx_xfers_ok - xok0) == 1U) && (st->rx_crc_err == crc_err0) &&
-         (st->rx_blk_err == blk_err0) && (st->rx_desync_bytes == desync0) &&
-         (st->rx_short_events == short0) && (st->rx_xfer_gaps == gaps0) &&
-         (st->rx_eot == (eot0 + 1U)) &&
-         ((st->rx_blocks - blk_ok0) >= s_axk_test.data_blocks);
+         ((st->rx_xfers_ok - before.rx_xfers_ok) == 1U) &&
+         (st->rx_crc_err == before.rx_crc_err) && (st->rx_blk_err == before.rx_blk_err) &&
+         (st->rx_desync_bytes == before.rx_desync_bytes) &&
+         (st->rx_short_events == before.rx_short_events) &&
+         (st->rx_xfer_gaps == before.rx_xfer_gaps) && (st->rx_eot == (before.rx_eot + 1U)) &&
+         ((st->rx_blocks - before.rx_blocks) >= s_axk_test.data_blocks);
+    if (ok && (min_kbps != 0U) && (kbps < min_kbps)) {
+        ok = false;
+    }
+    if (ok && (max_ms != 0U) && (elapsed_ms > max_ms)) {
+        ok = false;
+    }
 
-    AXK_LOGI("[link] %s %s len=%u/%u blks=%u/%u mismatch=%u blk_err=%u reason=%d desync=%u crc_err=%u short=%u gaps=%u %uKB/%ums=%uKB/s",
+    AXK_LOGI("[link] %s %s len=%u/%u blks=%u/%u mismatch=%u blk_err=%u reason=%d desync=%u "
+             "crc_err=%u short=%u gaps=%u %uKB/%ums=%uKB/s",
              name, ok ? "PASS" : "FAIL", (unsigned)s_axk_test.got_len, (unsigned)total_len,
              (unsigned)s_axk_test.got_blks, (unsigned)blocks, (unsigned)s_axk_test.mismatch,
              (unsigned)s_axk_test.blk_errors, (int)s_axk_test.reason,
-             (unsigned)(st->rx_desync_bytes - desync0), (unsigned)(st->rx_crc_err - crc_err0),
-             (unsigned)(st->rx_short_events - short0), (unsigned)(st->rx_xfer_gaps - gaps0),
-             (unsigned)(total_len / 1024U), (unsigned)elapsed, (unsigned)kbps);
+             (unsigned)(st->rx_desync_bytes - before.rx_desync_bytes),
+             (unsigned)(st->rx_crc_err - before.rx_crc_err),
+             (unsigned)(st->rx_short_events - before.rx_short_events),
+             (unsigned)(st->rx_xfer_gaps - before.rx_xfer_gaps),
+             (unsigned)(total_len / 1024U), (unsigned)elapsed_ms, (unsigned)kbps);
     return ok ? AXK_OK : AXK_ERROR;
 }
 
@@ -482,8 +573,11 @@ int32_t axk_link_app_init(void)
     s_axk_loop_on = true;
     (void)memset(&s_axk_test, 0, sizeof(s_axk_test));
 
+    if ((g_axk_osal != NULL) && (g_axk_osal->mutex_create != NULL)) {
+        s_axk_lock_ready = (g_axk_osal->mutex_create(&s_axk_lock, "axk_link") == AXK_OK);
+    }
     ret = axk_link_init(&s_axk_link, &s_axk_loop_ops, NULL,
-                        axk_link_on_block, axk_link_on_eot, NULL, NULL);
+                        axk_link_on_block, NULL, NULL, NULL);
     if (ret != AXK_OK) {
         AXK_LOGE("[link] init failed ret=%d", (int)ret);
         return AXK_ERROR;
@@ -492,7 +586,11 @@ int32_t axk_link_app_init(void)
         AXK_LOGE("[link] set_xfer_sink failed");
         return AXK_ERROR;
     }
-    (void)axk_link_open(&s_axk_link);
+    ret = axk_link_open(&s_axk_link);
+    if (ret != AXK_OK) {
+        AXK_LOGE("[link] open failed ret=%d", (int)ret);
+        return AXK_ERROR;
+    }
     AXK_LOGI("[link] ready (ops=loop)");
     return AXK_OK;
 }
@@ -504,9 +602,15 @@ int32_t axk_link_app_init(void)
  */
 void axk_link_app_poll(void)
 {
+    if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_lock != NULL)) {
+        if (g_axk_osal->mutex_lock(&s_axk_lock, 0U) != AXK_OK) {
+            return; /* 别的任务正在用（shell 自测/命令），本轮跳过 */
+        }
+    }
     if (!s_axk_test.testing) {
         axk_link_pump();
     }
+    axk_link_unlock();
 }
 
 /**
@@ -523,27 +627,31 @@ int32_t axk_link_app_selftest(uint32_t kb)
         AXK_LOGE("[link] selftest: loopback 已关闭（先 link loopback on）");
         return AXK_ERROR;
     }
+    axk_link_lock();
 
     if (kb != 0U) {
-        return axk_link_run_case("custom", 0x5A00U, kb * 1024U);
-    }
+        ret = axk_link_run_case("custom", 0x5A00U, kb * 1024U, NULL, 0U, 0U);
+    } else {
+        static const uint8_t s_hello[5] = { 'h', 'e', 'l', 'l', 'o' };
 
-    ret = axk_link_run_case("T2-empty", 0x5A02U, 0U);
-    if (axk_link_run_case("T3-small", 0x5A03U, 5U) != AXK_OK) {
-        ret = AXK_ERROR;
+        ret = axk_link_run_case("T2-empty", 0x5A02U, 0U, NULL, 0U, 0U);
+        if (axk_link_run_case("T3-small", 0x5A03U, 5U, s_hello, 0U, 0U) != AXK_OK) {
+            ret = AXK_ERROR;
+        }
+        if (axk_link_run_case("T4-cross", 0x5A04U, 200U, NULL, 0U, 0U) != AXK_OK) {
+            ret = AXK_ERROR;
+        }
+        if (axk_link_run_case("T5-200k", 0x5A05U, 200U * 1024U, NULL, 0U, 30000U) != AXK_OK) {
+            ret = AXK_ERROR;
+        }
+        if (axk_link_run_case("T6-wrap", 0x5A06U, 300U * 1024U, NULL, 0U, 0U) != AXK_OK) {
+            ret = AXK_ERROR;
+        }
+        if (axk_link_run_case("M1-1000blk", 0x5A07U, 1024U * 1024U, NULL, 1024U, 0U) != AXK_OK) {
+            ret = AXK_ERROR;
+        }
     }
-    if (axk_link_run_case("T4-cross", 0x5A04U, 200U) != AXK_OK) {
-        ret = AXK_ERROR;
-    }
-    if (axk_link_run_case("T5-200k", 0x5A05U, 200U * 1024U) != AXK_OK) {
-        ret = AXK_ERROR;
-    }
-    if (axk_link_run_case("T6-wrap", 0x5A06U, 300U * 1024U) != AXK_OK) {
-        ret = AXK_ERROR;
-    }
-    if (axk_link_run_case("M1-1000blk", 0x5A07U, 1024U * 1024U) != AXK_OK) {
-        ret = AXK_ERROR;
-    }
+    axk_link_unlock();
     AXK_LOGI("[link] selftest %s", (ret == AXK_OK) ? "ALL PASS" : "FAILED");
     return ret;
 }
@@ -607,14 +715,18 @@ static int cmd_link(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "reset") == 0) {
+        axk_link_lock();
         (void)axk_link_reset(&s_axk_link);
         axk_link_loop_clear();
+        axk_link_unlock();
         AXK_LOGI("link reset done（统计保留）");
         return 0;
     }
 
     if ((strcmp(argv[1], "loopback") == 0) && (argc >= 3)) {
+        axk_link_lock();
         s_axk_loop_on = (strcmp(argv[2], "on") == 0);
+        axk_link_unlock();
         AXK_LOGI("link loopback %s", s_axk_loop_on ? "on" : "off");
         return 0;
     }

@@ -190,10 +190,15 @@ def cmd_vectors(_args):
     ok &= (b == expected_b)
     # 向量 C 在文档里不列全文，只列关键字段：id=12 34 / len=C8 / blocks=00 02 / hdr_crc=A2 1D
     area_c = c[3:3 + BLOCK_SHORT]
+    # 数据块：blk=02/03、~blk=FD/FC、len=00 7E / 00 4A（文档 §九 向量 C 列出）
     c_ok = (len(c) == 402) and (area_c[5:7] == (0x1234).to_bytes(2, "big")) and \
            (area_c[7:11] == (200).to_bytes(4, "big")) and \
            (area_c[11:13] == (2).to_bytes(2, "big")) and \
-           (area_c[13:15] == bytes.fromhex("A21D"))
+           (area_c[13:15] == bytes.fromhex("A21D")) and \
+           (c[133:136] == bytes([0x01, 0x02, 0xFD])) and \
+           (c[136:138] == bytes.fromhex("007E")) and \
+           (c[266:269] == bytes([0x01, 0x03, 0xFC])) and \
+           (c[269:271] == bytes.fromhex("004A"))
     print(f"C: len={len(c)} expect=402 match={c_ok}")
     ok &= c_ok
     for name, payload, xfer in (("A", b"", 11), ("B", b"hello", 7), ("C", bytes(range(200)), 0x1234)):
@@ -205,7 +210,7 @@ def cmd_vectors(_args):
 
 
 def cmd_selftest(_args):
-    """T1-T4 离线自检：向量 + 编解码往返 + 块号/切块规则。"""
+    """离线自检：T1 向量 + T2–T6 编解码往返 + 块号/切块规则。"""
     rc = cmd_vectors(_args)
     ok = (rc == 0)
     cases = [
