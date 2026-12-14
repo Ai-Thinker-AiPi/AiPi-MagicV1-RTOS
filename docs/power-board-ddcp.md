@@ -1,4 +1,4 @@
-# Power 板 ↔ Core 板：DDCP 接口约定（固件 Power v0.2.0）
+# Power 板 ↔ Core 板：DDCP 接口约定（固件 Power v0.2.1）
 
 > 更新：2026-12-14。以 Power 仓 `docs/ddcp-integration.md` 为运行契约；本文给 Core 侧接线/驱动要点。
 > 适用：AiPi-MagicV1 Power 板（CH32V203G6U6）↔ Core 板 BL618DG。协议 DDCP v1.5.2。
@@ -16,7 +16,7 @@
 | 无关 | CH9438(SPI→8UART) 不承载 Power DDCP；不要在共享/耦合线上发测试流干扰 RX |
 | 初始化顺序 | 先显示初始化 → `chan_open(AXK_CHAN_PLUGIN,115200)` → `axk_ddcp_app_start()`；显示前配 IO14 为 UART 会卡屏 |
 
-**固件侧 v0.2.0 改进**：USART2 TX 为768B环形队列/TXE中断异步发送，RXNE中断收双缓冲；出站应答入队即继续收，
+**固件侧 v0.2.0/v0.2.1 改进**：USART2 TX 为768B环形队列/TXE中断异步发送，RXNE中断收双缓冲；出站应答入队即继续收，
 不再因发送33ms阻塞丢下一帧。队列满会丢该应答并计 errors→主机100ms超时同 id 重发；**请严格一问一答**，勿洪泛列表查询。
 总线上不得出现非 JSON；Power 正式构建默认关闭 ASCII console。
 
@@ -24,7 +24,7 @@
 
 ```
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"aipi-os","version":"0.1.0"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"aipi-power","version":"0.2.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"aipi-power","version":"0.2.1"}}}
 → {"jsonrpc":"2.0","method":"notifications/initialized"}      （无 id，不回应）
 → {"jsonrpc":"2.0","id":2,"method":"tools/list"}              → result.tools[8]（约379 B）
 → {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"1.1","arguments":{"value":1}}}
@@ -39,10 +39,10 @@
 | cap | alias | 入参 value | 出参 | 说明 |
 |---|---|---|---|---|
 | 1.1–1.6 | `ch1 on/off`…`ch6 on/off` | 1=开 0=关；其它 -32002 | 软件命令态6位掩码 | U2..U7 EN=PB7/PB4/PB3/PA10/PA15/PA12 |
-| 1.7 | `read 0-11` | 索引见下 | 对应读数 | **只读**，不会改输出 |
+| 1.7 | `read 0-17` | 索引见下 | 对应读数 | **只读**，不会改输出 |
 | 1.8 | `mask 0-63` | 0–63；>63 -32002 | 应用后命令态掩码 | **写掩码**，0 会关掉全部六路！读掩码只能用 1.7 value=9 |
 
-### 3.1 `1.7 read` 只读索引（v0.2.0 扩展）
+### 3.1 `1.7 read` 只读索引（v0.2.1）
 
 | index | 返回 |
 |---|---|
@@ -53,8 +53,10 @@
 | 9 | **软件命令态掩码（只读）**——`pwr mask` 读这个，不得调用写能力1.8 |
 | 10 | ADC 正满轨位图 bit0..5 电流、bit6 外部ADC（饱和值不能当有效电流） |
 | 11 | 健康位图：bit0 CLOCK_HSI(降级), bit1 USB_PRESENT, bit2 CAL_OK, bit3 TELEMETRY_OK, bit4 ADC_OK, bit5 U13_FAULT |
+| **12–17** | **CH1..CH6 最近12个快照的3 s滑动平均电流 int16 mA**（v0.2.1；约3s填满，快照未就绪/陈旧/该路满轨→-32005）；主控 `pwr avg <1-6>` 读这里 |
 
-实际电流说明：Power 固件对每路256次过采样(Q16)后按 INA180A3 增益100、10 mΩ分流、VREF3300mV 算电流，并扣除启动零漂；零点/增益/Rshunt温漂误差需上板标定，not metrology grade。
+实际电流说明：Power 固件对每路256次普通算术平均（**不是去极值**；实测32次去极值会低估呼吸/脉冲负载：5.47mA vs 普通256的11.3mA）后按 INA180A3 增益100、10 mΩ分流、VREF3300mV 算电流并扣零漂；另对最近12个快照(约3s)做滑动平均，`read12–17`返回该均值，`read0–5`是最近250ms快照的瞬时均值。零点/增益/Rshunt/VREF误差需上板标定，not metrology grade。
+**实测备注（2026-12-14）**：同负载标准功耗仪3s平均值14mA@5V；本机普通256读约11.3mA，连续3s不换通道原始采样也约11.2mA——不是256平均或采样窗口漏脉冲，差约2.7mA须从硬件/逐板标定找原因，勿用软件系数硬凑。
 读当前值是**每250ms一次的遥测快照**（状态任务采样~65ms），不是即时ADC。若要更快须改采样时基。
 
 ### 3.2 负载在位事件
@@ -72,7 +74,7 @@
 | 情况 | code |
 |---|---|
 | 未知工具（本插件号内）/未知method | -32601 |
-| 参数越界（ch值2、mask>63、read>11、类型错） | -32002（类型结构错为-32602） |
+| 参数越界（ch值2、mask>63、read>17、类型错） | -32002（类型结构错为-32602） |
 | 校准锁期间 ch/mask 写 | -32003 稍后重试 |
 | 驱动未初始化/遥测未就绪陈旧/ADC满轨/应答入队失败 | -32005；查 read11 健康与 read10 满轨 |
 | JSON语法错/缺value/arguments非对象 | -32700/-32602（能取id回显） |
@@ -81,7 +83,7 @@
 ## 5. Core 侧实现现状（2026-12-14）
 
 - **正在用的 CLI**：`app/power/axk_power_cli.c` 已对齐 8 能力。`pwr mask` 已修为调用 `1.7 read value=9` 只读命令态
-  （旧实现误调1.8传0→六路全关的严重事故已修）。`pwr on/off/all/none/read/scan/raw` 走正确能力号。
+  （旧实现误调1.8传0→六路全关的严重事故已修）。`pwr on/off/all/none/read/avg/scan/raw` 走正确能力号；`pwr avg <1-6>` 读 v0.2.1 的3s滑动平均（read12–17）。
 - **旧/未启用代码**：`firmware/power/power_plugin.c`、`app/power/axk_power_test.c`、`app/power/axk_power_local_plugin.c`
   的4工具实现仅loopback历史参考（默认宏关闭，不可作为真实 Power 固件/接口文档）。`axk_power_test_start` 未启用。
 - `pwr seq` 命令逐口开启后按>=10mA判断PLUGGED，是Core侧显示阈值；固件自身事件阈值为7mA/5mA，两处语义/阈值不要混。

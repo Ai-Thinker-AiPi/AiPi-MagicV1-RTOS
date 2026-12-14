@@ -31,6 +31,7 @@
 #define PWR_CAP_READ 7U
 #define PWR_CAP_SET_MASK 8U
 #define PWR_READ_CMD_MASK 9U   /* 1.7 只读索引：软件命令态掩码，绝不调用写能力 1.8 */
+#define PWR_READ_AVG_BASE 12U  /* 1.7 只读索引12~17：Power v0.2.1 CH1~6最近3s滑动平均mA */
 #define PWR_CH_NUM 6U
 #define PWR_PLUG_THRESHOLD_MA 10
 #define PWR_CALL_RETRY 5U
@@ -169,7 +170,7 @@ static int cmd_pwr(int argc, char **argv)
         return 0;
     }
     if (argc < 2) {
-        AXK_LOGI("pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | seq [ms] | scan [thr] | raw <p> <c> <v>");
+        AXK_LOGI("pwr list | mask | on <1-6> | off <1-6> | all | none | read <1-6> | avg <1-6> | seq [ms] | scan [thr] | raw <p> <c> <v>");
         return 0;
     }
 
@@ -217,6 +218,20 @@ static int cmd_pwr(int argc, char **argv)
             AXK_LOGI("pwr read ch%d = %d mA", (int)ch, (int)ma);
         } else {
             AXK_LOGE("pwr read ch%d FAIL", (int)ch);
+        }
+    } else if (strcmp(sub, "avg") == 0) {
+        int32_t ch = (argc >= 3) ? atoi(argv[2]) : -1;
+        int16_t ma = 0;
+
+        if ((ch < 1) || (ch > (int32_t)PWR_CH_NUM)) {
+            AXK_LOGE("pwr avg: channel 1..6");
+            return 0;
+        }
+        /* Power v0.2.1：1.7 只读索引12~17 = CH1~6最近12个快照(约3s)平均mA。老固件回-32002。 */
+        if (pwr_call((uint8_t)PWR_CAP_READ, (int16_t)(PWR_READ_AVG_BASE + (uint32_t)ch - 1U), &ma) == 0) {
+            AXK_LOGI("pwr avg ch%d (3s) = %d mA", (int)ch, (int)ma);
+        } else {
+            AXK_LOGE("pwr avg ch%d FAIL", (int)ch);
         }
     } else if (strcmp(sub, "seq") == 0) {
         int32_t hold = (argc >= 3) ? atoi(argv[2]) : 1500;
