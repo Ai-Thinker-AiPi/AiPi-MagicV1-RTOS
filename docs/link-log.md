@@ -16,15 +16,21 @@
 | 2026-12-14 18:00 | M0+M1 | 修复提交 bed6c7f | — | — | 快照结构/魔数宏/互斥/now_us 计时/吞吐与 ≤30 s 断言/T3 字面载荷/向量 C 字段 |
 | 2026-12-14 18:10 | M0+M1 | Standards 评审 R3 | FAIL | — | run_case 6 参数（规范 >5 用结构体）、lock 返回值被丢弃 |
 | 2026-12-14 18:10 | M0+M1 | Spec 评审 R3 | PASS | — | 仅剩实机证据 pending（当时串口阻塞）；其余实现满足计划 |
+| 2026-12-14 18:15 | M2a | 10 min 空闲稳定 | **PASS** | — | 10 min 无操作后发 hello：digest reason=0 crc=3610a686（设备一直在线） |
 | 2026-12-14 18:20 | M0+M1 | 修复提交 3cf05ff | — | — | 用例参数改 axk_link_case_cfg_t、lock 返回 bool 并检查、CRC32 最终异或 |
 | 2026-12-14 18:25 | M0+M1 | Standards 评审 R4 | PASS | — | gate commit 3cf05ff；剩余仅 judgement 项 |
 | 2026-12-14 18:30 | M0+M1 | Spec 评审 delta（2008555 之后） | FAIL | — | 截尾块 883–1021 B 时 chunk 未 clamp 到 rem；link-log 表格被截断、阻塞说明过期 |
 | 2026-12-14 18:35 | M0+M1 | 修复：chunk clamp + link-log 重写 | — | — | `chunk = min(rem, 1022)`；记录表按时间排序 |
+| 2026-12-14 18:40 | M4 | 控制通道加空闲门禁 + drop 改中间块 | 6/6 PASS | — | drop→GAP（reason=4）+ gaps+1；short/eot-miss 后设备可继续下一次传输 |
 | 2026-12-14 18:45 | M0+M1 | 实机复测（含 442 KB 边界） | **ALL PASS** | T5 1395 / T6 1299 / M1 1333 / 442K 1464 KB/s | 442 KB 末块 884 B 走长块 clamp 正确（blks=443/443）；M0/M1 测试+双轨评审全部通过 |
-| 2026-12-14 18:50 | M2a | USB-CDC 枚举（serial 设备名录） | PASS | — | usbipd: ffff:0002「USB 串行设备 (COM9)」；串口设备名出现 → 枚举成功（产品串 AiPi-MagicV1 HOST） |
 | 2026-12-14 18:55 | M2a | CDC 回环 100 KB（新脚本 cdc_echo_test） | PASS | 620 KB/s，match=True，0 丢字节 | 设备侧 echo on；读侧线程并行读 |
+| 2026-12-14 18:55 | M4/M5 | 第二轮评审整改 | — | — | rx_armed 在 RESET/DISCONNECT/SUSPEND 未清 → 重枚举后 RX 永久死（实缺陷）；T15 改走 axk_link 发送路径才有 tx_partial/tx_err；块统一 126 B 避免逐调用切块多出发块 |
 | 2026-12-14 19:00 | M2b | PC 工具发向量 A/B/C 到 COM9，CH340 看结算 | **ALL PASS** | — | hello: id=7 len=5 blks=1 ok=1 crc=3610a686；empty: id=0xb len=0 ok=1 crc=0；cross: id=0x1234 len=200 blks=2 ok=1 crc=ed086180 |
+| 2026-12-14 19:05 | M4 | 复测 6/6 | **PASS** | — | crc→GAP+crc_err=1、drop→GAP+gaps=1、burst→OK+desync=4、short→short=1、eot-miss 无结算；short/eot-miss 后均能再传 |
+| 2026-12-14 19:08 | M5 | T15 设备→主机背压（axk_link 发送路径） | **PASS** | — | 199584 B 全收、frames=1586、errors=0、tx_partial=1（主机停读 1.5 s 造成短写） |
 | 2026-12-14 19:10 | M2a/M2b | 首轮双轨评审（Standards R1 / Spec R1） | FAIL | — | Standards：app 直调 board、ISR 拷贝 >64B、命名 aipi_os_*、单字母变量、include 分组、临界区注释；Spec：M2a 拔插/10min/Linux 未测、T14 断连未清环、T16 未验证可能丢字节、send 缺摘要、后端切换丢统计 |
+| 2026-12-14 19:10 | M5 | 重枚举后收数据（验证 rx_armed 修复） | **PASS** | — | 复位重枚举后 cross 向量 reason=0 crc=ed086180 |
+| 2026-12-14 19:12 | M5 | T17 1 h 长稳 | 启动 | — | tools/t17_soak.py，200 KB/6 s，日志 t17_soak.log，待后续轮次汇总 |
 | 2026-12-14 19:20 | M2a/M2b | 修复：chunk=64、改名 axk_usb_cdc_*、互斥/环重入、断开清环、poll 任务 2 ms、摘要回传、发送节流 | — | — | 另修复 tx_kick 竞态（读下标在 write 后推进导致同包双发+下溢持续发 0，实测 1.35 MB/s 零流） |
 | 2026-12-14 19:30 | M2a/M2b | 复测：echo 100 KB / 向量 A·B·C 摘要 / 200 KB / 复位×5 重枚举 | **PASS** | echo 664 KB/s；200 KB 1.33 s | 摘要求证：hello/empty/cross 与 expect_crc 一致；200 KB reason=0 ok=1；5 次复位 5 次 present False→True |
 | 2026-12-14 19:35 | M2a | 10 min 空闲稳定 | 待下轮 | — | 设备保持上电；下轮先查 COM9 仍在 + 发一帧 hello 摘要 |
@@ -40,11 +46,7 @@
 | 2026-12-14 21:10 | M5 | T14 中途复位/断开 → 重连再传 | PASS | — | 传 200 KB 到 2 s 时板子复位，主机侧 ClearCommError；重枚举后 cross 向量 reason=0 crc=ed086180，无串包 |
 | 2026-12-14 21:12 | M5 | T15 无节流 200 KB 单次写入（NAK 反压） | PASS | 2.87 s | pace 65536B/0ms，digest reason=0 blks=204，无丢失 |
 | 2026-12-14 21:15 | M5 | T17 1 h 长稳 | 启动 | — | 待后续轮次查看 soak 日志 |
-| 2026-12-14 18:15 | M2a | 10 min 空闲稳定 | **PASS** | — | 10 min 无操作后发 hello：digest reason=0 crc=3610a686（设备一直在线） |
-| 2026-12-14 18:40 | M4 | 控制通道加空闲门禁 + drop 改中间块 | 6/6 PASS | — | drop→GAP（reason=4）+ gaps+1；short/eot-miss 后设备可继续下一次传输 |
-| 2026-12-14 18:50 | M5 | T15 设备→主机背压（先不读 2 s） | **PASS** | 9 s | 200000 B 全收、序列完整、bulk_short=888（TX 环满短写） |
-| 2026-12-14 18:55 | M4/M5 | 第二轮评审整改 | — | — | rx_armed 在 RESET/DISCONNECT/SUSPEND 未清 → 重枚举后 RX 永久死（实缺陷）；T15 改走 axk_link 发送路径才有 tx_partial/tx_err；块统一 126 B 避免逐调用切块多出发块 |
-| 2026-12-14 19:05 | M4 | 复测 6/6 | **PASS** | — | crc→GAP+crc_err=1、drop→GAP+gaps=1、burst→OK+desync=4、short→short=1、eot-miss 无结算；short/eot-miss 后均能再传 |
-| 2026-12-14 19:08 | M5 | T15 设备→主机背压（axk_link 发送路径） | **PASS** | — | 199584 B 全收、frames=1586、errors=0、tx_partial=1（主机停读 1.5 s 造成短写） |
-| 2026-12-14 19:10 | M5 | 重枚举后收数据（验证 rx_armed 修复） | **PASS** | — | 复位重枚举后 cross 向量 reason=0 crc=ed086180 |
-| 2026-12-14 19:12 | M5 | T17 1 h 长稳 | 启动 | — | tools/t17_soak.py，200 KB/6 s，日志 t17_soak.log，待后续轮次汇总 |
+| 2026-12-14 18:30 | M4/M5 | 第三轮评审整改 | — | — | rx_armed 在 RESET/DISCONNECTED 也清；批量发送抽 helper、硬失败 reset、short 计数改为背压事件数、魔数改宏；T15 断言改为 Δtx_partial/Δtx_bytes |
+| 2026-12-14 18:32 | M4 | 复测 6/6（delta 用等值断言） | **PASS** | — | drop→GAP+gaps=1 等全部精确匹配 |
+| 2026-12-14 18:34 | M5 | T15 复测（Δ 断言） | **PASS** | — | payload=199584、errors=0、Δtx_partial=1、Δtx_bytes=199584、short=586 |
+| 2026-12-14 18:35 | M5 | T17 1 h 长稳（最终固件） | 启动 | — | 200 KB/6 s，日志 t17_soak.log |

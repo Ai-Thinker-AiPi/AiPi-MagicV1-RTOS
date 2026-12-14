@@ -14,7 +14,7 @@ CASES = {
     # fault: (期望结算 reason, 必须出现的计数增量 key)
     "none": (0, {"eot": 1, "xfers_ok": 1}),
     "crc": (4, {"crc_err": 1, "xfers_bad": 1}),
-    "drop": (4, {"gaps": 1, "xfers_bad": 1}),
+    "drop": (4, {"gaps": 1, "xfers_bad": 1, "eot": 1}),
     "burst": (0, {"desync": 4}),
     "short": (None, {"short": 1}),
     "eot-miss": (None, {}),
@@ -57,7 +57,7 @@ def main():
     for fault, (want_reason, want_delta) in CASES.items():
         reason, delta, out = run_case(args.tool, args.port, payload, fault)
         ok_flag = bool(re.search(r"ok=1", out))
-        ok = (reason == want_reason) and all(delta.get(k, 0) >= v for k, v in want_delta.items())
+        ok = (reason == want_reason) and all(delta.get(k, 0) == v for k, v in want_delta.items())
         if fault in ("none", "burst"):
             ok = ok and ok_flag
         if fault == "crc":

@@ -93,6 +93,13 @@ static axk_link_backend_t s_axk_backend;
 #define AXK_LINK_HOST_STALL_IDLE_MS 500U
 /** @brief T15 设备→主机批量发送上限（字节） */
 #define AXK_LINK_BULK_MAX           (2U * 1024U * 1024U)
+/** @brief T15 批量块大小（短块载荷上限 126，保证每次 send 恰好 1 块） */
+#define AXK_LINK_BULK_CHUNK         126U
+/** @brief T15 传输 id 基址/掩码 */
+#define AXK_LINK_BULK_ID_BASE       0x7000U
+#define AXK_LINK_BULK_ID_MASK       0x0FFFU
+/** @brief T15 汇总行缓冲长度 */
+#define AXK_LINK_BULK_DONE_LEN      96U
 /** @brief 主机后端：是否处于一次传输中（控制命令只在空闲时接受） */
 static bool s_axk_host_xfer_active;
 /** @brief 主机后端：最近一次收到字节的毫秒时刻 */
@@ -955,6 +962,60 @@ static int32_t axk_link_poll_task(void *arg)
  *
  * @return void
  */
+/**
+ * @brief T15 批量发送泵：每次 poll 推一块；主机不读时 axk_link_send 返回 TIMEOUT（背压）
+ *
+ * @param[in] link_err 本轮是否已出现链路错误
+ * @return void
+ */
+static void axk_link_host_bulk_poll(bool link_err)
+{
+    int32_t ret;
+
+    if ((link_err) || (!s_axk_bulk_active) || (g_axk_port == NULL)) {
+        return;
+    }
+    if (s_axk_bulk_remain > 0U) {
+        uint8_t chunk[AXK_LINK_BULK_CHUNK];
+        uint32_t want = (s_axk_bulk_remain > sizeof(chunk)) ? (uint32_t)sizeof(chunk)
+                                                            : s_axk_bulk_remain;
+
+        for (uint32_t k = 0U; k < want; k++) {
+            chunk[k] = (uint8_t)(s_axk_bulk_seq + k);
+        }
+        ret = axk_link_send(&s_axk_link, chunk, want);
+        if (ret == AXK_OK) {
+            s_axk_bulk_seq += want;
+            s_axk_bulk_remain -= want;
+        } else if (ret == AXK_TIMEOUT) {
+            s_axk_bulk_short++; /* 后端短写/背压事件（制品同时计 tx_partial） */
+        } else {
+            (void)axk_link_reset(&s_axk_link); /* 硬失败必须 reset 丢弃半帧 */
+            s_axk_bulk_active = false;
+            s_axk_bulk_remain = 0U;
+        }
+    } else {
+        ret = axk_link_end(&s_axk_link);
+        if (ret == AXK_OK) {
+            const axk_link_stats_t *bst = axk_link_stats_get(&s_axk_link);
+            char done[AXK_LINK_BULK_DONE_LEN];
+            int dl = snprintf(done, sizeof(done),
+                              "AXKBULK done short=%u tx_partial=%u tx_err=%u\r\n",
+                              (unsigned)s_axk_bulk_short,
+                              (unsigned)((bst != NULL) ? bst->tx_partial : 0U),
+                              (unsigned)((bst != NULL) ? bst->tx_err : 0U));
+
+            s_axk_bulk_active = false;
+            if (dl > 0) {
+                axk_link_host_send_text(done, (uint32_t)dl);
+            }
+        } else if (ret != AXK_TIMEOUT) {
+            (void)axk_link_reset(&s_axk_link);
+            s_axk_bulk_active = false;
+        }
+    }
+}
+
 void axk_link_app_poll(void)
 {
     if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_lock != NULL)) {
@@ -1019,7 +1080,8 @@ void axk_link_app_poll(void)
                     s_axk_bulk_short = 0U;
                     s_axk_bulk_seq = 0U;
                     s_axk_bulk_remain = total;
-                    s_axk_bulk_id = (uint16_t)(0x7000U | (uint16_t)(total & 0x0FFFU));
+                    s_axk_bulk_id = (uint16_t)(AXK_LINK_BULK_ID_BASE |
+                                              (uint16_t)(total & AXK_LINK_BULK_ID_MASK));
                     if (axk_link_begin(&s_axk_link, s_axk_bulk_id, total) != AXK_OK) {
                         s_axk_bulk_remain = 0U;
                         axk_link_host_send_text("AXKSEND err\r\n", 13U);
@@ -1035,47 +1097,7 @@ void axk_link_app_poll(void)
                     break;
                 }
             }
-            /* T15：设备→主机批量发送走 axk_link 发送路径，让制品统计 tx_partial/tx_err 生效；
-             * 主机不读时后端短写，axk_link_send 返回 AXK_TIMEOUT，下一轮再续。 */
-            if ((!link_err) && (s_axk_bulk_active) && (g_axk_port != NULL)) {
-                if (s_axk_bulk_remain > 0U) {
-                    uint8_t chunk[126];
-                    uint32_t want = (s_axk_bulk_remain > sizeof(chunk))
-                                        ? (uint32_t)sizeof(chunk) : s_axk_bulk_remain;
-
-                    for (uint32_t k = 0U; k < want; k++) {
-                        chunk[k] = (uint8_t)(s_axk_bulk_seq + k);
-                    }
-                    int32_t r = axk_link_send(&s_axk_link, chunk, want);
-
-                    if (r == AXK_OK) {
-                        s_axk_bulk_seq += want;
-                        s_axk_bulk_remain -= want;
-                    } else if (r != AXK_TIMEOUT) {
-                        s_axk_bulk_active = false;
-                        s_axk_bulk_remain = 0U;
-                    }
-                } else {
-                    int32_t r = axk_link_end(&s_axk_link);
-
-                    if (r == AXK_OK) {
-                        const axk_link_stats_t *bst = axk_link_stats_get(&s_axk_link);
-                        char done[96];
-                        int dl = snprintf(done, sizeof(done),
-                                          "AXKBULK done short=%u tx_partial=%u tx_err=%u\r\n",
-                                          (unsigned)s_axk_bulk_short,
-                                          (unsigned)((bst != NULL) ? bst->tx_partial : 0U),
-                                          (unsigned)((bst != NULL) ? bst->tx_err : 0U));
-
-                        s_axk_bulk_active = false;
-                        if (dl > 0) {
-                            axk_link_host_send_text(done, (uint32_t)dl);
-                        }
-                    } else if (r != AXK_TIMEOUT) {
-                        s_axk_bulk_active = false;
-                    }
-                }
-            }
+            axk_link_host_bulk_poll(link_err);
             if (link_err) {
                 /* 断连/读失败：丢弃半帧与块号状态（统计保留），重连后重新 begin */
                 (void)axk_link_reset(&s_axk_link);
