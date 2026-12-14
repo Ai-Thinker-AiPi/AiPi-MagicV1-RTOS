@@ -1,6 +1,6 @@
 # app/link 开发计划（开发 → 测试 → 循环）
 
-> 状态：**计划稿，待 G0 拍板后开工**（2026-12-14）
+> 状态：**G0 已定：HOST 通道走 USB-CDC**（2026-12-14，产品定位：上位机下载入口）
 > 目标：把"上位机字节流 → 校验 → 整包交给上层"接通，替代 `AXK_CHAN_HOST` 现在的
 > `return AXK_ERROR`。协议层用制品里的 `axk_link`，**与传输无关**，所以先在一个
 > 便宜的传输上闭环，再接 USB-CDC。
@@ -15,17 +15,32 @@
 | 静态内存 | `axk_link_t` 内含 2×1029 B 帧缓冲 ≈ 2 KB + 统计；建议静态分配，不进堆 |
 | 传输 | 未定（见 G0）；`ops` 只要 `open/close/send/recv` 四个函数，换传输只改一个文件 |
 
-## 2. G0 决策门：HOST 通道走哪条物理链路
+## 2. G0 结论：HOST 通道走 USB-CDC
 
-| 方案 | 物理 | 现状 / 代价 | 结论 |
-|---|---|---|---|
-| **A. UART2** | `EXT_TX=IO14` / `EXT_RX=IO13` | **已被 DDCP（Power 板）占用**，分时会打断插件通信 | ✗ 不建议 |
-| **B. CH9438 的 UART**（Hub 板） | SPI→8×UART，Hub 的 USB-C 口即 UART 的 TX/RX | 驱动已通（`ver 0100`，UART0/1 已配 115200）；需 USB-TTL 接到单口的 A6/B6 | ✅ **第一步** |
-| **C. USB-CDC** | `D+ = IO40` / `D− = IO41` | 无驱动，要写 BL618 USB device + CDC ACM；工作量最大 | 第二步（协议不变） |
-| **D. 复用控制台 UART0** | 与日志/OTA 同口 | 会和日志/OTA 抢字节 | ✗ |
+**产品定位**：`app/link` 是"上位机下载逻辑"的入口，因此 HOST 通道**只走 USB-CDC**。
 
-**建议**：先 **B**（协议层与传输无关，先把 `axk_link` 闭环、把 PC 工具和判据打磨好），
-再把 `ops` 换成 **C**。这样 USB 驱动出问题不会阻塞协议验证。
+**OS 侧接口说明（已核对制品 v0.0.20）**：传输本身是留给平台的，没有强制 CDC——
+
+| 出处 | 原文 |
+|---|---|
+| `include/axk/platform/axk_port.h` | `AXK_CHAN_HOST` = "上位机通道（**USB-CDC / UART / WiFi 由平台决定**；数据格式见 `axk/comm/axk_link.h`）" |
+| `docs/host-link.md` §1 | "上位机可能是 USB-CDC、UART、WiFi(TCP) 或仿真桩，**差异全部收敛到 `axk_link_ops_t`**" |
+| `port_sample/aipi_os_link_sample.c` | 适配器把 `g_axk_port.chan_*` 包成 ops；并注明 "**USB-CDC**：把 chan_* 实现成 CDC 的端点读写即可（baud 传 0）" |
+
+所以：**CDC 是产品侧的选择，不是 OS 的硬性约束**；接口契约只要求
+"`recv` 非阻塞、`send` 允许短写、ISR 不直接喂 `axk_link_feed()`"。
+
+**SDK 侧已有底座**（不用从零写 USB）：
+
+| 项 | 现状 |
+|---|---|
+| USB 协议栈 | `os/components/usb/cherryusb`（含 `class/cdc`） |
+| 现成示例 | `os/examples/cherryusb/cherryusb_cli`：CDC ACM 虚拟串口 + loopback + 统计 |
+| 需要的 Kconfig | `CONFIG_CHERRYUSB=y`、`CONFIG_CHERRYUSB_OSAL=freertos`、`CONFIG_CHERRYUSB_DEVICE=y`、`CONFIG_CHERRYUSB_DEVICE_CDC_ACM=y` |
+| 硬件 | `D+ = IO40` / `D− = IO41`（板载 USB-C） |
+
+结论：**M2 拆成 M2a（把 CDC ACM 跑起来）与 M2b（把 `AXK_CHAN_HOST` + ops 接上）**，
+这两步都不依赖其它传输，UART2（DDCP 占用）与控制台 UART0（日志/OTA）都不碰。
 
 ## 3. 里程碑（每个都有验收判据）
 
@@ -41,16 +56,26 @@
   `rx_desync_bytes == 0`、`rx_crc_err == 0`、`rx_short_events == 0`；
   吞吐（纯内存）≥ 1 MB/s
 
-### M2 · 真链路闭环（1 天，G0 选 B）
-- `axk_link_ops_t` 实现：`send` 走 CH9438 UART 写、`recv` 非阻塞读；主循环里 `feed/poll/tick`
+### M2a · USB-CDC 枚举与收发（1~1.5 天）
+- 按 `cherryusb_cli` 的配置打开 `CONFIG_CHERRYUSB*`（Device + CDC ACM，OSAL=freertos），
+  先做到"PC 插上能看到一个 CDC 串口，能回环收发"
+- 收到的字节 -> 环形缓冲（**ISR 只推环，不在 ISR 里 feed**），再交给任务
+- **验收**：Windows/Linux 免驱识别为 CDC ACM；回环 100 KB 无丢字节；
+  拔插 5 次都能重新枚举；空闲 10 min 不掉线
+
+### M2b · HOST 通道 + ops 接上（1 天）
+- `board/aipi-os` 里把 `AXK_CHAN_HOST` 的 `chan_open/send/recv` 实现成 CDC 端点读写
+  （`bflb_*` / CherryUSB 只能出现在 board 层，`app/` 不直接碰）
+- `app/link` 用 `port_sample` 的适配器形状把 `chan_*` 包成 `axk_link_ops_t`；
+  主循环 `feed/poll/tick`
 - `tools/link_tool.py`：`vectors`（三组向量自检）、`encode`、`send`（发文件 + 等设备摘要）
 - **验收**：向量 A/B/C 与 `docs/host-link.md` 逐字节一致（工具自检）；
   板上收完三组向量，`xfer` 结算全 `OK`；设备侧打印 `[link] xfer id=... len=... ok=1`
 
-### M3 · 文件传输与上层交付（1 天）
+### M3 · 文件传输与上层交付（1 天，走 CDC）
 - 上层接收：拼包 + 整包 CRC32 + 打印摘要（**先不写 Flash/槽**，避免把 OTA/回滚链路一起搅进来）
 - **验收**：200 KB 随机文件 10 次，板上 CRC32 与 PC 一致 10/10；
-  单次 ≤ 30 s（115200 理论 18 s + 开销）；断开重连后继续传不串包
+  **CDC 下单次 ≤ 5 s**（全速 12 Mbps，实际按 1 MB/s 量级估）；断开重连后继续传不串包
 
 ### M4 · 错误注入（1 天）
 - PC 工具加 `--fault`：`crc`（改 CRC）、`drop`（删整块）、`burst`（插垃圾字节）、
@@ -58,9 +83,9 @@
 - **验收**：每种故障映射到正确结算（`GAP` / `LEN_MISMATCH` / `BLK_MISMATCH` / 半帧超时），
   且 `rx_crc_err`、`rx_desync_bytes`、`rx_short_events`、`rx_xfer_gaps` 计数与注入次数吻合
 
-### M5（可选）· USB-CDC 迁移（2~3 天，视 USB 驱动进度）
-- 只替换 `ops`（`send/recv` 走 CDC 端点），协议与工具零改动
-- **验收**：M2–M4 的全部用例在 CDC 上重跑一遍全绿
+### M5 · 长稳与异常恢复（1 天）
+- 反复插拔、传输中断连、主机端点的背压（PC 不读）与 stall、1 小时连续传输
+- **验收**：T13–T17 全绿；无内存泄漏（静态分配，先确认没有动态分配）；stats 单调不回退
 
 ## 4. 测试矩阵
 
@@ -78,6 +103,11 @@
 | T10 | 半帧 | `--fault short` | 500 ms 超时后丢弃，`rx_short_events+1`，下一帧正常 |
 | T11 | 缺 EOT | `--fault eot-miss` | 上层超时判定；设备不崩、可开始下一次传输 |
 | T12 | 反复开关 | `link loopback off/on` ×20 + 重连续传 | 无泄漏、`stats` 单调、无串包 |
+| T13 | CDC 枚举 | 插 USB-C | 主机免驱识别为 CDC ACM；`link open` 成功 |
+| T14 | 拔插中传输 | 传输到一半拔线，再插回重发 | 上层判坏包（不串包），重连后重新 begin 成功 |
+| T15 | 主机背压 | PC 不读数据，设备连续发 | `tx_partial`/`tx_err` 有计数、不卡死、恢复后继续 |
+| T16 | CDC 吞吐 | 200 KB 单包 | ≤ 5 s（按 1 MB/s 量级） |
+| T17 | 长稳 | 1 小时循环传输 | 无泄漏、`stats` 单调、无串包、不掉线 |
 
 ## 5. 循环计划（每轮 ≤30 分钟）
 
@@ -109,15 +139,18 @@
 | 风险 | 影响 | 应对 |
 |---|---|---|
 | 台架是**无线串口调试器**，抖动/丢字节是常态 | 假失败、耗时波动 | 判据只看"结算/CRC/计数"，不卡单次耗时；失败先重跑一次再判 |
-| UART2 已被 DDCP 占用 | 走 UART2 会打断 Power 板通信 | G0 选 B（CH9438），不碰 UART2 |
-| USB-CDC 驱动工作量未知 | M5 可能拖 | 协议层与传输解耦，M0–M4 不依赖它 |
+| CDC 驱动工作量 | M2a 可能拖 | SDK 已有 CherryUSB + `cherryusb_cli`（CDC ACM 现成示例），只做胶水与配置 |
+| CDC 与 OTA/日志并存 | 控制台 UART0 仍归日志/OTA，CDC 是独立通道 | 两条链路互不影响；烧录时只需关串口监控，不动 USB |
+| CDC 吞吐不确定 | 200 KB 传输时间波动 | 先按 1 MB/s 量级给判据（≤5 s），实测后再收窄 |
+| `AXK_CHAN_HOST` 现在的返回值 | `chan_open` 直接 `return AXK_ERROR` | M2b 里改实现，且在 `board/aipi-os` 内闭环（app 不碰 bflb/USB） |
 | 制品不含 PC 工具 | 需自己实现编码器 | 用文档三组向量逐字节对拍，先对齐再发真数据 |
 | 上层写 Flash/槽不在本期 | 语义混淆 | `app/link` 只交付"整包 + CRC 校验结果"，落盘/切槽留给后续 |
 
 ## 7. 交付物
 
 ```
-app/link/axk_link_app.c/.h        链路实例、ops 实现、shell 命令
+app/link/axk_link_app.c/.h        链路实例、ops 适配、shell 命令
+board/aipi-os/aipi_os_port.c      AXK_CHAN_HOST 的 CDC 实现（chan_open/send/recv）
 app/link/CMakeLists.txt           （或并入根 CMakeLists 的 app 源列表）
 tools/link_tool.py                向量自检 / encode / send / --fault 注入
 docs/link-log.md                  每轮记录（模板见下）
