@@ -161,3 +161,56 @@ boot2/SDK 初始化都过不去，本机制观察不到——那需要一级 loa
 逐字节可复现**（实测同样的源码两次 `make` 出来 CRC 不同），所以两次 `make ota` 之间
 一般不会续传（会整包重传，行为仍然正确）。要利用续传：中断后直接用同一个镜像文件调
 `tools/axk_ota.py --image <固定镜像>`，或先把镜像固定下来再跑。把构建做成可复现是后续工作。
+
+## 9. 掉电/复位 soak（2026-12-14）
+
+真掉电没法自动化，用 **RTS 复位脉冲**近似"掉电后重上电"：在升级的各个阶段把芯片硬复位，
+Flash 内容就停在被打断的那一刻。**边界**：RTS 复位不会让正在进行的 Flash 页写"半截落盘"
+（页写是原子的），所以它验证的是"复位打断"，不是"写入过程中电压跌落"。
+
+### 9.1 工具
+
+```bash
+# 固定镜像（不要用会重新编译的路径，否则续传/CRC 判据会变）
+cp build/build_out/AiPi-MagicV1_bl618dg_ap.bin /tmp/pinned.bin
+python3 tools/ota_soak.py --port /dev/ttyUSB0 --baud 1500000 --image /tmp/pinned.bin --rounds 10
+```
+
+- `tools/axk_ota.py --reset-at <pct>`：测试钩子，传输到该百分比时发 RTS 脉冲；
+  `0` = 擦除/握手窗口，`100` = 数据发完、设备正在校验/翻分区表的窗口；
+- `tools/ota_soak.py`：按 **erase → mid → late → verify → confirm** 五种阶段轮转，
+  每轮先用 `ota clearmeta` 清掉续传进度强制整包，再做不变量判定。
+
+**每轮断言**
+
+1. 打断后板子必须能启动（打印 `[boot] fw bank=`）→ 否则 `BRICK`；
+2. 没收到 `AXKOTA:OK` 时，bank 变化只允许发生在"翻完 bank、还没回 OK"的合法窗口
+   （此时元信息必须是 `state=1` PENDING）→ 否则 `SWITCHED-WITHOUT-OK`；
+3. 收到 OK 时，启动的 bank 必须等于 OK 回报的 bank → 否则 `WRONG-BANK`。
+
+### 9.2 实测（2026-12-14）
+
+| 批次 | 轮数 | 结果 |
+|---|---|---|
+| 首轮试跑（随机阶段） | 6 | 6/6 PASS |
+| 随机阶段扩展 | 12 | 12/12 PASS |
+| 五阶段轮转（含 verify/confirm） | 5 | 5/5 PASS |
+| 五阶段轮转扩展 | 10 | 10/10 PASS |
+
+**合计 33 轮零失败**，收尾的完整 OTA 每次都 PASS。其中 `verify` 阶段实打实命中了
+"翻完 bank 但还没回 OK" 的窗口：
+
+```
+[04/10] verify  reset_at=100.0% ok_bank=no pre=1 post=0 -> PASS(flip-window 1->0)
+        [I] [ota] meta: state=1 bank=0 ... prev_len=1850944
+```
+
+即：复位发生在切 bank 之后、OK 之前，设备起的是新 bank（镜像已通过 CRC 校验），
+元信息是 PENDING，随后 10 s 确认——行为正确。
+
+`confirm` 阶段验证的是"升级成功后 10 s 确认窗口内复位"：下次启动会多计一次尝试
+（`[ota] 启动尝试 1/3`），仍然正常启动新固件。
+
+**顺带观察**：1.5 Mbaud 下偶发 `no block ACK`（本次 30 余次升级里出现 ≤4 次，
+分布在 2.9%~64%），重试即过——属链路/USB 侧偶发，不是 OTA 逻辑错误；真要压干净，
+需要给传输加"块级重传"，见后续工作。

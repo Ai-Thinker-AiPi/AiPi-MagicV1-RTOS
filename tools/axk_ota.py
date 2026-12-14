@@ -114,7 +114,7 @@ def reset_board(ser):
     ser.rts = False
     time.sleep(0.3)
 
-def one_cycle(port, baud, image, no_reset, allow_bad_image=False):
+def one_cycle(port, baud, image, no_reset, allow_bad_image=False, reset_at=None):
     payload = image
     # 主机侧先挡一次：不是 BL618 启动镜像连发都不发
     if (not allow_bad_image) and ((len(payload) < 16)
@@ -152,6 +152,11 @@ def one_cycle(port, baud, image, no_reset, allow_bad_image=False):
             return False, "no SEND/RESUME" + device_tail(buf)
 
         start = 0
+        reset_off = None if reset_at is None else int(len(payload) * float(reset_at) / 100.0)
+        if reset_off is not None and reset_off <= 0:
+            # 擦除/握手窗口的掉电模拟
+            reset_board(ser)
+            return False, "RESET_AT erase-window"
         m_res = re.search(rb"AXKOTA:RESUME (\d+)", buf)
         if m_res is not None:
             start = int(m_res.group(1))
@@ -172,8 +177,16 @@ def one_cycle(port, baud, image, no_reset, allow_bad_image=False):
             # 中断），主机若立刻发下一块会把 UART FIFO 顶溢出。
             if ((off + 2048) % (128 * 1024)) == 0:
                 time.sleep(0.50)
+            if (reset_off is not None) and (off >= reset_off):
+                # 掉电模拟：写到一半时复位（RTS 脉冲），设备来不及回 OK
+                reset_board(ser)
+                return False, f"RESET_AT {off}"
             draw_bar(min(off + 2048, len(payload)), len(payload), t0)
         sys.stdout.write("\n")
+        if (reset_at is not None) and (float(reset_at) >= 100.0):
+            # 切 bank 窗口的掉电模拟：数据已全部写完，设备正在校验/翻分区表
+            reset_board(ser)
+            return False, "RESET_AT verify-window"
         print("[3/4] 传输完成，等待设备校验并切换 bank", flush=True)
         ok, buf = read_until(ser, OK, 20)
         # OK 之后紧跟 " bank=<n>"，read_until 只读到 token 就返回，这里再补读一个换行
@@ -216,6 +229,8 @@ def main():
     ap.add_argument("--image", required=True)
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--no-reset", action="store_true")
+    ap.add_argument("--reset-at", type=float, default=None,
+                    help="测试钩子：传输到该百分比时发 RTS 复位脉冲（模拟掉电），0 = 擦除窗口")
     ap.add_argument("--allow-bad-image", action="store_true",
                     help="仅测试用：跳过主机侧镜像头检查，让设备侧门禁暴露出来")
     args = ap.parse_args()
@@ -226,7 +241,8 @@ def main():
     ok_count = 0
     for i in range(1, args.count + 1):
         t0 = time.time()
-        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset, args.allow_bad_image)
+        ok, msg = one_cycle(args.port, args.baud, image, args.no_reset, args.allow_bad_image,
+                            args.reset_at)
         dt = time.time() - t0
         print(f"[{i:02d}/{args.count}] {'PASS' if ok else 'FAIL'} {dt:.2f}s {msg}", flush=True)
         if not ok:

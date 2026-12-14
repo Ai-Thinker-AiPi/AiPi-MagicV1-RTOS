@@ -343,6 +343,11 @@ int axk_ota_meta_confirm(void)
     return 0;
 }
 
+int axk_ota_meta_clear(void)
+{
+    return (bflb_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR) == 0) ? 0 : -1;
+}
+
 int axk_ota_meta_set_test_fail(uint8_t on)
 {
     axk_ota_meta_t m;

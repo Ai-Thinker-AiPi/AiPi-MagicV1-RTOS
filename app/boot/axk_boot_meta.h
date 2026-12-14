@@ -114,6 +114,13 @@ int axk_ota_meta_set_progress(uint32_t off);
 int axk_ota_meta_confirm(void);
 
 /**
+ * @brief 清空元信息扇区（soak/测试用：强制下一次 OTA 整包重传）
+ *
+ * @return int 0 成功
+ */
+int axk_ota_meta_clear(void);
+
+/**
  * @brief 设置/清除"本次不确认"测试钩子
  *
  * @param[in] on  1 = 打开，0 = 关闭

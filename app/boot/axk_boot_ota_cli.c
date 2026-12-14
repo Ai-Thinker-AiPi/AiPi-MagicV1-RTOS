@@ -24,7 +24,7 @@
 static int cmd_ota(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ota info | confirm | testfail on|off | dump");
+        AXK_LOGI("ota info | confirm | testfail on|off | clearmeta | dump");
         return 0;
     }
 
@@ -62,6 +62,15 @@ static int cmd_ota(int argc, char **argv)
         }
         AXK_LOGW("ota testfail %s（复位后每次启动累计一次未确认，%u 次后回滚）", on ? "on" : "off",
                  (unsigned)AXK_OTA_META_MAX_TRIES);
+        return 0;
+    }
+
+    if (strcmp(argv[1], "clearmeta") == 0) {
+        if (axk_ota_meta_clear() != 0) {
+            AXK_LOGE("ota clearmeta: 擦除失败");
+            return 0;
+        }
+        AXK_LOGW("ota clearmeta: 元信息已清空（下一次 OTA 整包重传）");
         return 0;
     }
 
