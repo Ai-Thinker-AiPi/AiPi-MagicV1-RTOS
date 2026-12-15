@@ -7,9 +7,11 @@
  * 架构（依据团队评估 lvgl-fps-plan）：
  *   - 画面走 **DPU Base/DPI 层**：只有它有 DPI 硬件双地址槽（START/SWAP + SWV），
  *     换址在帧边界原子生效，所以不会出现"上旧下新"的撕裂；
- *   - FULL 模式：每次刷新整屏重绘进一块扫描缓冲，两块缓冲交替提交（旋转要求 FULL）；
+ *   - 单缓冲 DIRECT：LVGL 局部重绘逻辑帧 frames[0]，旋转后写入另一对输出缓冲交替提交；
  *   - 提交后立刻返回（硬件负责帧边界换址），不需要软件等完成事件。
  */
+#include <string.h>
+
 #include "bflb_core.h"
 #include "bflb_mtimer.h"
 #include "bflb_l1c.h"
@@ -34,6 +36,11 @@
 static lv_display_t *s_lvgl_display;
 static void *s_lvgl_frames[2];
 static uint32_t s_lvgl_frame_bytes;
+/** @brief 旋转后的输出缓冲（DPU 扫描用）：out0 = frames[1]，out1 = 额外的第 3 帧 */
+__attribute__((section(".psram_noinit"), aligned(64)))
+static uint8_t s_lvgl_out_extra[AXK_LVGL_FRAME_BYTES];
+static uint8_t *s_lvgl_out[2];
+static uint8_t s_lvgl_out_next;
 /** @brief 显示旋转象限：0/1/2/3 = 0/90/180/270°（内容顺时针旋转） */
 static uint8_t s_lvgl_rot_quarter;
 /** @brief 旋转切换次数（状态/诊断） */
@@ -56,12 +63,12 @@ static uint32_t axk_lvgl_tick_cb(void)
 }
 
 /**
- * @brief LVGL flush（FULL 双缓冲）
+ * @brief LVGL flush（单缓冲 DIRECT + 双旋转输出缓冲）
  *
- * FULL 模式：任一失效区都会触发整屏重绘（不做 DIRECT 的 sync_areas 局部同步）。
- * 因此对刚渲染完的整帧原地做方向旋转是自洽的：下一帧无论如何都会重新画满整屏，
- * 不存在“同步过来的已旋转像素被再次旋转”的路径。
- * 只提交刚渲染完的那块缓冲，然后不 ready，等 flush_wait 里确认硬件换址完成。
+ * 逻辑帧只画在 frames[0]（单缓冲 DIRECT，局部重绘/同步语义由 LVGL 自己维护，不会把已旋转
+ * 像素再转一次）；这里把逻辑帧拷贝到两块输出缓冲之一并按象限旋转，再交给 DPU。
+ * 输出缓冲交替使用：DPU 扫描上一块时写另一块，帧边界原子换址。
+ * 只提交整帧（last flush），然后不 ready，等 flush_wait 里确认硬件换址完成。
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -76,34 +83,41 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
-    /* 整帧渲染完成（FULL 模式 last flush = 整屏）：按当前旋转象限原地旋转这一帧。
-     * 旋转发生在提交（base flip）之前，DPU 此刻扫描的是另一块缓冲，不会撕裂。
-     * 注意必须用 FULL 而非 DIRECT：DIRECT 会把已旋转缓冲的局部区域同步到下一块，
-     * 下一次局部重绘再整帧旋转就会把未重绘部分转两次（见 docs/screen-rotation.md）。 */
-    if (s_lvgl_rot_quarter != 0U) {
-        axk_lcd_rot_rgb565((uint16_t *)px_map, AXK_LCD_WIDTH, AXK_LCD_HEIGHT,
-                           s_lvgl_rot_quarter);
-    }
+    /* 逻辑帧（px_map = frames[0]）→ 输出缓冲：拷贝 + 按当前象限旋转（不改逻辑帧）。
+     * 旋转发生在提交（base flip）之前，DPU 此刻扫描的是另一块输出缓冲，不会撕裂。 */
+    {
+        uint8_t *out = s_lvgl_out[s_lvgl_out_next];
 
-    /* 有 pending 或目标同址则等一次帧事件，避免 -EBUSY / -EINVAL */
-    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
-        const void *cur = NULL;
-        const void *pend = NULL;
-
-        (void)axk_lcd_base_current(&cur, &pend);
-        if ((pend == NULL) && (cur != px_map)) {
-            break;
+        memcpy(out, px_map, (size_t)AXK_LCD_WIDTH * (size_t)AXK_LCD_HEIGHT * 2U);
+        if (s_lvgl_rot_quarter != 0U) {
+            axk_lcd_rot_rgb565((uint16_t *)out, AXK_LCD_WIDTH, AXK_LCD_HEIGHT,
+                               s_lvgl_rot_quarter);
         }
-        (void)axk_lcd_base_wait(20U);
-    }
 
-    s_last_rc = axk_lcd_base_flip(px_map);
-    if (s_last_rc == -22) { /* -EINVAL：目标就是当前显示帧，等价于已上屏 */
-        const void *cur = NULL;
+        /* 有 pending 或目标同址则等一次帧事件，避免 -EBUSY / -EINVAL */
+        for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
+            const void *cur = NULL;
+            const void *pend = NULL;
 
-        (void)axk_lcd_base_current(&cur, NULL);
-        if (cur == px_map) {
-            s_last_rc = 0;
+            (void)axk_lcd_base_current(&cur, &pend);
+            if ((pend == NULL) && (cur != out)) {
+                break;
+            }
+            (void)axk_lcd_base_wait(20U);
+        }
+
+        s_last_rc = axk_lcd_base_flip(out);
+        if (s_last_rc == -22) { /* -EINVAL：目标就是当前显示帧，等价于已上屏 */
+            const void *cur = NULL;
+
+            (void)axk_lcd_base_current(&cur, NULL);
+            if (cur == out) {
+                s_last_rc = 0;
+            }
+        }
+        if (s_last_rc == 0) {
+            s_last_submit = out;
+            s_lvgl_out_next = (uint8_t)(s_lvgl_out_next ^ 1U);
         }
     }
 
@@ -125,15 +139,14 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     s_cnt_stuck = 0U;
 
     s_cnt_flip_ok++;
-    s_last_submit = px_map;
     /* 故意不 ready：等 flush_wait 里确认硬件换址完成，再让 LVGL 继续 */
 }
 
 /**
  * @brief 下一次渲染前的等待：确认 Base 已完成换址（旧帧退休）
  *
- * LVGL 在 ready 之后会立即把失效区同步到另一块缓冲；
- * 必须保证那块此刻已不被 DPU 扫描，所以这里要等到换址真正生效。
+ * 必须保证上一帧输出缓冲已不被 DPU 扫描（单缓冲 DIRECT 才能安全继续画逻辑帧），
+ * 所以这里等到换址真正生效。
  */
 static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
@@ -214,6 +227,9 @@ int32_t axk_lcd_lvgl_init(void)
     }
 
     axk_lcd_get_frames(&s_lvgl_frames[0], &s_lvgl_frames[1], &s_lvgl_frame_bytes);
+    s_lvgl_out[0] = (uint8_t *)s_lvgl_frames[1];
+    s_lvgl_out[1] = s_lvgl_out_extra;
+    s_lvgl_out_next = 0U;
     /* 自检必须是真实比较：SDK 上报的宽高 × 2 字节必须装得进帧缓冲，
      * 且与编译期缓冲尺寸一致（否则 LVGL 会越界写进 PSRAM 堆） */
     if ((info.width != AXK_LCD_WIDTH) || (info.height != AXK_LCD_HEIGHT) ||
@@ -240,11 +256,13 @@ int32_t axk_lcd_lvgl_init(void)
     lv_display_set_color_format(s_lvgl_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
-    lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
-                           LV_DISPLAY_RENDER_MODE_FULL);
+    /* 单缓冲 DIRECT：LVGL 只画逻辑帧 frames[0]；旋转输出另走两块输出缓冲 */
+    lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], NULL, s_lvgl_frame_bytes,
+                           LV_DISPLAY_RENDER_MODE_DIRECT);
 
-    AXK_LOGI("[lvgl] v%d.%d.%d port ready (Base layer, FULL), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
-             LVGL_VERSION_PATCH, (int)info.width, (int)info.height);
+    AXK_LOGI("[lvgl] v%d.%d.%d port ready (Base layer, DIRECT single + rot out), %dx%d",
+             LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, (int)info.width,
+             (int)info.height);
     return 0;
 }
 
