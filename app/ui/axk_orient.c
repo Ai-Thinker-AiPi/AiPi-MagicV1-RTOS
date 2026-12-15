@@ -8,7 +8,7 @@
  * 该姿势 SC7A20 重力读数以 +X 主导（实测 x≈+1000、y≈+50、z≈-50），记为索引 0；
  * 用户 16:20 口径：+X 就是屏幕初始方向 0°、未经过旋转（像素 quarter 0）。
  * 顺时针转 → +Y(索引1)→quarter1(90°)、-X(2)→quarter2(180°)、-Y(3)→quarter3(270°)；
- * 平放（|Z| 主导，屏幕朝上/下）按 16:09 口径回到 0°（索引0 → quarter0）。
+ * 平放（|Z| 主导，屏幕朝上/下）**保持当前方向**（用户 17:5x 口径：不能回默认）。
  *
  * 去抖：50 ms 采样、连续 2 次同一候选 + 150 ms settle 才切换（识别更快；运动判据防 0→180 中途在 90 停）。
  * 滞回：当前轴分量已为负（偏转>90°）直接进入候选；
@@ -116,14 +116,12 @@ int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index)
     if (index == NULL) {
         return 0;
     }
-    /* 平放/屏面朝上或朝下（|Z| 主导）：按用户口径回到默认方向（索引 0，angle 0°） */
+    /* 平放/屏面朝上或朝下（|Z| 主导）或近于平放：不判定，保持当前方向 */
     if ((az >= ax) && (az >= ay) && (az > AXK_ORIENT_TILT_MIN)) {
-        *index = 0U;
-        return 1;
+        return 0;
     }
     if ((ax <= AXK_ORIENT_TILT_MIN) && (ay <= AXK_ORIENT_TILT_MIN)) {
-        *index = 0U;
-        return 1;
+        return 0;
     }
     if (ax >= ay) {
         *index = (x > 0) ? 0U : 2U; /* +X=默认 0°；-X=180° */
@@ -476,7 +474,7 @@ static int32_t axk_orient_selftest(void)
         }
     }
     q = 0xAAU;
-    if ((axk_orient_classify(0, 0, -1000, &q) == 1) && (q == 0U)) {
+    if (axk_orient_classify(0, 0, -1000, &q) == 0) {
         pass++;
     } else {
         fail++;
