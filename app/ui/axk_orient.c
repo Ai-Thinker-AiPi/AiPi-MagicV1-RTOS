@@ -4,12 +4,14 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-15
  *
- * 传感器坐标按 ATTITUDE 文档实测口径（与模型一致）：屏幕法线=+Z、顶部=+Y，右手系
- * （+X 向右）。SC7A20 实测平放（屏幕朝上）读 z≈-1023（输出重力方向而非比力），故：
- *   顶部朝上（竖屏）= -Y → 0°；设备顺时针转 90°（顶边在右）= +X → 内容需逆时针补 90° → 270°；
- *   倒置 = +Y → 180°；逆时针 90° = -X → 内容需顺时针补 90° → 90°。平放（|Z| 主导）保持当前方向。
+ * 默认正方向（用户 2026-12-15 实机指定）：设备横持、屏幕（面板）顶部朝右的姿势；
+ * 该姿势 SC7A20 重力读数以 +X 主导（实测 x≈+1000、y≈+50、z≈-50），记为索引 0 / 角度 0°。
+ * 相对默认姿势顺时针转 90° → +Y 主导 → 索引 1（90°）；180° → -X → 索引 2；270° → -Y → 索引 3。
+ * 平放（|Z| 主导，屏幕朝上/下）保持当前索引。
+ * 像素旋转角 quarter = (3 - 索引) & 3：索引 0 时内容需逆时针 90°（q3），在该姿势下对人眼正向。
  *
- * 去抖：连续 3 次（100 ms/次）同象限才切换，防止手抖/单次误判导致来回翻。
+ * 去抖：连续 3 次（100 ms/次）满足同一候选才切换。滞回：当前轴分量已为负（偏转>90°）直接进入候选；
+ * 否则候选轴分量需 > 2×当前轴分量（约 63.4°）才进入候选，避免 45° 附近来回翻。
  */
 #include <string.h>
 
@@ -29,15 +31,17 @@
 #define AXK_ORIENT_STABLE_N 3U
 /** @brief 斜置判定阈值（原始值，±2g 下 1g≈1024；约 0.39g） */
 #define AXK_ORIENT_TILT_MIN 400
+/** @brief 切换滞回比：候选轴分量 > 2×当前轴分量（约 63.4°）；当前轴已反号（>90°）直接允许 */
+#define AXK_ORIENT_SWITCH_RATIO 2
 /** @brief 候选无效哨兵 */
 #define AXK_ORIENT_CAND_NONE 0xFFU
 
 static volatile uint8_t s_orient_auto = AXK_ORIENT_AUTO_DEFAULT;
-static volatile uint8_t s_orient_quarter;       /* 已生效的显示旋转象限 */
+static volatile uint8_t s_orient_index;         /* 已生效的方向索引（0=默认，1=90°，2=180°，3=270°） */
 static volatile uint8_t s_orient_cand = AXK_ORIENT_CAND_NONE;
 static volatile uint8_t s_orient_cand_cnt;
 static volatile uint8_t s_orient_req_valid;
-static volatile uint8_t s_orient_req_quarter;
+static volatile uint8_t s_orient_req_index;
 static volatile uint32_t s_orient_changes;
 static volatile int16_t s_orient_raw_x;
 static volatile int16_t s_orient_raw_y;
@@ -45,39 +49,43 @@ static volatile int16_t s_orient_raw_z;
 static volatile uint8_t s_orient_raw_valid;
 
 /**
- * @brief 应用一个旋转象限（必须在 LVGL 任务上下文调用）
+ * @brief 应用一个方向索引（必须在 LVGL 任务上下文调用）
  *
- * @param[in] quarter 象限 0..3
+ * @param[in] index 方向索引 0=默认、1=90°、2=180°、3=270°
  * @return void
  */
-static void axk_orient_apply(uint8_t quarter)
+static void axk_orient_apply(uint8_t index)
 {
-    if (quarter == s_orient_quarter) {
+    uint8_t quarter;
+
+    if (index == s_orient_index) {
         return;
     }
+    quarter = (uint8_t)((3U - index) & 3U); /* 内容需反向补偿：索引 0 → 像素逆时针 90°（q3） */
     axk_lcd_lvgl_set_rotation(quarter);
-    s_orient_quarter = quarter;
+    s_orient_index = index;
     s_orient_changes++;
-    AXK_LOGI("[orient] rotate -> %u deg (auto=%s)", (unsigned)(quarter * 90U),
-             (s_orient_auto != 0U) ? "on" : "off");
+    AXK_LOGI("[orient] rotate -> %u deg (auto=%s, raw=%d,%d,%d)", (unsigned)(index * 90U),
+             (s_orient_auto != 0U) ? "on" : "off", (int)s_orient_raw_x, (int)s_orient_raw_y,
+             (int)s_orient_raw_z);
 }
 
 /**
- * @brief 三轴重力判定旋转象限
+ * @brief 三轴重力判定方向索引（相对默认姿态：+X=0，+Y=90°，-X=180°，-Y=270°）
  *
- * @param[in]  x       X 轴原始值
- * @param[in]  y       Y 轴原始值
- * @param[in]  z       Z 轴原始值
- * @param[out] quarter 输出象限
+ * @param[in]  x      X 轴原始值
+ * @param[in]  y      Y 轴原始值
+ * @param[in]  z      Z 轴原始值
+ * @param[out] index  输出方向索引（0=默认，1=90°，2=180°，3=270°）
  * @return int32_t 1 = 已判定；0 = 平放/不确定
  */
-int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *quarter)
+int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index)
 {
     int32_t ax = (x < 0) ? -(int32_t)x : (int32_t)x;
     int32_t ay = (y < 0) ? -(int32_t)y : (int32_t)y;
     int32_t az = (z < 0) ? -(int32_t)z : (int32_t)z;
 
-    if (quarter == NULL) {
+    if (index == NULL) {
         return 0;
     }
     /* 平放/屏面朝上或朝下（|Z| 主导）：保持当前方向 */
@@ -88,12 +96,33 @@ int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *quarter)
         return 0;
     }
     if (ax >= ay) {
-        /* 设备顺时针转（顶边在右，X>0）→ 内容逆时针 90°（q3）；逆时针转 → 内容顺时针 90°（q1） */
-        *quarter = (x > 0) ? 3U : 1U;
+        *index = (x > 0) ? 0U : 2U; /* +X=默认 0°；-X=180° */
     } else {
-        *quarter = (y < 0) ? 0U : 2U;
+        *index = (y > 0) ? 1U : 3U; /* +Y=顺时针 90°；-Y=270° */
     }
     return 1;
+}
+
+/**
+ * @brief 取重力在某个方向索引对应轴上的分量
+ *
+ * @param[in] x     X 原始值
+ * @param[in] y     Y 原始值
+ * @param[in] index 方向索引
+ * @return int32_t 轴分量（沿该索引方向为正）
+ */
+static int32_t axk_orient_axis_component(int32_t x, int32_t y, uint8_t index)
+{
+    switch (index & 3U) {
+        case 0U:
+            return x;
+        case 1U:
+            return y;
+        case 2U:
+            return -x;
+        default:
+            return -y;
+    }
 }
 
 /**
@@ -114,7 +143,7 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     /* shell 手动旋转请求：在 LVGL 上下文落地（避免跨任务调用 LVGL） */
     if (s_orient_req_valid != 0U) {
         s_orient_req_valid = 0U;
-        axk_orient_apply(s_orient_req_quarter);
+        axk_orient_apply(s_orient_req_index);
     }
     if (s_orient_auto == 0U) {
         s_orient_cand = AXK_ORIENT_CAND_NONE;
@@ -134,10 +163,21 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
         s_orient_cand_cnt = 0U;
         return;
     }
-    if (q == s_orient_quarter) {
+    if (q == s_orient_index) {
         s_orient_cand = AXK_ORIENT_CAND_NONE;
         s_orient_cand_cnt = 0U;
         return;
+    }
+    {
+        int32_t cand = axk_orient_axis_component(x, y, q);
+        int32_t cur = axk_orient_axis_component(x, y, s_orient_index);
+
+        /* 滞回：当前轴已是负（偏转>90°）直接允许；否则候选轴需 >2×当前轴（约 63.4°） */
+        if ((cur >= 0) && (cand <= (cur * AXK_ORIENT_SWITCH_RATIO))) {
+            s_orient_cand = AXK_ORIENT_CAND_NONE;
+            s_orient_cand_cnt = 0U;
+            return;
+        }
     }
     if (q == s_orient_cand) {
         if (s_orient_cand_cnt < 255U) {
@@ -161,8 +201,11 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
  */
 int32_t axk_orient_start(void)
 {
-    lv_timer_t *t = lv_timer_create(axk_orient_timer_cb, AXK_ORIENT_PERIOD_MS, NULL);
+    lv_timer_t *t;
 
+    /* 上电即按默认基准方向显示（索引 0 → 像素 quarter 3） */
+    axk_lcd_lvgl_set_rotation((uint8_t)((3U - s_orient_index) & 3U));
+    t = lv_timer_create(axk_orient_timer_cb, AXK_ORIENT_PERIOD_MS, NULL);
     if (t == NULL) {
         return AXK_ERROR;
     }
@@ -196,13 +239,13 @@ uint8_t axk_orient_auto_enabled(void)
 }
 
 /**
- * @brief 当前显示旋转角度（度）
+ * @brief 当前方向角度（度，相对默认姿态：默认=0°，顺时针每 90° 增加）
  *
  * @return uint16_t 0/90/180/270
  */
 uint16_t axk_orient_get_angle(void)
 {
-    return (uint16_t)(s_orient_quarter * 90U);
+    return (uint16_t)(s_orient_index * 90U);
 }
 
 /**
@@ -216,7 +259,7 @@ int32_t axk_orient_set_angle(uint16_t deg)
     if ((deg != 0U) && (deg != 90U) && (deg != 180U) && (deg != 270U)) {
         return AXK_ERROR;
     }
-    s_orient_req_quarter = (uint8_t)(deg / 90U);
+    s_orient_req_index = (uint8_t)(deg / 90U);
     s_orient_req_valid = 1U;
     return AXK_OK;
 }
@@ -229,10 +272,10 @@ int32_t axk_orient_set_angle(uint16_t deg)
 static int32_t axk_orient_selftest(void)
 {
     static const int16_t cases[4][3] = {
-        { 0, -1000, 0 }, /* 顶部朝上：0° */
-        { -1000, 0, 0 }, /* 设备逆时针 90°：内容顺时针 90° → 90° */
-        { 0, 1000, 0 },  /* 倒置：180° */
-        { 1000, 0, 0 },  /* 设备顺时针 90°：内容逆时针 90° → 270° */
+        { 1000, 0, 0 },  /* 默认基准（+X，面板顶部朝右）：0° */
+        { 0, 1000, 0 },  /* 相对默认顺时针 90°（+Y）：90° */
+        { -1000, 0, 0 }, /* 180°（-X）：180° */
+        { 0, -1000, 0 }, /* 270°（-Y）：270° */
     };
     uint16_t px[16];
     uint16_t org[16];
@@ -326,7 +369,7 @@ static int cmd_rot(int argc, char **argv)
 {
     if ((argc < 2) || (strcmp(argv[1], "status") == 0)) {
         AXK_LOGI("rot auto=%s angle=%u changes=%u cand=%d cnt=%u raw=%d,%d,%d valid=%u",
-                 (s_orient_auto != 0U) ? "on" : "off", (unsigned)(s_orient_quarter * 90U),
+                 (s_orient_auto != 0U) ? "on" : "off", (unsigned)(s_orient_index * 90U),
                  (unsigned)s_orient_changes,
                  (s_orient_cand == AXK_ORIENT_CAND_NONE) ? -1 : (int)s_orient_cand,
                  (unsigned)s_orient_cand_cnt, (int)s_orient_raw_x, (int)s_orient_raw_y,
@@ -340,7 +383,7 @@ static int cmd_rot(int argc, char **argv)
         }
         axk_orient_set_auto((strcmp(argv[2], "on") == 0) ? 1U : 0U);
         AXK_LOGI("rot auto %s (angle=%u)", (s_orient_auto != 0U) ? "on" : "off",
-                 (unsigned)(s_orient_quarter * 90U));
+                 (unsigned)(s_orient_index * 90U));
         return 0;
     }
     if (strcmp(argv[1], "raw") == 0) {

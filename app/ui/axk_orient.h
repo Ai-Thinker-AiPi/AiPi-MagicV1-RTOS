@@ -5,8 +5,10 @@
  * @date    2026-12-15
  *
  * 口径：
- *   - 用三轴加速度计（SC7A20）的重力分量判断“设备当前哪条边朝上”，目标方向限定为
- *     0/90/180/270° 四个象限（非连续角度）；平放（|Z| 主导）保持当前方向不变。
+ *   - 用三轴加速度计（SC7A20）的重力分量判断设备姿态。**默认正方向 = 用户横持、
+ *     屏幕（面板）顶部朝右的姿势**（重力读数 +X 主导）；方向角 0/90/180/270° 为相对
+ *     该默认姿态顺时针转过的角度（非连续角度）；平放（|Z| 主导）保持当前方向不变。
+ *   - 切换带滞回（约 63° 才进入候选，回转约 27° 才回退）与 3 次去抖。
  *   - 默认启用自动旋转；`axk_orient_set_auto(0)` 可冻结方向（旋转开关，UI 后续接）。
  *   - 采样在 LVGL 定时器（渲染任务）内进行，仅 100 ms 一次、失败不阻塞；旋转切换
  *     触发整屏重绘。
@@ -42,30 +44,30 @@ void axk_orient_set_auto(uint8_t on);
 uint8_t axk_orient_auto_enabled(void);
 
 /**
- * @brief 当前显示旋转角度（度，顺时针，0/90/180/270）
+ * @brief 当前方向角度（度，相对默认姿态：默认=0°，顺时针每 90° 增加）
  *
- * @return uint16_t 当前角度
+ * @return uint16_t 0/90/180/270
  */
 uint16_t axk_orient_get_angle(void);
 
 /**
  * @brief 请求手动设置旋转角度（绕过自动判定；下一次 LVGL 定时器生效）
  *
- * @param[in] deg 角度 0/90/180/270
+ * @param[in] deg 角度 0/90/180/270（0 = 默认姿态：面板顶部朝右的横持方向）
  * @return int32_t AXK_OK 成功；AXK_ERROR 非法角度
  * @note 不改变自动开关；要固定方向请先 axk_orient_set_auto(0)。
  */
 int32_t axk_orient_set_angle(uint16_t deg);
 
 /**
- * @brief 由三轴重力分量判定目标旋转象限（纯函数，供上板自测）
+ * @brief 由三轴重力分量判定方向索引（纯函数，供上板自测）
  *
- * @param[in]  x       X 轴原始值
- * @param[in]  y       Y 轴原始值
- * @param[in]  z       Z 轴原始值
- * @param[out] quarter 判定出的象限（0=0°，1=90°，2=180°，3=270°，顺时针）
+ * @param[in]  x     X 轴原始值
+ * @param[in]  y     Y 轴原始值
+ * @param[in]  z     Z 轴原始值
+ * @param[out] index 方向索引（0=默认 0°，1=90°，2=180°，3=270°，相对默认顺时针）
  * @return int32_t 1 = 已判定；0 = 平放或不确定（保持当前方向）
  */
-int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *quarter);
+int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index);
 
 #endif /* AXK_ORIENT_H */
