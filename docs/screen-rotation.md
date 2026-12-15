@@ -61,8 +61,8 @@
   每帧 flip + 等 VSYNC（实测 9~11 帧/220 ms ≈ 40~45 fps 过渡）。
 - 终帧用现有精确 quarter 原地旋转收尾（与静态路径逐像素一致），`s_lvgl_rot_quarter` 更新为 target。
 - 动画期间 LVGL flush 任务被阻塞 ≈220 ms（触摸顺延，不丢状态）；新的角度请求合并到 target。
-- `rot selftest` 增两条：任意角 90°/270° 与 quarter1/3 逐像素一致 → pass=28 fail=0。
-- 实测：`[lvgl] rot anim 0->90 deg, 11 frames` / `0->270 deg, 10 frames` / `270->0 deg, 9 frames`；
+- `rot selftest` 增 checks：任意角 90/270/180 与 quarter1/3/2 逐像素一致、0° 恒等、45° 中心不动+四角填黑 → pass=31 fail=0。
+- 实测：`[lvgl] rot anim 0->90 deg, 11 frames` / `0->270 deg, 10 frames` / `270->0 deg, 9 frames`（评审整改后单帧确认退休：`0->90 deg, 9 frames`）；
   动画窗口中 duty≈55% fps=11 flips=39，之后恢复 fps=3 / duty≈25~34%，`rc=0`。
 - 不需要额外帧缓冲、不改 aipi-os：只动 `bsp/lcd/axk_lcd_rotate.*`、`bsp/lcd/axk_lcd_lvgl.c`、`app/ui/axk_orient.c`。
 

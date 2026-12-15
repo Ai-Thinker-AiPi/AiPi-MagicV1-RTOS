@@ -72,8 +72,8 @@
 
 按方案 A 已落地：`axk_lcd_rot_rgb565_angle()`（Q15 sin 表、中心反算最近邻、越界填黑）
 + `axk_lvgl_rot_animate()`（flush 内 220 ms smoothstep、最短路径、逐帧 flip/vsync、终帧精确 quarter）。
-- 实机：`rot anim 0->90 deg, 11 frames` / `0->270 deg, 10 frames` / `270->0 deg, 9 frames`（≈40~45 fps 过渡）；
+- 实机：`rot anim 0->90 deg, 11 frames` / `0->270 deg, 10 frames` / `270->0 deg, 9 frames`（≈40~45 fps 过渡）；评审整改后（中间帧确认退休）`0->90 deg, 9 frames`；
   动画窗口 lvgl duty≈55% fps=11 flips=39，结束回到 fps=3；`rc=0` 无翻转错误。
-- `rot selftest` pass=28 fail=0（新增任意角 90/270 与 quarter 逐像素一致两条）。
+- `rot selftest` pass=31 fail=0（角 0/90/180/270 与 quarter 一致 + 45° 中心/四角填充）。
 - 主机侧：gcc 单测 angle 0/90/270 与 quarter 0/1/3 逐像素一致（460×460 全帧 0 mismatch）。
 - 未动 `libs/aipi-os` / `os`；未新增帧缓冲；`LV_USE_MATRIX` 等配置未改。
