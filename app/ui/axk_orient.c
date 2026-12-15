@@ -31,6 +31,8 @@
 #define AXK_ORIENT_STABLE_N 3U
 /** @brief 候选稳定后再等这么久才应用（毫秒）：避免 0→180 途中在 90° 提前落脚、分成两段动画 */
 #define AXK_ORIENT_SETTLE_MS 300U
+/** @brief 判定“设备还在转动”的相邻样本加速度差值阈值（|Δx|+|Δy|，原始值） */
+#define AXK_ORIENT_MOVE_DELTA 90
 /** @brief 斜置判定阈值（原始值，±2g 下 1g≈1024；约 0.39g） */
 #define AXK_ORIENT_TILT_MIN 400
 /** @brief 切换滞回比：候选轴分量 > 2×当前轴分量（约 63.4°）；当前轴已反号（>90°）直接允许 */
@@ -46,6 +48,9 @@ static volatile uint8_t s_orient_cand = AXK_ORIENT_CAND_NONE;
 static volatile uint8_t s_orient_cand_cnt;
 static volatile uint8_t s_orient_settling;
 static volatile uint32_t s_orient_settle_t0;
+static int16_t s_orient_prev_x;
+static int16_t s_orient_prev_y;
+static uint8_t s_orient_prev_valid;
 static volatile uint8_t s_orient_req_valid;
 static volatile uint8_t s_orient_req_index;
 static volatile uint32_t s_orient_changes;
@@ -190,15 +195,42 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
         s_orient_cand = AXK_ORIENT_CAND_NONE;
         s_orient_cand_cnt = 0U;
         s_orient_settling = 0U;
+        s_orient_prev_valid = 0U;
         return;
     }
     if (axk_imu_read(&x, &y, &z) != 0) {
+        /* 读失败：清空计数，避免中断时长被算进去抖/settle、恢复后首样本就应用 */
+        s_orient_cand = AXK_ORIENT_CAND_NONE;
+        s_orient_cand_cnt = 0U;
+        s_orient_settling = 0U;
+        s_orient_prev_valid = 0U;
         return;
     }
     s_orient_raw_x = x;
     s_orient_raw_y = y;
     s_orient_raw_z = z;
     s_orient_raw_valid = 1U;
+
+    /* 还在转动：相邻样本差值大 → 视为运动，清空去抖/稳定计数（慢速 0→180 也不会停在 90 落地） */
+    if (s_orient_prev_valid != 0U) {
+        int32_t dx = (int32_t)x - (int32_t)s_orient_prev_x;
+        int32_t dy = (int32_t)y - (int32_t)s_orient_prev_y;
+
+        if (dx < 0) {
+            dx = -dx;
+        }
+        if (dy < 0) {
+            dy = -dy;
+        }
+        if ((dx + dy) > (int32_t)AXK_ORIENT_MOVE_DELTA) {
+            s_orient_cand = AXK_ORIENT_CAND_NONE;
+            s_orient_cand_cnt = 0U;
+            s_orient_settling = 0U;
+        }
+    }
+    s_orient_prev_x = x;
+    s_orient_prev_y = y;
+    s_orient_prev_valid = 1U;
 
     /* 诊断日志：IMU 方向（axk_imu_direction 的 +X/-Y/...）与当前屏幕旋转方向（角度/quarter） */
     if ((uint32_t)(lv_tick_get() - s_orient_last_log_ms) >= AXK_ORIENT_LOG_MS) {
@@ -327,6 +359,10 @@ int32_t axk_orient_set_angle(uint16_t deg)
     }
     s_orient_req_index = (uint8_t)((deg / 90U) & 3U);
     s_orient_req_valid = 1U;
+    s_orient_cand = AXK_ORIENT_CAND_NONE;
+    s_orient_cand_cnt = 0U;
+    s_orient_settling = 0U;
+    s_orient_prev_valid = 0U;
     return AXK_OK;
 }
 
