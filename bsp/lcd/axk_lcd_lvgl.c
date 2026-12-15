@@ -10,6 +10,7 @@
  *   - 单缓冲 DIRECT：LVGL 局部重绘逻辑帧 frames[0]，旋转后写入另一对输出缓冲交替提交；
  *   - 提交后立刻返回（硬件负责帧边界换址），不需要软件等完成事件。
  */
+#include <errno.h>
 #include <string.h>
 
 #include "bflb_core.h"
@@ -34,6 +35,19 @@
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
 /** @brief 旋转过渡动画时长（毫秒） */
 #define AXK_LVGL_ROT_ANIM_MS 220U
+/** @brief 旋转象限数 / 每象限角度 / 整圆角度 */
+#define AXK_LVGL_ROT_QUADS       4U
+#define AXK_LVGL_DEG_PER_QUAD    90U
+#define AXK_LVGL_DEG_FULL        360U
+/** @brief 动画进度与 smoothstep 定点常量：e = p*p*(3000-2p)/1000000 */
+#define AXK_LVGL_ANIM_PMAX       1000U
+#define AXK_LVGL_ANIM_SMOOTH_A   3000U
+#define AXK_LVGL_ANIM_SMOOTH_B   2U
+#define AXK_LVGL_ANIM_SMOOTH_DIV 1000000ULL
+/** @brief flip 前重试次数与等待步长（毫秒） */
+#define AXK_LVGL_FLIP_RETRY      3U
+#define AXK_LVGL_BASE_WAIT_MS    20U
+#define AXK_LVGL_BASE_WAIT_STEP_MS 5U
 
 static lv_display_t *s_lvgl_display;
 static void *s_lvgl_frames[2];
@@ -74,7 +88,7 @@ static uint32_t axk_lvgl_tick_cb(void)
  */
 static int32_t axk_lvgl_submit_out(uint8_t *out)
 {
-    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
+    for (uint32_t attempt = 0U; attempt < AXK_LVGL_FLIP_RETRY; attempt++) {
         const void *cur = NULL;
         const void *pend = NULL;
 
@@ -82,11 +96,11 @@ static int32_t axk_lvgl_submit_out(uint8_t *out)
         if ((pend == NULL) && (cur != out)) {
             break;
         }
-        (void)axk_lcd_base_wait(20U);
+        (void)axk_lcd_base_wait(AXK_LVGL_BASE_WAIT_MS);
     }
 
     s_last_rc = axk_lcd_base_flip(out);
-    if (s_last_rc == -22) { /* -EINVAL：目标就是当前显示帧，等价于已上屏 */
+    if (s_last_rc == -EINVAL) { /* 目标就是当前显示帧，等价于已上屏 */
         const void *cur = NULL;
 
         (void)axk_lcd_base_current(&cur, NULL);
@@ -115,6 +129,27 @@ static int32_t axk_lvgl_submit_out(uint8_t *out)
 }
 
 /**
+ * @brief 等上一帧真正被 DPU 接替（cur == s_last_submit），供复用输出缓冲前确认
+ *
+ * 动画中间帧之间必须调用：VSYNC 信号量可能有旧许可，不能只靠 wait_vsync 就认为旧缓冲安全。
+ *
+ * @return void
+ */
+static void axk_lvgl_wait_submitted(void)
+{
+    const void *cur = NULL;
+
+    (void)axk_lcd_base_wait_vsync(AXK_LVGL_BASE_WAIT_MS);
+    for (uint32_t attempt = 0U; attempt < AXK_LVGL_FLIP_RETRY; attempt++) {
+        (void)axk_lcd_base_current(&cur, NULL);
+        if (cur == s_last_submit) {
+            break;
+        }
+        (void)axk_lcd_base_wait(AXK_LVGL_BASE_WAIT_STEP_MS);
+    }
+}
+
+/**
  * @brief 旋转过渡动画：flush 内串行把当前象限平滑转到目标象限
  *
  * 以逻辑帧 px_map（未旋转）为源，按 ease-in-out 的中间角度做任意角最近邻旋转到两块
@@ -128,17 +163,17 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
     uint8_t from = s_lvgl_rot_quarter;
     uint8_t to = s_lvgl_rot_target;
     int32_t delta = (int32_t)to - (int32_t)from;
-    int32_t start_deg = (int32_t)from * 90;
+    int32_t start_deg = (int32_t)from * (int32_t)AXK_LVGL_DEG_PER_QUAD;
     int32_t end_deg;
     uint32_t t0;
     uint32_t frames = 0U;
 
-    if (delta == 3) {
+    if (delta == ((int32_t)AXK_LVGL_ROT_QUADS - 1)) {
         delta = -1; /* 取最短路径：270° → -90° */
-    } else if (delta == -3) {
+    } else if (delta == -(int32_t)(AXK_LVGL_ROT_QUADS - 1)) {
         delta = 1;
     }
-    end_deg = start_deg + (delta * 90);
+    end_deg = start_deg + (delta * (int32_t)AXK_LVGL_DEG_PER_QUAD);
     t0 = lv_tick_get();
 
     for (;;) {
@@ -151,13 +186,17 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         if (elapsed >= AXK_LVGL_ROT_ANIM_MS) {
             break;
         }
-        p = (elapsed * 1000U) / AXK_LVGL_ROT_ANIM_MS;
+        p = (elapsed * AXK_LVGL_ANIM_PMAX) / AXK_LVGL_ROT_ANIM_MS;
         /* smoothstep: e = p*p*(3-2*p)，p∈[0,1] 映射到 [0,1] */
-        e = (uint32_t)(((uint64_t)p * (uint64_t)p * (uint64_t)(3000U - (2U * p))) / 1000000ULL);
-        ang = start_deg + (int32_t)(((int64_t)(end_deg - start_deg) * (int64_t)e) / 1000);
-        ang %= 360;
+        e = (uint32_t)(((uint64_t)p * (uint64_t)p *
+                        (uint64_t)(AXK_LVGL_ANIM_SMOOTH_A -
+                                   (AXK_LVGL_ANIM_SMOOTH_B * p))) /
+                       AXK_LVGL_ANIM_SMOOTH_DIV);
+        ang = start_deg +
+              (int32_t)(((int64_t)(end_deg - start_deg) * (int64_t)e) / (int64_t)AXK_LVGL_ANIM_PMAX);
+        ang %= (int32_t)AXK_LVGL_DEG_FULL;
         if (ang < 0) {
-            ang += 360;
+            ang += (int32_t)AXK_LVGL_DEG_FULL;
         }
 
         out = s_lvgl_out[s_lvgl_out_next];
@@ -168,7 +207,7 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         }
         s_lvgl_out_next = (uint8_t)(s_lvgl_out_next ^ 1U);
         frames++;
-        (void)axk_lcd_base_wait_vsync(20U);
+        axk_lvgl_wait_submitted(); /* 确认本帧已上屏（旧缓冲退休）再画下一中间帧 */
     }
 
     /* 终帧：精确 quarter 旋转（与静态路径逐像素一致） */
@@ -186,8 +225,8 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         frames++;
     }
     s_lvgl_rot_quarter = to;
-    AXK_LOGI("[lvgl] rot anim %u->%u deg, %u frames", (unsigned)(from * 90U),
-             (unsigned)(to * 90U), (unsigned)frames);
+    AXK_LOGI("[lvgl] rot anim %u->%u deg, %u frames", (unsigned)(from * AXK_LVGL_DEG_PER_QUAD),
+             (unsigned)(to * AXK_LVGL_DEG_PER_QUAD), (unsigned)frames);
     return 0;
 }
 
@@ -244,20 +283,9 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
  */
 static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
-    const void *cur = NULL;
-
-    /* 先把节拍对齐到帧边界，再确认换址已生效：
+    /* 先对齐帧边界并确认换址已生效（cur == s_last_submit）：
      * 刷新周期设成 1 ms，真正决定帧率的是这里的 VSYNC 等待。 */
-    (void)axk_lcd_base_wait_vsync(20U);
-
-    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
-        (void)axk_lcd_base_current(&cur, NULL);
-        if (cur == s_last_submit) {
-            break;
-        }
-        (void)axk_lcd_base_wait(5U);
-    }
-
+    axk_lvgl_wait_submitted();
     lv_display_flush_ready(disp);
 }
 

@@ -376,6 +376,39 @@ static int32_t axk_orient_selftest(void)
         } else {
             fail++;
         }
+        for (uint32_t i = 0U; i < 16U; i++) {
+            qbuf[i] = org[i];
+        }
+        axk_lcd_rot_rgb565(qbuf, 4U, 4U, 2U);
+        axk_lcd_rot_rgb565_angle(org, abuf, 4U, 4U, 180);
+        if (memcmp(qbuf, abuf, sizeof(qbuf)) == 0) {
+            pass++;
+        } else {
+            fail++;
+        }
+        axk_lcd_rot_rgb565_angle(org, abuf, 4U, 4U, 0);
+        if (memcmp(org, abuf, sizeof(qbuf)) == 0) {
+            pass++;
+        } else {
+            fail++;
+        }
+    }
+    /* 45°：中心像素不动，旋转后四个角落在画面外 → 填黑 0 */
+    {
+        uint16_t src9[81];
+        uint16_t dst9[81];
+
+        for (uint32_t i = 0U; i < 81U; i++) {
+            src9[i] = (uint16_t)(i + 1U);
+        }
+        src9[(4U * 9U) + 4U] = 0x1234U;
+        axk_lcd_rot_rgb565_angle(src9, dst9, 9U, 9U, 45);
+        if ((dst9[(4U * 9U) + 4U] == 0x1234U) && (dst9[0] == 0U) && (dst9[8U] == 0U) &&
+            (dst9[72U] == 0U) && (dst9[80U] == 0U)) {
+            pass++;
+        } else {
+            fail++;
+        }
     }
     for (uint32_t i = 0U; i < 4U; i++) {
         uint8_t want = (uint8_t)i;

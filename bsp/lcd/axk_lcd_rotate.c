@@ -8,6 +8,14 @@
 
 #include "axk_lcd_rotate.h"
 
+/** @brief 任意角旋转几何/定点常量 */
+#define AXK_LCD_ANGLE_FULL   360
+#define AXK_LCD_ANGLE_QUAD   90
+#define AXK_LCD_FIX_SHIFT    16
+#define AXK_LCD_TRIG_SHIFT   15
+#define AXK_LCD_FIX_ONE      65536
+#define AXK_LCD_TRIG_STEP    (AXK_LCD_FIX_ONE >> AXK_LCD_TRIG_SHIFT)
+
 /**
  * @brief 方阵 RGB565 原地顺时针旋转 90°
  *
@@ -175,32 +183,31 @@ void axk_lcd_rot_rgb565_angle(const uint16_t *src, uint16_t *dst, uint32_t w, ui
     if ((src == NULL) || (dst == NULL) || (w == 0U) || (h == 0U)) {
         return;
     }
-    deg = angle_deg % 360;
+    deg = angle_deg % AXK_LCD_ANGLE_FULL;
     if (deg < 0) {
-        deg += 360;
+        deg += AXK_LCD_ANGLE_FULL;
     }
     sn = s_axk_sin_q15[deg];
-    cs = s_axk_sin_q15[(deg + 90) % 360];
-    cx = ((int64_t)(w - 1U) * 65536) / 2;
-    cy = ((int64_t)(h - 1U) * 65536) / 2;
+    cs = s_axk_sin_q15[(deg + AXK_LCD_ANGLE_QUAD) % AXK_LCD_ANGLE_FULL];
+    cx = (((int64_t)(w - 1U)) << AXK_LCD_FIX_SHIFT) / 2;
+    cy = (((int64_t)(h - 1U)) << AXK_LCD_FIX_SHIFT) / 2;
 
     for (uint32_t y = 0U; y < h; y++) {
-        int64_t dy = (((int64_t)y) << 16) - cy;
-        int64_t sx = cx + (((int64_t)cs * (-cx) + (int64_t)sn * dy) >> 15);
-        int64_t sy = cy + (((int64_t)(-sn) * (-cx) + (int64_t)cs * dy) >> 15);
+        int64_t dy = (((int64_t)y) << AXK_LCD_FIX_SHIFT) - cy;
+        int64_t sx = cx + (((int64_t)cs * (-cx) + (int64_t)sn * dy) >> AXK_LCD_TRIG_SHIFT);
+        int64_t sy = cy + (((int64_t)(-sn) * (-cx) + (int64_t)cs * dy) >> AXK_LCD_TRIG_SHIFT);
 
         for (uint32_t x = 0U; x < w; x++) {
-            int32_t qx = (int32_t)(sx >> 16);
-            int32_t qy = (int32_t)(sy >> 16);
+            int32_t qx = (int32_t)(sx >> AXK_LCD_FIX_SHIFT);
+            int32_t qy = (int32_t)(sy >> AXK_LCD_FIX_SHIFT);
 
             if ((qx >= 0) && (qx < (int32_t)w) && (qy >= 0) && (qy < (int32_t)h)) {
                 dst[y * w + x] = src[(uint32_t)qy * w + (uint32_t)qx];
             } else {
                 dst[y * w + x] = 0U;
             }
-            sx += (int64_t)cs * 2;
-            sy -= (int64_t)sn * 2;
+            sx += (int64_t)cs * AXK_LCD_TRIG_STEP;
+            sy -= (int64_t)sn * AXK_LCD_TRIG_STEP;
         }
     }
 }
-
