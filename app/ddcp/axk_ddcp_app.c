@@ -49,6 +49,17 @@ static volatile uint32_t s_rx_bytes;
 /** @brief 已登记能力数 */
 static volatile uint32_t s_cap_count;
 
+/** @brief 主控侧事件队列：DDCP接收任务只拷贝，事件任务负责打印（禁止回调里阻塞/再call） */
+#define DDCP_EVT_QUEUE_DEPTH  8U
+#define DDCP_EVT_TASK_STACK   2048U
+typedef struct {
+    uint8_t plugin_id;
+    uint8_t cap_id;
+    int16_t value;
+} ddcp_event_msg_t;
+static axk_queue_t s_evt_queue;
+static volatile uint32_t s_evt_drop;
+
 /**
  * @brief 发送回调：把一行交给插件总线
  *
@@ -87,6 +98,51 @@ static int32_t ddcp_rx_task(void *arg)
             g_axk_osal->task_delay((n < 0) ? 10U : DDCP_POLL_MS);
         }
     }
+}
+
+/**
+ * @brief DDCP事件回调（在接收任务上下文执行，不能阻塞）
+ *
+ * Power板对负载在位变化主动上报 notifications/event：name="1.N"(cap_id=N)，value 1=接入/在位，0=拔出/不在位。
+ */
+static void ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t value)
+{
+    ddcp_event_msg_t evt;
+
+    (void)ctx;
+    evt.plugin_id = plugin_id;
+    evt.cap_id = cap_id;
+    evt.value = value;
+    if (g_axk_osal->queue_send(&s_evt_queue, &evt) != AXK_OK) {
+        s_evt_drop++;
+    }
+}
+
+/**
+ * @brief 事件上报任务：把Power板主动通知打印到主控日志
+ *
+ * @param[in] arg 未使用
+ * @return int32_t 不返回
+ */
+static int32_t ddcp_event_task(void *arg)
+{
+    ddcp_event_msg_t evt;
+
+    (void)arg;
+    for (;;) {
+        if (g_axk_osal->queue_recv(&s_evt_queue, &evt, 500U) == AXK_OK) {
+            if ((evt.plugin_id == 1U) && (evt.cap_id >= 1U) && (evt.cap_id <= 6U)) {
+                AXK_LOGI("[pwr] 负载%s CH%u (event 1.%u=%d)",
+                         (evt.value != 0) ? "接入" : "拔出", (unsigned)evt.cap_id,
+                         (unsigned)evt.cap_id, (int)evt.value);
+            } else {
+                AXK_LOGI("[ddcp] event %u.%u=%d", (unsigned)evt.plugin_id,
+                         (unsigned)evt.cap_id, (int)evt.value);
+            }
+        }
+    }
+
+    return AXK_OK;                      /* 不可达 */
 }
 
 /**
@@ -157,7 +213,10 @@ static int32_t ddcp_boot_task(void *arg)
  */
 int32_t axk_ddcp_app_start(void)
 {
-    if (axk_ddcp_transport_init(&s_tp, ddcp_tx, NULL, NULL, NULL) != AXK_OK) {
+    if (g_axk_osal->queue_create(&s_evt_queue, DDCP_EVT_QUEUE_DEPTH, (uint32_t)sizeof(ddcp_event_msg_t)) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (axk_ddcp_transport_init(&s_tp, ddcp_tx, NULL, ddcp_on_event, NULL) != AXK_OK) {
         return AXK_ERROR;
     }
     (void)memset(&s_reg, 0, sizeof(s_reg));
@@ -167,6 +226,9 @@ int32_t axk_ddcp_app_start(void)
         return AXK_ERROR;
     }
     if (g_axk_osal->task_create(ddcp_boot_task, NULL, "ddcpbt", DDCP_BOOT_STACK, AXK_PRIO_NORM) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (g_axk_osal->task_create(ddcp_event_task, NULL, "ddcpevt", DDCP_EVT_TASK_STACK, AXK_PRIO_NORM) != AXK_OK) {
         return AXK_ERROR;
     }
     return AXK_OK;
