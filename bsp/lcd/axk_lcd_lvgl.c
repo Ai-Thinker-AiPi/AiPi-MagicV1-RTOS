@@ -7,7 +7,7 @@
  * 架构（依据团队评估 lvgl-fps-plan）：
  *   - 画面走 **DPU Base/DPI 层**：只有它有 DPI 硬件双地址槽（START/SWAP + SWV），
  *     换址在帧边界原子生效，所以不会出现"上旧下新"的撕裂；
- *   - FULL 模式：每帧整屏渲染进一块扫描缓冲，两块缓冲交替提交；
+ *   - FULL 模式：每次刷新整屏重绘进一块扫描缓冲，两块缓冲交替提交（旋转要求 FULL）；
  *   - 提交后立刻返回（硬件负责帧边界换址），不需要软件等完成事件。
  */
 #include "bflb_core.h"
@@ -56,11 +56,12 @@ static uint32_t axk_lvgl_tick_cb(void)
 }
 
 /**
- * @brief LVGL flush（DIRECT 双缓冲）
+ * @brief LVGL flush（FULL 双缓冲）
  *
- * 只提交刚渲染完的那块缓冲，然后不 ready：
- * LVGL 会在 wait_for_flushing()（= flush_wait_cb）之后自动调用 refr_sync_areas()
- * 把本帧失效区同步到另一块缓冲，保证两块内容一致（消除局部闪）。
+ * FULL 模式：任一失效区都会触发整屏重绘（不做 DIRECT 的 sync_areas 局部同步）。
+ * 因此对刚渲染完的整帧原地做方向旋转是自洽的：下一帧无论如何都会重新画满整屏，
+ * 不存在“同步过来的已旋转像素被再次旋转”的路径。
+ * 只提交刚渲染完的那块缓冲，然后不 ready，等 flush_wait 里确认硬件换址完成。
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -75,9 +76,10 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_last++;
 
-    /* 整帧渲染完成（DIRECT 模式 last flush = 整屏）：按当前旋转象限原地旋转这一帧。
-     * 旋转发生在提交（base flip）之前，DPU 此刻扫描的是另一块缓冲，不会撕裂；
-     * 旋转后 LVGL 的 sync_areas 会把失效区从本缓冲同步到另一块，两块内容仍一致。 */
+    /* 整帧渲染完成（FULL 模式 last flush = 整屏）：按当前旋转象限原地旋转这一帧。
+     * 旋转发生在提交（base flip）之前，DPU 此刻扫描的是另一块缓冲，不会撕裂。
+     * 注意必须用 FULL 而非 DIRECT：DIRECT 会把已旋转缓冲的局部区域同步到下一块，
+     * 下一次局部重绘再整帧旋转就会把未重绘部分转两次（见 docs/screen-rotation.md）。 */
     if (s_lvgl_rot_quarter != 0U) {
         axk_lcd_rot_rgb565((uint16_t *)px_map, AXK_LCD_WIDTH, AXK_LCD_HEIGHT,
                            s_lvgl_rot_quarter);
@@ -124,7 +126,7 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
     s_cnt_flip_ok++;
     s_last_submit = px_map;
-    /* 故意不 ready：等 flush_wait 里确认硬件换址完成，再让 LVGL 做 sync_areas */
+    /* 故意不 ready：等 flush_wait 里确认硬件换址完成，再让 LVGL 继续 */
 }
 
 /**
@@ -239,7 +241,7 @@ int32_t axk_lcd_lvgl_init(void)
     lv_display_set_flush_cb(s_lvgl_display, axk_lvgl_flush_cb);
     lv_display_set_flush_wait_cb(s_lvgl_display, axk_lvgl_flush_wait_cb);
     lv_display_set_buffers(s_lvgl_display, s_lvgl_frames[0], s_lvgl_frames[1], s_lvgl_frame_bytes,
-                           LV_DISPLAY_RENDER_MODE_DIRECT);
+                           LV_DISPLAY_RENDER_MODE_FULL);
 
     AXK_LOGI("[lvgl] v%d.%d.%d port ready (Base layer, FULL), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
              LVGL_VERSION_PATCH, (int)info.width, (int)info.height);
