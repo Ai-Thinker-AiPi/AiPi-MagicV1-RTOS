@@ -31,27 +31,27 @@
     <button id="playbtn">播放</button>
   </div>
 <script>
-/* 总时长 2400ms：图标 0~600ms；文字 700~1200ms；呼吸 1250~2350ms */
+/* 总时长 3300ms：图标 0~900ms；文字 1000~1800ms；呼吸 2000~3300ms */
 const logo = document.getElementById('logo');
 const tagline = document.getElementById('tagline');
 const seek = document.getElementById('seek');
 const tlabel = document.getElementById('tlabel');
-const TOTAL = 2400;
+const TOTAL = 3300;
 let anims = [];
 
 function buildAnims() {
   anims = [
     new KeyframeEffect(logo, [
-      { opacity: 0, transform: 'translateY(14px) scale(.94)' },
+      { opacity: 0, transform: 'translateY(18px) scale(.92)' },
       { opacity: 1, transform: 'none' }
-    ], { duration: 600, delay: 0, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' }),
+    ], { duration: 900, delay: 0, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' }),
     new KeyframeEffect(logo, [
       { opacity: 1 }, { opacity: .82 }, { opacity: 1 }
-    ], { duration: 1100, delay: 1250, easing: 'ease-in-out' }),
+    ], { duration: 1300, delay: 2000, easing: 'ease-in-out' }),
     new KeyframeEffect(tagline, [
-      { opacity: 0, transform: 'translateY(10px)' },
+      { opacity: 0, transform: 'translateY(12px)' },
       { opacity: 1, transform: 'none' }
-    ], { duration: 500, delay: 700, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' })
+    ], { duration: 800, delay: 1000, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' })
   ];
   return anims.map(e => { const a = new Animation(e, document.timeline); a.pause(); return a; });
 }
