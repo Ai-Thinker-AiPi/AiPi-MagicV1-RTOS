@@ -26,7 +26,7 @@
   </div>
   <div class="ctrl">
     <button id="replay">重播</button>
-    <input type="range" id="seek" min="0" max="2400" value="0" step="10">
+    <input type="range" id="seek" min="0" max="3300" value="0" step="10">
     <span id="tlabel">0 ms</span>
     <button id="playbtn">播放</button>
   </div>
@@ -46,7 +46,7 @@ function buildAnims() {
       { opacity: 1, transform: 'none' }
     ], { duration: 900, delay: 0, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' }),
     new KeyframeEffect(logo, [
-      { opacity: 1 }, { opacity: .82 }, { opacity: 1 }
+      { opacity: 1 }, { opacity: .85 }, { opacity: 1 }
     ], { duration: 1300, delay: 2000, easing: 'ease-in-out' }),
     new KeyframeEffect(tagline, [
       { opacity: 0, transform: 'translateY(12px)' },

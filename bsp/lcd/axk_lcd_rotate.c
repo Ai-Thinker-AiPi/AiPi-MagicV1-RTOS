@@ -106,7 +106,7 @@ void axk_lcd_rot_rgb565(uint16_t *px, uint32_t w, uint32_t h, uint8_t quarter)
     }
 }
 
-/** @brief 分块旋转的 tile 边长（16 → 每块 16×16 像素，2 KB 栈上临时块） */
+/** @brief 分块旋转的 tile 边长（32 → 每块 32×32 像素，2 KB 栈上临时块） */
 #define AXK_LCD_ROT_TILE 32U
 
 /**
@@ -118,7 +118,7 @@ void axk_lcd_rot_rgb565(uint16_t *px, uint32_t w, uint32_t h, uint8_t quarter)
  * @param[in]  h       高
  * @param[in]  quarter 顺时针象限 0/1/2/3
  * @return void
- * @note 90/270 仅支持方阵；按 16×16 分块读取源帧再转置写出，访问为 32 字节连续段，
+ * @note 90/270 仅支持方阵；按 32×32 分块读取源帧再转置写出，访问为 64 字节连续段，
  *       比原地四向交换（跨行随机访问 PSRAM）快很多。quarter=0 等价 memcpy。
  */
 void axk_lcd_rot_rgb565_copy(const uint16_t *src, uint16_t *dst, uint32_t w, uint32_t h,

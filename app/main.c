@@ -147,7 +147,7 @@ static void axk_ch9438_echo_cb(uint8_t port, const uint8_t *data, uint32_t len)
     (void)axk_ch9438_uart_write(port, data, len);
 }
 
-/** @brief 显示初始化任务栈（字节）：display_init + lv_init + widgets demo 调用链较深 */
+/** @brief 显示初始化任务栈（字节）：display_init + lv_init + boot splash 调用链较深 */
 #define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
 /** @brief 显示初始化任务优先级：高于 osboot（AXK_PRIO_NORM→10），让屏幕尽早出画面；LVGL 任务（30）再高于它 */
 #define AXK_DISPLAY_INIT_PRIO (configMAX_PRIORITIES - 3U)
@@ -235,7 +235,6 @@ static void axk_display_init_task(void *arg)
         AXK_LOGE("[diag] runtime start failed");
     }
     (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
-    (void)axk_ch9438_cli_start(); /* CH9438 低功耗命令与自动休眠（任务默认 idle 无动作） */
 
     /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
     if (axk_ws2812_init(8U) == 0) {
@@ -269,6 +268,12 @@ static int32_t run_os_boot_task(void *arg)
     if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
                     AXK_DISPLAY_INIT_PRIO, NULL) != pdPASS) {
         AXK_LOGE("[init] display init task create failed");
+    }
+
+    /* aipi-os 启动自检（ABI + 内置 VM 小程序）移到 UI 任务之后：先出画面，再验 OS。 */
+    if (run_selftest() != AXK_OK) {
+        AXK_LOGE("[magicv1] boot selftest failed, halted");
+        halt_forever();
     }
 
     AXK_LOGI("[os] tick_hz=%u", (unsigned)g_axk_osal->tick_hz());
@@ -354,6 +359,9 @@ static int32_t run_os_boot_task(void *arg)
     } else {
         AXK_LOGE("[ch9438] init failed");
     }
+
+    /* CH9438 低功耗 CLI 任务必须在 ch9438_init 之后启动（之前 s_spi 尚未初始化） */
+    (void)axk_ch9438_cli_start();
 
     /* 上位机数据链路（M0/M1：回环后端先验证协议层） */
     if (axk_link_app_init() != AXK_OK) {
@@ -491,11 +499,6 @@ int main(void)
      * 所以这行必须带 bank；build 供现场确认烧进去的是哪一次编译 */
     AXK_LOGI("[boot] fw bank=%d ver=%s commit=%s", axk_boot_ota_active_bank(), axk_sys_version(),
              AXK_FW_COMMIT);
-
-    if (run_selftest() != AXK_OK) {
-        AXK_LOGE("[magicv1] boot selftest failed, halted");
-        halt_forever();
-    }
 
     AXK_LOGI("[os] starting FreeRTOS scheduler...");
     if (g_axk_osal->task_create(run_os_boot_task, NULL, "osboot",

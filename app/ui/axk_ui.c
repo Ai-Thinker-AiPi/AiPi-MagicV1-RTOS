@@ -65,6 +65,45 @@ static void axk_ui_set_scale(void *var, int32_t value)
 }
 
 /**
+ * @brief logo 不透明度时间轴（0~3300 ms）：淡入 → 保持 → 轻呼吸 → 保持
+ *
+ * @param[in] var 目标对象
+ * @param[in] ms  已播放毫秒数（由线性 lv_anim 的 0→3300 值直接传入）
+ * @return void
+ * @note LVGL 对「同一对象 + 同一个 exec_cb」只允许一个动画（early_apply 会删掉旧动画），
+ *       因此 logo 的不透明度分段合成一条 0→3300ms 的时间轴，而不是三条 opa 动画。
+ */
+static void axk_ui_logo_opa_timeline(void *var, int32_t ms)
+{
+    int32_t opa = 255;
+
+    if (ms <= 0) {
+        opa = 0;
+    } else if (ms < 900) {
+        /* 0~900：ease-out 淡入 0→255：1-(1-p)^2 */
+        int32_t inv = 1000 - ((ms * 1000) / 900);
+
+        opa = (int32_t)(255 - ((int64_t)255 * inv * inv) / 1000000);
+    } else if (ms < 2000) {
+        opa = 255;
+    } else if (ms < 2650) {
+        /* 2000~2650：smoothstep 255→217 */
+        int32_t p = ((ms - 2000) * 1000) / 650;
+        int32_t e = (int32_t)(((int64_t)p * p * (3000 - 2 * p)) / 1000000);
+
+        opa = 255 - (38 * e) / 1000;
+    } else if (ms < 3300) {
+        /* 2650~3300：smoothstep 217→255 */
+        int32_t p = ((ms - 2650) * 1000) / 650;
+        int32_t e = (int32_t)(((int64_t)p * p * (3000 - 2 * p)) / 1000000);
+
+        opa = 217 + (38 * e) / 1000;
+    }
+
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)opa, 0);
+}
+
+/**
  * @brief 启动一段补间：属性从 from 过渡到 to，可带延迟
  *
  * @param[in] var      目标对象
@@ -133,16 +172,14 @@ int32_t axk_ui_init(void)
     lv_obj_set_style_opa(tagline, LV_OPA_TRANSP, 0);
     lv_obj_set_style_translate_y(tagline, 12, 0);
 
-    /* logo：淡入 + 上移 + 轻微放大（0~900 ms） */
-    axk_ui_anim_run(logo, axk_ui_set_opa, 0, 255, 0U, 900U, lv_anim_path_ease_out);
+    /* logo：不透明度整段 0~3300 ms（淡入 + 轻呼吸）。同 var+exec 只能有一个动画，
+     * 因此是单条时间轴回调；上移/缩放仍按 0~900 ms 各一条动画。 */
+    axk_ui_anim_run(logo, axk_ui_logo_opa_timeline, 0, 3300, 0U, 3300U, lv_anim_path_linear);
     axk_ui_anim_run(logo, axk_ui_set_translate_y, 18, 0, 0U, 900U, lv_anim_path_ease_out);
     axk_ui_anim_run(logo, axk_ui_set_scale, 235, 256, 0U, 900U, lv_anim_path_ease_out);
     /* 文字：淡入 + 上移（1000~1800 ms） */
     axk_ui_anim_run(tagline, axk_ui_set_opa, 0, 255, 1000U, 800U, lv_anim_path_ease_out);
     axk_ui_anim_run(tagline, axk_ui_set_translate_y, 12, 0, 1000U, 800U, lv_anim_path_ease_out);
-    /* logo：轻呼吸（2000~3300 ms），结束后保持 */
-    axk_ui_anim_run(logo, axk_ui_set_opa, 255, 217, 2000U, 650U, lv_anim_path_ease_in_out);
-    axk_ui_anim_run(logo, axk_ui_set_opa, 217, 255, 2650U, 650U, lv_anim_path_ease_in_out);
 
     AXK_LOGI("[ui] boot splash started (3300 ms timeline)");
     return 0;

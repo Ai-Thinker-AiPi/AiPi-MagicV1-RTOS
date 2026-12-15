@@ -289,7 +289,7 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
         axk_lvgl_wait_out_free(out);
 
         /* 逻辑帧（px_map = frames[0]）→ 输出缓冲：0° 直接 memcpy；旋转用分块转置 copy
-         * （16×16 分块一次顺序扫描完成，不再 memcpy + 原地四向交换；270° 也只一趟） */
+         * （32×32 分块一次顺序扫描完成，不再 memcpy + 原地四向交换；270° 也只一趟） */
         if (s_lvgl_rot_quarter == 0U) {
             memcpy(out, px_map, (size_t)AXK_LCD_WIDTH * (size_t)AXK_LCD_HEIGHT * 2U);
         } else {

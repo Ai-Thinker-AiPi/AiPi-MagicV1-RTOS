@@ -39,7 +39,7 @@ void axk_lcd_rot_rgb565(uint16_t *px, uint32_t w, uint32_t h, uint8_t quarter);
 void axk_lcd_rot_touch(uint32_t w, uint32_t h, uint8_t quarter, uint32_t *x, uint32_t *y);
 
 /**
- * @brief RGB565 源帧按象限旋转拷贝到目标帧（16×16 分块转置，90/270 仅方阵）
+ * @brief RGB565 源帧按象限旋转拷贝到目标帧（32×32 分块转置，90/270 仅方阵）
  *
  * @param[in]  src     源帧（w*h，只读）
  * @param[out] dst     目标帧（w*h）
