@@ -10,7 +10,8 @@
  * 顺时针转 → +Y(索引1)→quarter1(90°)、-X(2)→quarter2(180°)、-Y(3)→quarter3(270°)；
  * 平放（|Z| 主导，屏幕朝上/下）按 16:09 口径回到 0°（索引0 → quarter0）。
  *
- * 去抖：连续 3 次（100 ms/次）满足同一候选才切换。滞回：当前轴分量已为负（偏转>90°）直接进入候选；
+ * 去抖：50 ms 采样、连续 2 次同一候选 + 150 ms settle 才切换（识别更快；运动判据防 0→180 中途在 90 停）。
+ * 滞回：当前轴分量已为负（偏转>90°）直接进入候选；
  * 否则候选轴分量需 > 2×当前轴分量（约 63.4°）才进入候选，避免 45° 附近来回翻。
  */
 #include <string.h>
@@ -26,13 +27,13 @@
 #include "axk_orient.h"
 
 /** @brief 采样周期（毫秒） */
-#define AXK_ORIENT_PERIOD_MS 100U
+#define AXK_ORIENT_PERIOD_MS 50U
 /** @brief 连续同象限采样数（去抖） */
-#define AXK_ORIENT_STABLE_N 3U
+#define AXK_ORIENT_STABLE_N 2U
 /** @brief 候选稳定后再等这么久才应用（毫秒）：避免 0→180 途中在 90° 提前落脚、分成两段动画 */
-#define AXK_ORIENT_SETTLE_MS 300U
+#define AXK_ORIENT_SETTLE_MS 150U
 /** @brief 判定“设备还在转动”的相邻样本加速度差值阈值（|Δx|+|Δy|，原始值） */
-#define AXK_ORIENT_MOVE_DELTA 90
+#define AXK_ORIENT_MOVE_DELTA 60
 /** @brief 斜置判定阈值（原始值，±2g 下 1g≈1024；约 0.39g） */
 #define AXK_ORIENT_TILT_MIN 400
 /** @brief 切换滞回比：候选轴分量 > 2×当前轴分量（约 63.4°）；当前轴已反号（>90°）直接允许 */

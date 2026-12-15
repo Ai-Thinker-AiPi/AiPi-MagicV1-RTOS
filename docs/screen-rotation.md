@@ -22,17 +22,19 @@
   故 Y 向两级对调：+Y→q1、-Y→q3，即 quarter=index。）
 - **阈值与滞回**：斜置判定 \|a\| > 400（约 0.39 g，|Z| 主导时不判定）。
   切换候选必须满足：当前轴分量已为负（偏转 >90°）**或**候选轴分量 > 2×当前轴分量（约 63.4°）；
-  回退对称（需反向超 63.4°，即从刚切换点回转约 26.6° 才回退）。去抖：100 ms 采样一次、连续 3 次满足才算；
-  再等 `AXK_ORIENT_SETTLE_MS=300 ms` 仍为同一候选才应用——这样从 0° 一笔转到 180° 时，中途的 90° 
-  不会提前触发一次动画，而是直接做 0→180 的一次连续过渡。
-  另有“仍在转动”判据：相邻 100 ms 样本 |Δx|+|Δy| > `AXK_ORIENT_MOVE_DELTA`（90 原始值）→ 清空去抖与
+  回退对称（需反向超 63.4°，即从刚切换点回转约 26.6° 才回退）。去抖：50 ms 采样一次、连续 2 次满足才算；
+  再等 `AXK_ORIENT_SETTLE_MS=150 ms` 仍为同一候选才应用 → 静止后约 200~250 ms 触发旋转
+  （旧值 100 ms×3+300 ms ≈500~600 ms，用户反馈“识别不够及时”后提速）。
+  这样从 0° 一笔转到 180° 时，中途的 90° 不会提前触发一次动画，直接做 0→180 的一次连续过渡。
+  另有“仍在转动”判据：相邻 50 ms 样本 |Δx|+|Δy| > `AXK_ORIENT_MOVE_DELTA`（60 原始值）→ 清空去抖与
   settle 计数（慢速转动也不会在 90° 落脚）；静止后从新累计。读 IMU 失败/手动设置/关自动也清计数。
+  静止噪声实测 |Δx|+|Δy| 中位 8、p90 17（门限 60 有余量）。
 
 ## 二、实现
 
 | 文件 | 职责 |
 |---|---|
-| `app/ui/axk_orient.c/.h` | 方向自适应：LVGL 定时器（100 ms）读 `axk_imu_read()` → 判定象限 → 去抖 → `axk_lcd_lvgl_set_rotation()`；`rot` shell 命令 |
+| `app/ui/axk_orient.c/.h` | 方向自适应：LVGL 定时器（50 ms）读 `axk_imu_read()` → 判定象限 → 去抖/settle → `axk_lcd_lvgl_set_rotation()`；`rot` shell 命令 |
 | `bsp/lcd/axk_lcd_rotate.c/.h` | 纯变换：RGB565 整帧**原地**顺时针旋转（0/180 任意方阵，90/270 方阵；四向交换无额外帧缓冲）+ 触摸坐标逆变换 |
 | `bsp/lcd/axk_lcd_lvgl.c/.h` | `axk_lcd_lvgl_get_rotation()/set_rotation(q)`；**单缓冲 DIRECT 逻辑帧 + 双旋转输出缓冲**；flush 拷贝/旋转后 `base_flip` |
 | `bsp/touch/axk_touch_cst820.c` | 触摸坐标读取后按当前象限逆变换回 LVGL 逻辑坐标 |
@@ -87,7 +89,7 @@
 
 - 2026-12-15 15:42 用户横持（面板顶部朝右）实机读数：`rot raw x=921 y=44 z=-99`、`x=1001 y=66 z=-46`、
   `rot status raw=1011,117,-33` → 以 +X 主导为默认正方向；此时 `rot status` 显示 `angle=0 changes=0`。
-- 启动即按默认方向（`axk_orient_start()` 先把像素 quarter 设为 3），之后自适应用 100 ms 周期；
+- 启动即按默认方向（`axk_orient_start()` 先设初始 quarter），之后自适应用 50 ms 周期；
   连续事件日志：`[orient] rotate -> 90 deg (auto=on, raw=…)` 带原始三轴，便于核对阈值。
 - `rot selftest` → **`pass=26 fail=0`**（分类 4 方向索引、平放保持、RGB565 90°/270° 旋转、触摸逆变换 4 象限）
 - 手动旋转 `rot set 90/180` → `[orient] rotate -> …`，状态 angle 同步；恢复 `rot auto on`。
