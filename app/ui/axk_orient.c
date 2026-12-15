@@ -33,6 +33,8 @@
 #define AXK_ORIENT_TILT_MIN 400
 /** @brief 切换滞回比：候选轴分量 > 2×当前轴分量（约 63.4°）；当前轴已反号（>90°）直接允许 */
 #define AXK_ORIENT_SWITCH_RATIO 2
+/** @brief 方向诊断日志周期（毫秒）：定期打印 IMU 方向与当前屏幕旋转方向（调映射用） */
+#define AXK_ORIENT_LOG_MS 500U
 /** @brief 候选无效哨兵 */
 #define AXK_ORIENT_CAND_NONE 0xFFU
 
@@ -47,6 +49,7 @@ static volatile int16_t s_orient_raw_x;
 static volatile int16_t s_orient_raw_y;
 static volatile int16_t s_orient_raw_z;
 static volatile uint8_t s_orient_raw_valid;
+static uint32_t s_orient_last_log_ms;
 
 /**
  * @brief 应用一个方向索引（必须在 LVGL 任务上下文调用）
@@ -65,9 +68,10 @@ static void axk_orient_apply(uint8_t index)
     axk_lcd_lvgl_set_rotation(quarter);
     s_orient_index = index;
     s_orient_changes++;
-    AXK_LOGI("[orient] rotate -> %u deg (auto=%s, raw=%d,%d,%d)", (unsigned)(index * 90U),
-             (s_orient_auto != 0U) ? "on" : "off", (int)s_orient_raw_x, (int)s_orient_raw_y,
-             (int)s_orient_raw_z);
+    AXK_LOGI("[orient] rotate -> %u deg (auto=%s, raw=%d,%d,%d dir=%s, quarter=%u)",
+             (unsigned)(index * 90U), (s_orient_auto != 0U) ? "on" : "off",
+             (int)s_orient_raw_x, (int)s_orient_raw_y, (int)s_orient_raw_z,
+             axk_imu_direction(s_orient_raw_x, s_orient_raw_y, s_orient_raw_z), (unsigned)quarter);
 }
 
 /**
@@ -157,6 +161,16 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     s_orient_raw_y = y;
     s_orient_raw_z = z;
     s_orient_raw_valid = 1U;
+
+    /* 诊断日志：IMU 方向（axk_imu_direction 的 +X/-Y/...）与当前屏幕旋转方向（角度/quarter） */
+    if ((uint32_t)(lv_tick_get() - s_orient_last_log_ms) >= AXK_ORIENT_LOG_MS) {
+        s_orient_last_log_ms = lv_tick_get();
+        AXK_LOGI("[orient] imu x=%d y=%d z=%d dir=%s | screen angle=%u quarter=%u auto=%s",
+                 (int)x, (int)y, (int)z, axk_imu_direction(x, y, z),
+                 (unsigned)(s_orient_index * 90U),
+                 (unsigned)((3U - s_orient_index) & 3U),
+                 (s_orient_auto != 0U) ? "on" : "off");
+    }
 
     if (axk_orient_classify(x, y, z, &q) == 0) {
         s_orient_cand = AXK_ORIENT_CAND_NONE;
@@ -368,8 +382,11 @@ static int32_t axk_orient_selftest(void)
 static int cmd_rot(int argc, char **argv)
 {
     if ((argc < 2) || (strcmp(argv[1], "status") == 0)) {
-        AXK_LOGI("rot auto=%s angle=%u changes=%u cand=%d cnt=%u raw=%d,%d,%d valid=%u",
+        AXK_LOGI("rot auto=%s angle=%u quarter=%u dir=%s changes=%u cand=%d cnt=%u "
+                 "raw=%d,%d,%d valid=%u",
                  (s_orient_auto != 0U) ? "on" : "off", (unsigned)(s_orient_index * 90U),
+                 (unsigned)((3U - s_orient_index) & 3U),
+                 axk_imu_direction(s_orient_raw_x, s_orient_raw_y, s_orient_raw_z),
                  (unsigned)s_orient_changes,
                  (s_orient_cand == AXK_ORIENT_CAND_NONE) ? -1 : (int)s_orient_cand,
                  (unsigned)s_orient_cand_cnt, (int)s_orient_raw_x, (int)s_orient_raw_y,
@@ -398,8 +415,9 @@ static int cmd_rot(int argc, char **argv)
             return 1;
         }
         ok = axk_orient_classify(x, y, z, &q);
-        AXK_LOGI("rot raw x=%d y=%d z=%d -> %s (quarter=%u)", (int)x, (int)y, (int)z,
-                 (ok != 0) ? "tilt" : "flat/keep", (unsigned)q);
+        AXK_LOGI("rot raw x=%d y=%d z=%d dir=%s -> %s (index=%u angle=%u)", (int)x, (int)y,
+                 (int)z, axk_imu_direction(x, y, z), (ok != 0) ? "tilt" : "flat/keep",
+                 (unsigned)q, (unsigned)(q * 90U));
         return 0;
     }
     if ((strcmp(argv[1], "set") == 0) && (argc >= 3)) {
