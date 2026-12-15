@@ -13,7 +13,8 @@
  *   pwr all           六路全开
  *   pwr none          六路全关
  *   pwr read <1-6>    读某路瞬时电流 mA（cap 1.7 = ch）
- *   pwr avg  <1-6>    读某路最近12个快照的3s滑动平均电流 mA（Power v0.2.1; cap 1.7 = 索引12+ch-1）
+ *   pwr avg  <1-6>    读某路最近12个快照的3s滑动平均电流 mA（cap 1.7 = 索引12+ch-1）
+ *   pwr stats <1-6>   读某路同一3s窗口 avg/max/min mA（Power v0.2.4：avg 12+ch-1, max 18+ch-1, min 24+ch-1）
  *   pwr scan [thr]    全开 → 逐路读电流 → 按阈值判定是否接入（默认 10 mA）
  *   pwr raw <p> <c> <v>  直接调用任意能力（调试用）
  *   Power v0.2.1 的1.7新增只读索引12~17=CH1~6的3s移动平均mA（12→CH1 … 17→CH6）
