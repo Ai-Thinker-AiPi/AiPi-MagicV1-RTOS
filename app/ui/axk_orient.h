@@ -22,7 +22,7 @@
 /**
  * @brief 启动方向自适应（创建 LVGL 定时器；在 axk_lcd_lvgl_init 之后调用）
  *
- * @return int32_t 0 成功；-1 失败
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
  */
 int32_t axk_orient_start(void);
 
@@ -52,7 +52,7 @@ uint16_t axk_orient_get_angle(void);
  * @brief 请求手动设置旋转角度（绕过自动判定；下一次 LVGL 定时器生效）
  *
  * @param[in] deg 角度 0/90/180/270
- * @return int32_t 0 成功；-1 非法角度
+ * @return int32_t AXK_OK 成功；AXK_ERROR 非法角度
  * @note 不改变自动开关；要固定方向请先 axk_orient_set_auto(0)。
  */
 int32_t axk_orient_set_angle(uint16_t deg);

@@ -17,6 +17,7 @@
 #include "shell.h"
 
 #include "axk/common/axk_log.h"
+#include "axk/common/axk_errcode.h"
 #include "axk_imu.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
@@ -162,12 +163,12 @@ int32_t axk_orient_start(void)
     lv_timer_t *t = lv_timer_create(axk_orient_timer_cb, AXK_ORIENT_PERIOD_MS, NULL);
 
     if (t == NULL) {
-        return -1;
+        return AXK_ERROR;
     }
     AXK_LOGI("[orient] auto-rotate %s (period=%ums, stable=%u)",
              (s_orient_auto != 0U) ? "on" : "off", (unsigned)AXK_ORIENT_PERIOD_MS,
              (unsigned)AXK_ORIENT_STABLE_N);
-    return 0;
+    return AXK_OK;
 }
 
 /**
@@ -207,22 +208,22 @@ uint16_t axk_orient_get_angle(void)
  * @brief 请求手动旋转角度（下次 LVGL 定时器生效）
  *
  * @param[in] deg 0/90/180/270
- * @return int32_t 0 成功；-1 非法角度
+ * @return int32_t AXK_OK 成功；AXK_ERROR 非法角度
  */
 int32_t axk_orient_set_angle(uint16_t deg)
 {
     if ((deg != 0U) && (deg != 90U) && (deg != 180U) && (deg != 270U)) {
-        return -1;
+        return AXK_ERROR;
     }
     s_orient_req_quarter = (uint8_t)(deg / 90U);
     s_orient_req_valid = 1U;
-    return 0;
+    return AXK_OK;
 }
 
 /**
  * @brief 旋转自测：分类映射、RGB565 原地旋转、触摸逆变换（上板自测命令用）
  *
- * @return int32_t 0 全部通过；-1 有失败
+ * @return int32_t AXK_OK 全部通过；AXK_ERROR 有失败
  */
 static int32_t axk_orient_selftest(void)
 {
@@ -310,7 +311,7 @@ static int32_t axk_orient_selftest(void)
         }
     }
     AXK_LOGI("[orient] selftest pass=%u fail=%u", (unsigned)pass, (unsigned)fail);
-    return (fail == 0U) ? 0 : -1;
+    return (fail == 0U) ? AXK_OK : AXK_ERROR;
 }
 
 /**
@@ -332,6 +333,10 @@ static int cmd_rot(int argc, char **argv)
         return 0;
     }
     if ((strcmp(argv[1], "auto") == 0) && (argc >= 3)) {
+        if ((strcmp(argv[2], "on") != 0) && (strcmp(argv[2], "off") != 0)) {
+            AXK_LOGE("rot auto: use on|off");
+            return 1;
+        }
         axk_orient_set_auto((strcmp(argv[2], "on") == 0) ? 1U : 0U);
         AXK_LOGI("rot auto %s (angle=%u)", (s_orient_auto != 0U) ? "on" : "off",
                  (unsigned)(s_orient_quarter * 90U));
@@ -356,16 +361,16 @@ static int cmd_rot(int argc, char **argv)
     if ((strcmp(argv[1], "set") == 0) && (argc >= 3)) {
         uint16_t deg = (uint16_t)atoi(argv[2]);
 
-        axk_orient_set_auto(0U);
-        if (axk_orient_set_angle(deg) != 0) {
+        if (axk_orient_set_angle(deg) != AXK_OK) {
             AXK_LOGE("rot set: use 0|90|180|270");
             return 1;
         }
+        axk_orient_set_auto(0U);
         AXK_LOGI("rot set -> %u deg (auto off; use 'rot auto on' to resume)", (unsigned)deg);
         return 0;
     }
     if (strcmp(argv[1], "selftest") == 0) {
-        return (axk_orient_selftest() == 0) ? 0 : 1;
+        return (axk_orient_selftest() == AXK_OK) ? 0 : 1;
     }
     AXK_LOGI("rot [status] | auto on|off | raw | set <0|90|180|270> | selftest");
     return 0;

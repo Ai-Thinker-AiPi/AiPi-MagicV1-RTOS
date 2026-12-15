@@ -23,6 +23,7 @@
 #include "bflb_mtimer.h"
 
 #include "axk_touch_cst820.h"
+#include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
 
@@ -312,7 +313,7 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
             uint32_t ty = (uint32_t)p.y;
 
             /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标 */
-            axk_lcd_rot_touch(460U, 460U, axk_lcd_lvgl_get_rotation(), &tx, &ty);
+            axk_lcd_rot_touch(AXK_LCD_WIDTH, AXK_LCD_HEIGHT, axk_lcd_lvgl_get_rotation(), &tx, &ty);
             data->point.x = (int32_t)tx;
             data->point.y = (int32_t)ty;
         }

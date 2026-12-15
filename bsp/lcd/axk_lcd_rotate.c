@@ -94,6 +94,9 @@ void axk_lcd_rot_touch(uint32_t w, uint32_t h, uint8_t quarter, uint32_t *x, uin
     }
     px = *x;
     py = *y;
+    if ((px >= w) || (py >= h)) {
+        return; /* 越界：不换算（避免无符号下溢） */
+    }
     quarter &= 3U;
     if (quarter == 0U) {
         return;

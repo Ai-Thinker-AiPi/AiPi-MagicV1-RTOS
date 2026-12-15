@@ -246,14 +246,28 @@ int32_t axk_lcd_lvgl_init(void)
     return 0;
 }
 
+/**
+ * @brief 取当前显示旋转象限（0=0°，1=90°，2=180°，3=270°，顺时针）
+ *
+ * @return uint8_t 旋转象限
+ */
 uint8_t axk_lcd_lvgl_get_rotation(void)
 {
     return s_lvgl_rot_quarter;
 }
 
+/**
+ * @brief 设置显示旋转象限（仅在 LVGL 任务上下文调用）
+ *
+ * @param[in] quarter 旋转象限 0..3；越界忽略
+ * @return void
+ * @note 变更时整屏失效，下一次刷新按新方向重绘并整帧旋转；不改变 LVGL 逻辑分辨率。
+ */
 void axk_lcd_lvgl_set_rotation(uint8_t quarter)
 {
-    quarter &= 3U;
+    if (quarter > 3U) {
+        return;
+    }
     if (quarter == s_lvgl_rot_quarter) {
         return;
     }
