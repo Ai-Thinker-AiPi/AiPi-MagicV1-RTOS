@@ -225,8 +225,9 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         frames++;
     }
     s_lvgl_rot_quarter = to;
-    AXK_LOGI("[lvgl] rot anim %u->%u deg, %u frames", (unsigned)(from * AXK_LVGL_DEG_PER_QUAD),
-             (unsigned)(to * AXK_LVGL_DEG_PER_QUAD), (unsigned)frames);
+    AXK_LOGI("[lvgl] rot anim %u->%u deg (%+d deg short path), %u frames",
+             (unsigned)(from * AXK_LVGL_DEG_PER_QUAD), (unsigned)(to * AXK_LVGL_DEG_PER_QUAD),
+             (int)(end_deg - start_deg), (unsigned)frames);
     return 0;
 }
 
