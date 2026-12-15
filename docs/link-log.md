@@ -61,3 +61,4 @@
 | R55 | M5/M6 | 产品侧接入：Flash 双扇区区（0x601000 state / 0x603000 param / 0x605000 slot，各 2 扇区 4KB）+ console/logdump + m5/m6 测试命令 + link console 回环 | — | — | 代码 app/service/axk_app_service.c；link app 增加 console hook/响应泵与载荷缓冲；diag ctx 访问器 |
 | R56 | M5/M6 | 上板 23 条用例（board-test-m5-m6.md A1–F2） | **23/23 PASS** | — | A/B/C param/state 掉电与坏份回退 11 条；D1–D5 console 6+1 条（selftest 21 项全过）；E1–E5 logdump；F1/F2 经 axk_link 控制台回环 PASS |
 | R57 | M5/M6 | 首轮评审整改 + 复测：写入计数验证 no-op、C1 两区修复、C3 冷启动、F 帧级校验 | **PASS** | — | A–E 25 项检查全过（含 flash writes/erases 增量 0）；F1/F2 帧校验 id=0x6000 total_len 64/18 blocks=1 seq_ok eot=1；设备 link stats xfer_ok=2 tx_bytes=82 tx_err=0 |
+| R58 | M5/M6 | 上板测试报告归档到 AiPi-OS-Lib | — | — | `docs/board-test-m5-m6-report.md`（AiPi-OS-Lib 提交 7e5bd69），含 A1–F2 23 条实测、D1/m6/link stats 原始输出、内核反馈（on_block 不交付元数据块）与限制 |

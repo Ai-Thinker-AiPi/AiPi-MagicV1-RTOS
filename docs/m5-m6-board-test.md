@@ -56,3 +56,5 @@
 - F1/F2 的控制台模式下设备不发摘要文本，PC 工具改为对收到的 `axk_link` 流做帧级校验（meta 的 id/total_len/total_blocks、块号连续、EOT、CRC 校验无错），并配合设备 `link stats`（xfer_ok=2、tx_err=0、tx_bytes=82）。
 - 重启用 RTS 硬件复位（芯片从 Flash 重新启动）：只证明"重启后从 Flash 重载"；**不**等价于真正拔电（不覆盖断电保持时间、写/擦中掉电），拔电与写中掉电未做，需要时补测。
 - 发现并修正的一个实现问题：制品 `axk_link` 不会把元数据块交付到 `on_block`，因此控制台载荷缓冲不能依赖"元数据块"来清空；改为在每次新传输的首个数据块回调里按 `xfer_active` 清空。
+
+> 本记录的完整报告版已归档到 AiPi-OS-Lib：`docs/board-test-m5-m6-report.md`（提交 7e5bd69）。
