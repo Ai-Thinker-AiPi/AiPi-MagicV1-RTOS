@@ -59,7 +59,8 @@
 ### 旋转过渡动画（方案 A，2026-12-15）
 
 - 角度切换时不再瞬切 quarter：`axk_lcd_lvgl_set_rotation()` 把新象限写为 `s_lvgl_rot_target` 并整屏 invalidate；
-  下一次 flush 发现 target≠quarter 时进入 `axk_lvgl_rot_animate()`（在 LVGL flush 内串行，约 220 ms）。
+  下一次 flush 发现 target≠quarter 时进入 `axk_lvgl_rot_animate()`（在 LVGL flush 内串行）。
+- 时长按转角成正比（角速度一致）：每 90° 220 ms；180° 440 ms（`duration = AXK_LVGL_ROT_ANIM_MS * |delta|`）。
 - 中间帧：以逻辑帧 `frames[0]`（未旋转）为源，`axk_lcd_rot_rgb565_angle()` 最近邻反算采样到输出缓冲
   （中心为轴、固定点 sin 表 Q15，越界填黑），ease-in-out（smoothstep）按最短路径扫过中间角；
   每帧 flip + 等 VSYNC（实测 9~11 帧/220 ms ≈ 40~45 fps 过渡）。

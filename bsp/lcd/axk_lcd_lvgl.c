@@ -33,7 +33,7 @@
 #define AXK_LVGL_MAX_SLEEP_MS 50U
 
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
-/** @brief 旋转过渡动画时长（毫秒） */
+/** @brief 旋转过渡动画每 90° 的时长（毫秒）；180° 按角速度一致取 2 倍 */
 #define AXK_LVGL_ROT_ANIM_MS 220U
 /** @brief 旋转象限数 / 每象限角度 / 整圆角度 */
 #define AXK_LVGL_ROT_QUADS       4U
@@ -165,6 +165,7 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
     int32_t delta = (int32_t)to - (int32_t)from;
     int32_t start_deg = (int32_t)from * (int32_t)AXK_LVGL_DEG_PER_QUAD;
     int32_t end_deg;
+    uint32_t duration_ms;
     uint32_t t0;
     uint32_t frames = 0U;
 
@@ -174,6 +175,8 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         delta = 1;
     }
     end_deg = start_deg + (delta * (int32_t)AXK_LVGL_DEG_PER_QUAD);
+    /* 角速度一致：时长按转角成正比（90°→220 ms，180°→440 ms），不随转角变大而转得更快 */
+    duration_ms = AXK_LVGL_ROT_ANIM_MS * (uint32_t)((delta < 0) ? -delta : delta);
     t0 = lv_tick_get();
 
     for (;;) {
@@ -183,10 +186,10 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         int32_t ang;
         uint8_t *out;
 
-        if (elapsed >= AXK_LVGL_ROT_ANIM_MS) {
+        if (elapsed >= duration_ms) {
             break;
         }
-        p = (elapsed * AXK_LVGL_ANIM_PMAX) / AXK_LVGL_ROT_ANIM_MS;
+        p = (elapsed * AXK_LVGL_ANIM_PMAX) / duration_ms;
         /* smoothstep: e = p*p*(3-2*p)，p∈[0,1] 映射到 [0,1] */
         e = (uint32_t)(((uint64_t)p * (uint64_t)p *
                         (uint64_t)(AXK_LVGL_ANIM_SMOOTH_A -
@@ -225,9 +228,9 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
         frames++;
     }
     s_lvgl_rot_quarter = to;
-    AXK_LOGI("[lvgl] rot anim %u->%u deg (%+d deg short path), %u frames",
+    AXK_LOGI("[lvgl] rot anim %u->%u deg (%+d deg short path), %u frames, %u ms",
              (unsigned)(from * AXK_LVGL_DEG_PER_QUAD), (unsigned)(to * AXK_LVGL_DEG_PER_QUAD),
-             (int)(end_deg - start_deg), (unsigned)frames);
+             (int)(end_deg - start_deg), (unsigned)frames, (unsigned)duration_ms);
     return 0;
 }
 
