@@ -35,6 +35,23 @@ int32_t axk_lcd_lvgl_init(void);
 int32_t axk_lcd_lvgl_task_start(void);
 
 /**
+ * @brief 取显示旋转象限（0=0°，1=90°，2=180°，3=270°，顺时针）
+ *
+ * @return uint8_t 旋转象限
+ */
+uint8_t axk_lcd_lvgl_get_rotation(void);
+
+/**
+ * @brief 设置显示旋转象限（顺时针 90° 的倍数）
+ *
+ * @param[in] quarter 旋转象限 0..3
+ * @return void
+ * @note 只能在 LVGL 任务上下文调用（会触发整屏失效，下一次刷新按新方向绘制并整帧旋转）。
+ *       不改变 LVGL 逻辑分辨率（面板 460x460 为正方形），触摸坐标由触摸回调同步逆变换。
+ */
+void axk_lcd_lvgl_set_rotation(uint8_t quarter);
+
+/**
  * @brief 读最近一个统计窗口的出图帧率
  *
  * @param[out] fps   帧率（每秒成功提交上屏的帧数），可为 NULL

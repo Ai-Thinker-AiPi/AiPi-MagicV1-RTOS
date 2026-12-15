@@ -10,6 +10,7 @@
 #include "bflb_i2c.h"
 
 #include "axk/common/axk_log.h"
+#include "axk_i2c1_bus.h"
 #include "axk_imu.h"
 
 #define AXK_IMU_ADDR_PRIMARY   0x19U /* 本板实测 SC7A20 在 0x19（WHO=0x11） */
@@ -121,9 +122,15 @@ int axk_imu_read(int16_t *x, int16_t *y, int16_t *z)
     if ((x == NULL) || (y == NULL) || (z == NULL)) {
         return -1;
     }
-    if (axk_imu_read_regs((uint8_t)(AXK_IMU_REG_OUT_L | 0x80U), buf, sizeof(buf)) != 0) {
+    /* I2C1 与触摸/RTC 共用：低优先级拿锁拿不到就跳过本次（不阻塞触摸） */
+    if (axk_i2c1_bus_lock(AXK_I2C1_PRIO_LOW) != 0) {
         return -1;
     }
+    if (axk_imu_read_regs((uint8_t)(AXK_IMU_REG_OUT_L | 0x80U), buf, sizeof(buf)) != 0) {
+        axk_i2c1_bus_unlock();
+        return -1;
+    }
+    axk_i2c1_bus_unlock();
 
     *x = (int16_t)((int16_t)((buf[1] << 8) | buf[0]) >> 4);
     *y = (int16_t)((int16_t)((buf[3] << 8) | buf[2]) >> 4);

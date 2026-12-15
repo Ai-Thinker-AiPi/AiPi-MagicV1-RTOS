@@ -23,6 +23,8 @@
 #include "bflb_mtimer.h"
 
 #include "axk_touch_cst820.h"
+#include "axk_lcd_lvgl.h"
+#include "axk_lcd_rotate.h"
 
 /** @brief 是否启用候选上报映射（1=按候选布局解析坐标，0=仅读原始字节） */
 #define AXK_TOUCH_CST820_USE_CANDIDATE_MAP 1
@@ -305,8 +307,15 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
         s_axk_touch_pressed = true;
         s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
-        data->point.x = (int32_t)p.x;
-        data->point.y = (int32_t)p.y;
+        {
+            uint32_t tx = (uint32_t)p.x;
+            uint32_t ty = (uint32_t)p.y;
+
+            /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标 */
+            axk_lcd_rot_touch(460U, 460U, axk_lcd_lvgl_get_rotation(), &tx, &ty);
+            data->point.x = (int32_t)tx;
+            data->point.y = (int32_t)ty;
+        }
         data->state = LV_INDEV_STATE_PRESSED;
 
         if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 100U) {

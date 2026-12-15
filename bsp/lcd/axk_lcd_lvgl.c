@@ -22,6 +22,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
+#include "axk_lcd_rotate.h"
 
 /** @brief 渲染任务栈（字节）；xTaskCreate 的栈深单位是“字”，必须除以 sizeof(StackType_t) */
 #define AXK_LVGL_TASK_STACK_BYTES (32U * 1024U)
@@ -33,6 +34,10 @@
 static lv_display_t *s_lvgl_display;
 static void *s_lvgl_frames[2];
 static uint32_t s_lvgl_frame_bytes;
+/** @brief 显示旋转象限：0/1/2/3 = 0/90/180/270°（内容顺时针旋转） */
+static uint8_t s_lvgl_rot_quarter;
+/** @brief 旋转切换次数（状态/诊断） */
+static uint32_t s_lvgl_rot_changes;
 
 /* 通过判据计数 */
 static volatile uint32_t s_cnt_flush;
@@ -69,6 +74,14 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     }
 
     s_cnt_last++;
+
+    /* 整帧渲染完成（DIRECT 模式 last flush = 整屏）：按当前旋转象限原地旋转这一帧。
+     * 旋转发生在提交（base flip）之前，DPU 此刻扫描的是另一块缓冲，不会撕裂；
+     * 旋转后 LVGL 的 sync_areas 会把失效区从本缓冲同步到另一块，两块内容仍一致。 */
+    if (s_lvgl_rot_quarter != 0U) {
+        axk_lcd_rot_rgb565((uint16_t *)px_map, AXK_LCD_WIDTH, AXK_LCD_HEIGHT,
+                           s_lvgl_rot_quarter);
+    }
 
     /* 有 pending 或目标同址则等一次帧事件，避免 -EBUSY / -EINVAL */
     for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
@@ -231,6 +244,24 @@ int32_t axk_lcd_lvgl_init(void)
     AXK_LOGI("[lvgl] v%d.%d.%d port ready (Base layer, FULL), %dx%d", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
              LVGL_VERSION_PATCH, (int)info.width, (int)info.height);
     return 0;
+}
+
+uint8_t axk_lcd_lvgl_get_rotation(void)
+{
+    return s_lvgl_rot_quarter;
+}
+
+void axk_lcd_lvgl_set_rotation(uint8_t quarter)
+{
+    quarter &= 3U;
+    if (quarter == s_lvgl_rot_quarter) {
+        return;
+    }
+    s_lvgl_rot_quarter = quarter;
+    s_lvgl_rot_changes++;
+    if (s_lvgl_display != NULL) {
+        lv_obj_invalidate(lv_screen_active());
+    }
 }
 
 int32_t axk_lcd_lvgl_task_start(void)

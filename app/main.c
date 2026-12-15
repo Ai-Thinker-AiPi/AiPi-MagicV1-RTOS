@@ -37,6 +37,7 @@
 #include "axk_imu.h"
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
+#include "axk_orient.h"
 #include "axk_ui.h"
 #include "axk_touch_cst820.h"
 #include "axk_ch9438.h"
@@ -225,6 +226,11 @@ static void axk_display_init_task(void *arg)
         AXK_LOGE("[ui] init failed");
         vTaskDelete(NULL);
         return;
+    }
+
+    /* 屏幕方向自适应：SC7A20 重力方向 → 90° 步进旋转（rot 命令可启停/手动设置） */
+    if (axk_orient_start() != 0) {
+        AXK_LOGW("[orient] auto-rotate start failed");
     }
 
     if (axk_lcd_lvgl_task_start() != 0) {
