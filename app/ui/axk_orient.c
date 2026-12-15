@@ -7,7 +7,7 @@
  * 默认正方向（用户 2026-12-15 实机指定）：设备横持、屏幕（面板）顶部朝右的姿势；
  * 该姿势 SC7A20 重力读数以 +X 主导（实测 x≈+1000、y≈+50、z≈-50），记为索引 0 / 角度 0°。
  * 相对默认姿势顺时针转 90° → +Y 主导 → 索引 1（90°）；180° → -X → 索引 2；270° → -Y → 索引 3。
- * 平放（|Z| 主导，屏幕朝上/下）保持当前索引。
+ * 平放（|Z| 主导，屏幕朝上/下）按用户 2026-12-15 16:09 口径回到默认索引 0（angle 0°，quarter 3）。
  * 像素旋转角 quarter = (3 - 索引) & 3：索引 0 时内容需逆时针 90°（q3），在该姿势下对人眼正向。
  *
  * 去抖：连续 3 次（100 ms/次）满足同一候选才切换。滞回：当前轴分量已为负（偏转>90°）直接进入候选；
@@ -92,12 +92,14 @@ int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index)
     if (index == NULL) {
         return 0;
     }
-    /* 平放/屏面朝上或朝下（|Z| 主导）：保持当前方向 */
+    /* 平放/屏面朝上或朝下（|Z| 主导）：按用户口径回到默认方向（索引 0，angle 0°） */
     if ((az >= ax) && (az >= ay) && (az > AXK_ORIENT_TILT_MIN)) {
-        return 0;
+        *index = 0U;
+        return 1;
     }
     if ((ax <= AXK_ORIENT_TILT_MIN) && (ay <= AXK_ORIENT_TILT_MIN)) {
-        return 0;
+        *index = 0U;
+        return 1;
     }
     if (ax >= ay) {
         *index = (x > 0) ? 0U : 2U; /* +X=默认 0°；-X=180° */
@@ -105,6 +107,23 @@ int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index)
         *index = (y > 0) ? 1U : 3U; /* +Y=顺时针 90°；-Y=270° */
     }
     return 1;
+}
+
+/**
+ * @brief 是否处于平放状态（|Z| 主导，屏幕朝上或朝下）
+ *
+ * @param[in] x X 原始值
+ * @param[in] y Y 原始值
+ * @param[in] z Z 原始值
+ * @return int32_t 1 = 平放；0 = 非平放
+ */
+static int32_t axk_orient_is_flat(int16_t x, int16_t y, int16_t z)
+{
+    int32_t ax = (x < 0) ? -(int32_t)x : (int32_t)x;
+    int32_t ay = (y < 0) ? -(int32_t)y : (int32_t)y;
+    int32_t az = (z < 0) ? -(int32_t)z : (int32_t)z;
+
+    return ((az >= ax) && (az >= ay) && (az > AXK_ORIENT_TILT_MIN)) ? 1 : 0;
 }
 
 /**
@@ -182,7 +201,7 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
         s_orient_cand_cnt = 0U;
         return;
     }
-    {
+    if (axk_orient_is_flat(x, y, z) == 0) {
         int32_t cand = axk_orient_axis_component(x, y, q);
         int32_t cur = axk_orient_axis_component(x, y, s_orient_index);
 
@@ -328,7 +347,7 @@ static int32_t axk_orient_selftest(void)
         }
     }
     q = 0xAAU;
-    if (axk_orient_classify(0, 0, -1000, &q) == 0) {
+    if ((axk_orient_classify(0, 0, -1000, &q) == 1) && (q == 0U)) {
         pass++;
     } else {
         fail++;
