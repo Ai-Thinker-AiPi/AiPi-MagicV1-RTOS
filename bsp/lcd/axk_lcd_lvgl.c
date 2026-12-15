@@ -235,12 +235,34 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
 }
 
 /**
+ * @brief 写输出缓冲前等它空闲（不是当前扫描帧，也没有待生效的 flip）
+ *
+ * @param[in] out 输出缓冲
+ * @return void
+ * @note LVGL 被立即放行后可能在上一帧还在扫描时就画下一帧，因此写 out 之前必须等它空闲。
+ */
+static void axk_lvgl_wait_out_free(const uint8_t *out)
+{
+    for (uint32_t attempt = 0U; attempt < AXK_LVGL_FLIP_RETRY; attempt++) {
+        const void *cur = NULL;
+        const void *pend = NULL;
+
+        (void)axk_lcd_base_current(&cur, &pend);
+        if ((pend == NULL) && (cur != out)) {
+            return;
+        }
+        (void)axk_lcd_base_wait(AXK_LVGL_BASE_WAIT_MS);
+    }
+}
+
+/**
  * @brief LVGL flush（单缓冲 DIRECT + 双旋转输出缓冲）
  *
  * 逻辑帧只画在 frames[0]（单缓冲 DIRECT，局部重绘/同步语义由 LVGL 自己维护，不会把已旋转
  * 像素再转一次）；这里把逻辑帧拷贝到两块输出缓冲之一并按象限旋转，再交给 DPU。
  * 输出缓冲交替使用：DPU 扫描上一块时写另一块，帧边界原子换址。
- * 只提交整帧（last flush），然后不 ready，等 flush_wait 里确认硬件换址完成。
+ * 只提交整帧（last flush）；flush_wait 立刻放行 LVGL，让下一帧渲染与 DPU 扫描重叠，
+ * 输出缓冲的复用由 axk_lvgl_wait_out_free() 在写之前确认。
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -264,6 +286,8 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     } else {
         uint8_t *out = s_lvgl_out[s_lvgl_out_next];
 
+        /* 等这块输出缓冲空闲再写（LVGL 已异步渲染，上一帧可能仍在扫描另一块） */
+        axk_lvgl_wait_out_free(out);
         /* 逻辑帧（px_map = frames[0]）→ 输出缓冲：拷贝 + 按当前象限旋转（不改逻辑帧） */
         memcpy(out, px_map, (size_t)AXK_LCD_WIDTH * (size_t)AXK_LCD_HEIGHT * 2U);
         if (s_lvgl_rot_quarter != 0U) {
@@ -276,20 +300,21 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
         }
         s_lvgl_out_next = (uint8_t)(s_lvgl_out_next ^ 1U);
     }
-    /* 故意不 ready：等 flush_wait 里确认硬件换址完成，再让 LVGL 继续 */
+    /* 不 ready：LVGL 进入 wait_for_flushing 时 flush_wait_cb 会立刻放行（与 DPU 扫描重叠） */
 }
 
 /**
- * @brief 下一次渲染前的等待：确认 Base 已完成换址（旧帧退休）
+ * @brief LVGL 下一次渲染前的等待回调：立刻放行，让渲染与显示重叠
  *
- * 必须保证上一帧输出缓冲已不被 DPU 扫描（单缓冲 DIRECT 才能安全继续画逻辑帧），
- * 所以这里等到换址真正生效。
+ * 逻辑帧（frames[0]）从不直接上屏（DPU 扫描的是两块输出缓冲），所以这里可以立即
+ * flush_ready，让 LVGL 马上画下一帧（与上一帧的 DPU 扫描/VSYNC 等待重叠，提高划动帧率）。
+ * 输出缓冲能否写入已由 flush 里的 axk_lvgl_wait_out_free() 在写之前确认。
+ *
+ * @param[in] disp LVGL 显示对象
+ * @return void
  */
 static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
 {
-    /* 先对齐帧边界并确认换址已生效（cur == s_last_submit）：
-     * 刷新周期设成 1 ms，真正决定帧率的是这里的 VSYNC 等待。 */
-    axk_lvgl_wait_submitted();
     lv_display_flush_ready(disp);
 }
 
