@@ -114,7 +114,7 @@ static bool s_axk_bulk_active;
 static uint32_t axk_link_now_ms(void);
 
 /** @brief M6 控制台回环：载荷缓冲与响应泵 */
-#define AXK_LINK_CON_IN_MAX  256U
+#define AXK_LINK_CON_IN_MAX  4096U
 #define AXK_LINK_CON_OUT_MAX 1536U
 /** @brief 控制台回环的传输 id（与批量发送 id 段 0x7000 区分） */
 #define AXK_LINK_CON_XFER_ID 0x6000U
@@ -469,6 +469,12 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
                     out_len = 0U;
                 }
             }
+            /* TC-CORE-003：给设备侧日志留下 xfer id / 声明长度 / 实收长度，供上位机对账 */
+            AXK_LOGI("[link] xfer-rx id=0x%04x reason=%d got_len=%u declared_len=%u "
+                     "declared_blks=%u blks=%u overflow=%u",
+                     (unsigned)xfer_id, (int)reason, (unsigned)got_len,
+                     (unsigned)s_axk_link.rx_xfer_len, (unsigned)s_axk_link.rx_xfer_blocks,
+                     (unsigned)s_axk_link.rx_got_blocks, (unsigned)s_axk_con_overflow);
             s_axk_resp_len = out_len;
             s_axk_resp_off = 0U;
             s_axk_resp_state = AXK_LINK_CON_BEGIN;
