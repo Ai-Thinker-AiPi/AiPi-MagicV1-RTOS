@@ -42,6 +42,31 @@ static void axk_lcd_rot_90(uint16_t *px, uint32_t n)
 }
 
 /**
+ * @brief 方阵 RGB565 原地逆时针旋转 90°（即顺时针 270°，一次遍历完成，避免做 3 次 90°）
+ *
+ * @param[in,out] px 像素缓冲（n*n）
+ * @param[in]     n  边长
+ * @return void
+ */
+static void axk_lcd_rot_270(uint16_t *px, uint32_t n)
+{
+    for (uint32_t i = 0U; i < (n / 2U); i++) {
+        for (uint32_t j = i; j < (n - 1U - i); j++) {
+            uint32_t a = i * n + j;
+            uint32_t b = (n - 1U - j) * n + i;
+            uint32_t c = (n - 1U - i) * n + (n - 1U - j);
+            uint32_t d = j * n + (n - 1U - i);
+            uint16_t t = px[a];
+
+            px[a] = px[d];
+            px[d] = px[c];
+            px[c] = px[b];
+            px[b] = t;
+        }
+    }
+}
+
+/**
  * @brief 整帧 RGB565 原地旋转
  *
  * @param[in,out] px      像素缓冲
@@ -76,9 +101,7 @@ void axk_lcd_rot_rgb565(uint16_t *px, uint32_t w, uint32_t h, uint8_t quarter)
     if (quarter == 1U) {
         axk_lcd_rot_90(px, w);
     } else {
-        axk_lcd_rot_90(px, w);
-        axk_lcd_rot_90(px, w);
-        axk_lcd_rot_90(px, w);
+        axk_lcd_rot_270(px, w);
     }
 }
 
