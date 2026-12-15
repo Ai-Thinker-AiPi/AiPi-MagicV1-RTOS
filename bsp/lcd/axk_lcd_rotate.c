@@ -5,6 +5,7 @@
  * @date    2026-12-15
  */
 #include <stddef.h>
+#include <string.h>
 
 #include "axk_lcd_rotate.h"
 
@@ -102,6 +103,89 @@ void axk_lcd_rot_rgb565(uint16_t *px, uint32_t w, uint32_t h, uint8_t quarter)
         axk_lcd_rot_90(px, w);
     } else {
         axk_lcd_rot_270(px, w);
+    }
+}
+
+/** @brief 分块旋转的 tile 边长（16 → 每块 16×16 像素，2 KB 栈上临时块） */
+#define AXK_LCD_ROT_TILE 32U
+
+/**
+ * @brief RGB565 源帧直接按象限旋转拷贝到目标帧（分块转置，避免原地四向随机交换）
+ *
+ * @param[in]  src     源帧（w*h，只读；可与 dst 不同）
+ * @param[out] dst     目标帧（w*h；与 src 可重叠仅当相同指针则退化为原地? 不保证）
+ * @param[in]  w       宽
+ * @param[in]  h       高
+ * @param[in]  quarter 顺时针象限 0/1/2/3
+ * @return void
+ * @note 90/270 仅支持方阵；按 16×16 分块读取源帧再转置写出，访问为 32 字节连续段，
+ *       比原地四向交换（跨行随机访问 PSRAM）快很多。quarter=0 等价 memcpy。
+ */
+void axk_lcd_rot_rgb565_copy(const uint16_t *src, uint16_t *dst, uint32_t w, uint32_t h,
+                             uint8_t quarter)
+{
+    uint32_t n;
+
+    if ((src == NULL) || (dst == NULL) || (w == 0U) || (h == 0U)) {
+        return;
+    }
+    quarter &= 3U;
+    if (quarter == 0U) {
+        memcpy(dst, src, (size_t)w * (size_t)h * 2U);
+        return;
+    }
+    if (w != h) {
+        return; /* 90/180/270 的分块转置只支持方阵 */
+    }
+    n = w;
+    if (quarter == 2U) {
+        for (uint32_t y = 0U; y < n; y++) {
+            const uint16_t *srow = src + ((n - 1U - y) * n);
+            uint16_t *drow = dst + (y * n);
+
+            for (uint32_t x = 0U; x < n; x++) {
+                drow[x] = srow[n - 1U - x];
+            }
+        }
+        return;
+    }
+    {
+        uint16_t tile[AXK_LCD_ROT_TILE * AXK_LCD_ROT_TILE];
+
+        for (uint32_t r0 = 0U; r0 < n; r0 += AXK_LCD_ROT_TILE) {
+            uint32_t tb = (n - r0 < AXK_LCD_ROT_TILE) ? (n - r0) : AXK_LCD_ROT_TILE;
+
+            for (uint32_t c0 = 0U; c0 < n; c0 += AXK_LCD_ROT_TILE) {
+                uint32_t tc = (n - c0 < AXK_LCD_ROT_TILE) ? (n - c0) : AXK_LCD_ROT_TILE;
+
+                for (uint32_t k = 0U; k < tc; k++) {
+                    uint32_t srow;
+
+                    if (quarter == 1U) {
+                        srow = n - 1U - (c0 + k); /* dst(y=行, x=列)=src(n-1-x, y) */
+                    } else {
+                        srow = c0 + k;
+                    }
+                    if (quarter == 1U) {
+                        memcpy(&tile[k * AXK_LCD_ROT_TILE], &src[srow * n + r0], tb * 2U);
+                    } else {
+                        uint32_t start = n - 1U - r0 - tb + 1U;
+                        memcpy(&tile[k * AXK_LCD_ROT_TILE], &src[srow * n + start], tb * 2U);
+                    }
+                }
+                for (uint32_t r = 0U; r < tb; r++) {
+                    uint16_t *drow = dst + ((r0 + r) * n) + c0;
+
+                    for (uint32_t c = 0U; c < tc; c++) {
+                        if (quarter == 1U) {
+                            drow[c] = tile[c * AXK_LCD_ROT_TILE + r];
+                        } else {
+                            drow[c] = tile[c * AXK_LCD_ROT_TILE + (tb - 1U - r)];
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -446,6 +446,27 @@ static int32_t axk_orient_selftest(void)
         } else {
             fail++;
         }
+        /* 分块转置拷贝（flush 用的快速路径）与原地象限旋转逐像素一致 */
+        for (uint32_t i = 0U; i < 16U; i++) {
+            qbuf[i] = org[i];
+        }
+        axk_lcd_rot_rgb565(qbuf, 4U, 4U, 1U);
+        axk_lcd_rot_rgb565_copy(org, abuf, 4U, 4U, 1U);
+        if (memcmp(qbuf, abuf, sizeof(qbuf)) == 0) {
+            pass++;
+        } else {
+            fail++;
+        }
+        for (uint32_t i = 0U; i < 16U; i++) {
+            qbuf[i] = org[i];
+        }
+        axk_lcd_rot_rgb565(qbuf, 4U, 4U, 3U);
+        axk_lcd_rot_rgb565_copy(org, abuf, 4U, 4U, 3U);
+        if (memcmp(qbuf, abuf, sizeof(qbuf)) == 0) {
+            pass++;
+        } else {
+            fail++;
+        }
     }
     /* 45°：中心像素不动，旋转后四个角落在画面外 → 填黑 0 */
     {

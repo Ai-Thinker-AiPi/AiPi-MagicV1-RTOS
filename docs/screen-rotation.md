@@ -53,7 +53,7 @@
     下一次局部重绘再整帧旋转会把未重绘部分转两次 → 花屏（首轮评审发现）；
   - FULL 模式：每次局部失效都整屏重绘，实机触摸划动（lv_demo_widgets 频繁局部失效）出现闪烁；
   - 最终：**单缓冲 DIRECT + 双输出缓冲**。
-- 旋转算法：90° 用四向交换原地转（270° 连做三次 90°），180° 对称交换。
+- 旋转算法：flush 用 `axk_lcd_rot_rgb565_copy()` 分块转置直接写到输出缓冲（0° 直接 memcpy）；原地四向交换 `axk_lcd_rot_rgb565()` 仅保留作参考/自测（见第六节性能优化）。
 - 切换象限时 `lv_obj_invalidate(lv_screen_active())` 触发整屏重绘。
 - 触摸：`axk_lcd_rot_touch(460,460,q,x,y)` 逆变换；与整帧旋转互逆。
 - 所有 LVGL 调用都在 LVGL 任务上下文（LVGL 定时器回调）里做；shell 的 `rot set` 只置请求，定时器下一拍落地。
@@ -68,7 +68,7 @@
   每帧 flip + 等 VSYNC（实测 9~11 帧/220 ms ≈ 40~45 fps 过渡）。
 - 终帧用现有精确 quarter 原地旋转收尾（与静态路径逐像素一致），`s_lvgl_rot_quarter` 更新为 target。
 - 动画期间 LVGL flush 任务被阻塞 ≈220 ms（触摸顺延，不丢状态）；新的角度请求合并到 target。
-- `rot selftest` 增 checks：任意角 90/270/180 与 quarter1/3/2 逐像素一致、0° 恒等、45° 中心不动+四角填黑 → pass=31 fail=0。
+- `rot selftest` 增 checks：任意角 90/270/180 与 quarter1/3/2 逐像素一致、0° 恒等、45° 中心不动+四角填黑、分块拷贝与原地一致 → pass=33 fail=0。
 - 实测：`[lvgl] rot anim 0->90 deg, 11 frames` / `0->270 deg, 10 frames` / `270->0 deg, 9 frames`（评审整改后单帧确认退休：`0->90 deg, 9 frames`）；
   动画窗口中 duty≈55% fps=11 flips=39，之后恢复 fps=3 / duty≈25~34%，`rc=0`。
 - 不需要额外帧缓冲、不改 aipi-os：只动 `bsp/lcd/axk_lcd_rotate.*`、`bsp/lcd/axk_lcd_lvgl.c`、`app/ui/axk_orient.c`。
@@ -103,3 +103,24 @@
 - 旋转开关未持久化、无 UI（按需求暂不做 UI）。
 - 旋转在软件 flush 里完成（每帧 211,600 像素拷贝 + 旋转）；单缓冲 DIRECT 实机 lvgl duty：
   0° 18~21%、90° 25~28%（fps=3、flips=10/3s 不变）；高帧率场景需评估 DMA2D/硬件旋转。
+
+## 六、性能优化（2026-12-15 20:0x，用户反馈触摸划动帧率下降）
+
+实测方法：`rot bench 20`（临时命令，整屏 invalidate 每 20ms，模拟持续全屏重绘）+ flush 逐段计时
+（临时 profile；测完已删）。数据（3s 窗口）：
+
+| 状态 | flush/帧 | 其中旋转 | fps | duty |
+|---|---|---|---|---|
+| 0° | 5.5ms | 0 | 20 | 98% |
+| 270° 优化前 | 30.9ms | 25.3ms（原地 3×90°） | 12 | 99% |
+| 270° 优化后 | 8.7ms | 8.4ms | 17~19 | 98% |
+
+- 原因：quarter=3 连做 3 次 90° 原地四向交换，跨行随机访问 PSRAM。
+- 优化（效果/映射/阈值/动画一律不变）：
+  1. `axk_lcd_rot_270()`：一次逆时针遍历（取代 3×90°）；
+  2. `axk_lcd_rot_rgb565_copy()`：16×16 分块转置直接 src→dst（32 字节连续段），不再 memcpy + 原地旋转；
+     动画终帧也改用它；
+  3. `flush_wait_cb` 立即 `flush_ready`（渲染与 DPU 扫描重叠）；写输出缓冲前 `axk_lvgl_wait_out_free()` 确认空闲。
+- 稳态（无压测）duty：270° 由 43% 降到 18~21%（与 0° 19~22% 持平）。
+- 主机侧验证：分块 copy 与原地 rotate 在 n=1..40 全部 quadrant、460×460 全部象限逐像素一致；
+  板端 `rot selftest pass=33 fail=0`；`rot anim 0->270 deg (-90 deg short path), 9 frames, 220 ms` 不变。

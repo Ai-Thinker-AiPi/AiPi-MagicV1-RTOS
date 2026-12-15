@@ -75,6 +75,7 @@ static volatile uint32_t s_last_fps;
 static volatile uint32_t s_last_flips;
 static const void *s_last_submit;
 
+
 static uint32_t axk_lvgl_tick_cb(void)
 {
     return (uint32_t)bflb_mtimer_get_time_ms();
@@ -217,10 +218,8 @@ static int32_t axk_lvgl_rot_animate(const uint8_t *px_map)
     {
         uint8_t *out = s_lvgl_out[s_lvgl_out_next];
 
-        memcpy(out, px_map, (size_t)AXK_LCD_WIDTH * (size_t)AXK_LCD_HEIGHT * 2U);
-        if (to != 0U) {
-            axk_lcd_rot_rgb565((uint16_t *)out, AXK_LCD_WIDTH, AXK_LCD_HEIGHT, to);
-        }
+        axk_lcd_rot_rgb565_copy((const uint16_t *)px_map, (uint16_t *)out, AXK_LCD_WIDTH,
+                                AXK_LCD_HEIGHT, to);
         if (axk_lvgl_submit_out(out) != 0) {
             return -1;
         }
@@ -288,12 +287,16 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
 
         /* 等这块输出缓冲空闲再写（LVGL 已异步渲染，上一帧可能仍在扫描另一块） */
         axk_lvgl_wait_out_free(out);
-        /* 逻辑帧（px_map = frames[0]）→ 输出缓冲：拷贝 + 按当前象限旋转（不改逻辑帧） */
-        memcpy(out, px_map, (size_t)AXK_LCD_WIDTH * (size_t)AXK_LCD_HEIGHT * 2U);
-        if (s_lvgl_rot_quarter != 0U) {
-            axk_lcd_rot_rgb565((uint16_t *)out, AXK_LCD_WIDTH, AXK_LCD_HEIGHT,
-                               s_lvgl_rot_quarter);
+
+        /* 逻辑帧（px_map = frames[0]）→ 输出缓冲：0° 直接 memcpy；旋转用分块转置 copy
+         * （16×16 分块一次顺序扫描完成，不再 memcpy + 原地四向交换；270° 也只一趟） */
+        if (s_lvgl_rot_quarter == 0U) {
+            memcpy(out, px_map, (size_t)AXK_LCD_WIDTH * (size_t)AXK_LCD_HEIGHT * 2U);
+        } else {
+            axk_lcd_rot_rgb565_copy((const uint16_t *)px_map, (uint16_t *)out, AXK_LCD_WIDTH,
+                                    AXK_LCD_HEIGHT, s_lvgl_rot_quarter);
         }
+
         if (axk_lvgl_submit_out(out) != 0) {
             lv_display_flush_ready(disp);
             return;
