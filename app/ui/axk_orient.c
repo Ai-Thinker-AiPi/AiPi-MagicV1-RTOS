@@ -7,7 +7,7 @@
  * 默认正方向（用户 2026-12-15 实机指定）：设备横持、屏幕（面板）顶部朝右的姿势；
  * 该姿势 SC7A20 重力读数以 +X 主导（实测 x≈+1000、y≈+50、z≈-50），记为索引 0；
  * 用户 16:20 口径：+X 就是屏幕初始方向 0°、未经过旋转（像素 quarter 0）。
- * 顺时针转 → +Y(索引1)→quarter3、-X(2)→quarter2、-Y(3)→quarter1；
+ * 顺时针转 → +Y(索引1)→quarter1(90°)、-X(2)→quarter2(180°)、-Y(3)→quarter3(270°)；
  * 平放（|Z| 主导，屏幕朝上/下）按 16:09 口径回到 0°（索引0 → quarter0）。
  *
  * 去抖：连续 3 次（100 ms/次）满足同一候选才切换。滞回：当前轴分量已为负（偏转>90°）直接进入候选；
@@ -52,16 +52,17 @@ static volatile uint8_t s_orient_raw_valid;
 static uint32_t s_orient_last_log_ms;
 
 /**
- * @brief 方向索引 → 像素旋转象限（顺时针）：+X(0)→0、+Y(1)→3、-X(2)→2、-Y(3)→1
+ * @brief 方向索引 → 像素旋转象限（顺时针）：+X(0)→0、+Y(1)→1、-X(2)→2、-Y(3)→3
  *
- * 用户 2026-12-15 16:20 口径：+X 姿态是屏幕初始方向 0°、未经过旋转（quarter 0）。
+ * 用户 2026-12-15 实机反馈：0°(+X)与 180°(-X) 已正确，90°/270° 上下颠倒（差 180°），
+ * 故 Y 向两象限取反方向：+Y→quarter1（90°），-Y→quarter3（270°）；即 quarter = index。
  *
  * @param[in] index 方向索引 0..3
  * @return uint8_t 像素旋转象限 0..3
  */
 static uint8_t axk_orient_index_to_quarter(uint8_t index)
 {
-    return (uint8_t)((4U - index) & 3U);
+    return (uint8_t)(index & 3U);
 }
 
 /**
@@ -77,7 +78,7 @@ static void axk_orient_apply(uint8_t index)
     if (index == s_orient_index) {
         return;
     }
-    quarter = axk_orient_index_to_quarter(index); /* 索引0(+X)=0°未旋转 */
+    quarter = axk_orient_index_to_quarter(index); /* +X=0°、+Y=90°、-X=180°、-Y=270° */
     axk_lcd_lvgl_set_rotation(quarter);
     s_orient_index = index;
     s_orient_changes++;
@@ -305,7 +306,7 @@ int32_t axk_orient_set_angle(uint16_t deg)
     if ((deg != 0U) && (deg != 90U) && (deg != 180U) && (deg != 270U)) {
         return AXK_ERROR;
     }
-    s_orient_req_index = (uint8_t)((4U - (deg / 90U)) & 3U);
+    s_orient_req_index = (uint8_t)((deg / 90U) & 3U);
     s_orient_req_valid = 1U;
     return AXK_OK;
 }

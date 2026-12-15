@@ -65,7 +65,7 @@ int32_t axk_orient_set_angle(uint16_t deg);
  * @param[in]  x     X 轴原始值
  * @param[in]  y     Y 轴原始值
  * @param[in]  z     Z 轴原始值
- * @param[out] index 方向索引（0=+X/0°，1=+Y，2=-X，3=-Y；角度→quarter 见 .c 映射）
+ * @param[out] index 方向索引（0=+X/0°，1=+Y/90°，2=-X/180°，3=-Y/270°；quarter=index）
  * @return int32_t 1 = 已判定；0 = 平放或不确定（保持当前方向）
  */
 int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index);
