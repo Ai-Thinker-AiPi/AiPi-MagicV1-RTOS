@@ -5,9 +5,9 @@
  * @date    2026-12-15
  *
  * 口径：
- *   - 用三轴加速度计（SC7A20）的重力分量判断设备姿态。**默认正方向 = 用户横持、
- *     屏幕（面板）顶部朝右的姿势**（重力读数 +X 主导）；方向角 0/90/180/270° 为相对
- *     该默认姿态顺时针转过的角度（非连续角度）；平放（|Z| 主导）回到默认 0°。
+ *   - 用三轴加速度计（SC7A20）的重力分量判断设备姿态。**+X 主导（x≈+1000）是用户指定的
+ *     屏幕初始方向 0°，未经过旋转（像素 quarter 0）**；方向角 0/90/180/270° 为屏幕内容
+ *     实际施加的顺时针旋转角；平放（|Z| 主导）回到 0°。
  *   - 切换带滞回（约 63° 才进入候选，回转约 27° 才回退）与 3 次去抖。
  *   - 默认启用自动旋转；`axk_orient_set_auto(0)` 可冻结方向（旋转开关，UI 后续接）。
  *   - 采样在 LVGL 定时器（渲染任务）内进行，仅 100 ms 一次、失败不阻塞；旋转切换
@@ -44,7 +44,7 @@ void axk_orient_set_auto(uint8_t on);
 uint8_t axk_orient_auto_enabled(void);
 
 /**
- * @brief 当前方向角度（度，相对默认姿态：默认=0°，顺时针每 90° 增加）
+ * @brief 当前屏幕旋转角度（度，实际施加的顺时针内容旋转：0/90/180/270）
  *
  * @return uint16_t 0/90/180/270
  */
@@ -53,7 +53,7 @@ uint16_t axk_orient_get_angle(void);
 /**
  * @brief 请求手动设置旋转角度（绕过自动判定；下一次 LVGL 定时器生效）
  *
- * @param[in] deg 角度 0/90/180/270（0 = 默认姿态：面板顶部朝右的横持方向）
+ * @param[in] deg 屏幕旋转角度 0/90/180/270（0 = +X 初始方向，不旋转）
  * @return int32_t AXK_OK 成功；AXK_ERROR 非法角度
  * @note 不改变自动开关；要固定方向请先 axk_orient_set_auto(0)。
  */
@@ -65,7 +65,7 @@ int32_t axk_orient_set_angle(uint16_t deg);
  * @param[in]  x     X 轴原始值
  * @param[in]  y     Y 轴原始值
  * @param[in]  z     Z 轴原始值
- * @param[out] index 方向索引（0=默认 0°，1=90°，2=180°，3=270°，相对默认顺时针）
+ * @param[out] index 方向索引（0=+X/0°，1=+Y，2=-X，3=-Y；角度→quarter 见 .c 映射）
  * @return int32_t 1 = 已判定；0 = 平放或不确定（保持当前方向）
  */
 int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index);

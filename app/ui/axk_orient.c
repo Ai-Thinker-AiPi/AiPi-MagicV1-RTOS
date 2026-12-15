@@ -5,10 +5,10 @@
  * @date    2026-12-15
  *
  * 默认正方向（用户 2026-12-15 实机指定）：设备横持、屏幕（面板）顶部朝右的姿势；
- * 该姿势 SC7A20 重力读数以 +X 主导（实测 x≈+1000、y≈+50、z≈-50），记为索引 0 / 角度 0°。
- * 相对默认姿势顺时针转 90° → +Y 主导 → 索引 1（90°）；180° → -X → 索引 2；270° → -Y → 索引 3。
- * 平放（|Z| 主导，屏幕朝上/下）按用户 2026-12-15 16:09 口径回到默认索引 0（angle 0°，quarter 3）。
- * 像素旋转角 quarter = (3 - 索引) & 3：索引 0 时内容需逆时针 90°（q3），在该姿势下对人眼正向。
+ * 该姿势 SC7A20 重力读数以 +X 主导（实测 x≈+1000、y≈+50、z≈-50），记为索引 0；
+ * 用户 16:20 口径：+X 就是屏幕初始方向 0°、未经过旋转（像素 quarter 0）。
+ * 顺时针转 → +Y(索引1)→quarter3、-X(2)→quarter2、-Y(3)→quarter1；
+ * 平放（|Z| 主导，屏幕朝上/下）按 16:09 口径回到 0°（索引0 → quarter0）。
  *
  * 去抖：连续 3 次（100 ms/次）满足同一候选才切换。滞回：当前轴分量已为负（偏转>90°）直接进入候选；
  * 否则候选轴分量需 > 2×当前轴分量（约 63.4°）才进入候选，避免 45° 附近来回翻。
@@ -52,6 +52,19 @@ static volatile uint8_t s_orient_raw_valid;
 static uint32_t s_orient_last_log_ms;
 
 /**
+ * @brief 方向索引 → 像素旋转象限（顺时针）：+X(0)→0、+Y(1)→3、-X(2)→2、-Y(3)→1
+ *
+ * 用户 2026-12-15 16:20 口径：+X 姿态是屏幕初始方向 0°、未经过旋转（quarter 0）。
+ *
+ * @param[in] index 方向索引 0..3
+ * @return uint8_t 像素旋转象限 0..3
+ */
+static uint8_t axk_orient_index_to_quarter(uint8_t index)
+{
+    return (uint8_t)((4U - index) & 3U);
+}
+
+/**
  * @brief 应用一个方向索引（必须在 LVGL 任务上下文调用）
  *
  * @param[in] index 方向索引 0=默认、1=90°、2=180°、3=270°
@@ -64,7 +77,7 @@ static void axk_orient_apply(uint8_t index)
     if (index == s_orient_index) {
         return;
     }
-    quarter = (uint8_t)((3U - index) & 3U); /* 内容需反向补偿：索引 0 → 像素逆时针 90°（q3） */
+    quarter = axk_orient_index_to_quarter(index); /* 索引0(+X)=0°未旋转 */
     axk_lcd_lvgl_set_rotation(quarter);
     s_orient_index = index;
     s_orient_changes++;
@@ -75,12 +88,12 @@ static void axk_orient_apply(uint8_t index)
 }
 
 /**
- * @brief 三轴重力判定方向索引（相对默认姿态：+X=0，+Y=90°，-X=180°，-Y=270°）
+ * @brief 三轴重力判定方向索引（+X=0，+Y=1，-X=2，-Y=3；→ 像素 quarter 见 index_to_quarter）
  *
  * @param[in]  x      X 轴原始值
  * @param[in]  y      Y 轴原始值
  * @param[in]  z      Z 轴原始值
- * @param[out] index  输出方向索引（0=默认，1=90°，2=180°，3=270°）
+ * @param[out] index  输出方向索引（0=+X，1=+Y，2=-X，3=-Y）
  * @return int32_t 1 = 已判定；0 = 平放/不确定
  */
 int32_t axk_orient_classify(int16_t x, int16_t y, int16_t z, uint8_t *index)
@@ -186,8 +199,8 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
         s_orient_last_log_ms = lv_tick_get();
         AXK_LOGI("[orient] imu x=%d y=%d z=%d dir=%s | screen angle=%u quarter=%u auto=%s",
                  (int)x, (int)y, (int)z, axk_imu_direction(x, y, z),
-                 (unsigned)(s_orient_index * 90U),
-                 (unsigned)((3U - s_orient_index) & 3U),
+                 (unsigned)(axk_orient_index_to_quarter(s_orient_index) * 90U),
+                 (unsigned)axk_orient_index_to_quarter(s_orient_index),
                  (s_orient_auto != 0U) ? "on" : "off");
     }
 
@@ -236,8 +249,8 @@ int32_t axk_orient_start(void)
 {
     lv_timer_t *t;
 
-    /* 上电即按默认基准方向显示（索引 0 → 像素 quarter 3） */
-    axk_lcd_lvgl_set_rotation((uint8_t)((3U - s_orient_index) & 3U));
+    /* 上电即按默认基准方向显示（索引 0=+X → 像素 quarter 0，未旋转） */
+    axk_lcd_lvgl_set_rotation(axk_orient_index_to_quarter(s_orient_index));
     t = lv_timer_create(axk_orient_timer_cb, AXK_ORIENT_PERIOD_MS, NULL);
     if (t == NULL) {
         return AXK_ERROR;
@@ -278,7 +291,7 @@ uint8_t axk_orient_auto_enabled(void)
  */
 uint16_t axk_orient_get_angle(void)
 {
-    return (uint16_t)(s_orient_index * 90U);
+    return (uint16_t)(axk_orient_index_to_quarter(s_orient_index) * 90U);
 }
 
 /**
@@ -292,7 +305,7 @@ int32_t axk_orient_set_angle(uint16_t deg)
     if ((deg != 0U) && (deg != 90U) && (deg != 180U) && (deg != 270U)) {
         return AXK_ERROR;
     }
-    s_orient_req_index = (uint8_t)(deg / 90U);
+    s_orient_req_index = (uint8_t)((4U - (deg / 90U)) & 3U);
     s_orient_req_valid = 1U;
     return AXK_OK;
 }
@@ -403,8 +416,9 @@ static int cmd_rot(int argc, char **argv)
     if ((argc < 2) || (strcmp(argv[1], "status") == 0)) {
         AXK_LOGI("rot auto=%s angle=%u quarter=%u dir=%s changes=%u cand=%d cnt=%u "
                  "raw=%d,%d,%d valid=%u",
-                 (s_orient_auto != 0U) ? "on" : "off", (unsigned)(s_orient_index * 90U),
-                 (unsigned)((3U - s_orient_index) & 3U),
+                 (s_orient_auto != 0U) ? "on" : "off",
+                 (unsigned)(axk_orient_index_to_quarter(s_orient_index) * 90U),
+                 (unsigned)axk_orient_index_to_quarter(s_orient_index),
                  axk_imu_direction(s_orient_raw_x, s_orient_raw_y, s_orient_raw_z),
                  (unsigned)s_orient_changes,
                  (s_orient_cand == AXK_ORIENT_CAND_NONE) ? -1 : (int)s_orient_cand,
@@ -419,7 +433,7 @@ static int cmd_rot(int argc, char **argv)
         }
         axk_orient_set_auto((strcmp(argv[2], "on") == 0) ? 1U : 0U);
         AXK_LOGI("rot auto %s (angle=%u)", (s_orient_auto != 0U) ? "on" : "off",
-                 (unsigned)(s_orient_index * 90U));
+                 (unsigned)(axk_orient_index_to_quarter(s_orient_index) * 90U));
         return 0;
     }
     if (strcmp(argv[1], "raw") == 0) {
@@ -436,7 +450,7 @@ static int cmd_rot(int argc, char **argv)
         ok = axk_orient_classify(x, y, z, &q);
         AXK_LOGI("rot raw x=%d y=%d z=%d dir=%s -> %s (index=%u angle=%u)", (int)x, (int)y,
                  (int)z, axk_imu_direction(x, y, z), (ok != 0) ? "tilt" : "flat/keep",
-                 (unsigned)q, (unsigned)(q * 90U));
+                 (unsigned)q, (unsigned)(axk_orient_index_to_quarter(q) * 90U));
         return 0;
     }
     if ((strcmp(argv[1], "set") == 0) && (argc >= 3)) {
