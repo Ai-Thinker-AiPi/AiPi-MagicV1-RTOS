@@ -57,3 +57,6 @@
 | R51 | M0–M5 | v0.0.21/v0.0.22 实机回归（串口 + CDC） | **PASS** | T5 1338 KB/s / M1 1341 KB/s | 固件用 v0.0.21 库（与 v0.0.22 二进制相同）；selftest T2–T6/M1、向量 A/B/C、200 KB、M4 8/8、T15 全 PASS |
 | R52 | 全部 | USB-CDC → AiPi-OS 专项复测（v0.0.22 固件）+ 开发报告 | **PASS** | 200 KB 3.27 s ×3；T15 199584 B | 串口 MCP：usbcdc rx=660924 tx=207139 drop=0；向量 A/B/C、M4 8/8、T15 全 PASS；报告写入 AiPi-OS-Lib `docs/usb-cdc-dev-report.md`（提交 0b59113） |
 | R53 | 全部 | 制品同步远程 v0.0.22→v0.0.25（tag c4a3307 / kernel 736b51a，ddcp v1.5.2） | — | — | v0.0.23–25 无代码/库改动（仅 docs + VERSION/MANIFEST 元数据：exec 无插件测试方案 / state-param 契约 v0.2 / host-link USB-CDC 回执 / usb-cdc-dev-report）；lib/include 与 v0.0.22 逐字节一致；preflight manifest 44/44、check_ddcp_sync PASS |
+| R54 | M5/M6 | 同步 aipi-os v0.0.25→v0.0.28（ddcp v1.5.2） | — | — | tag 71f2da9 / kernel 25f1193；v0.0.26 M5 param/state/persist、v0.0.27 M6 console/logdump、v0.0.28 测试说明；preflight 按 v0.0.28 校验 |
+| R55 | M5/M6 | 产品侧接入：Flash 双扇区区（0x601000 state / 0x603000 param / 0x605000 slot，各 2 扇区 4KB）+ console/logdump + m5/m6 测试命令 + link console 回环 | — | — | 代码 app/service/axk_app_service.c；link app 增加 console hook/响应泵与载荷缓冲；diag ctx 访问器 |
+| R56 | M5/M6 | 上板 23 条用例（board-test-m5-m6.md A1–F2） | **23/23 PASS** | — | A/B/C param/state 掉电与坏份回退 11 条；D1–D5 console 6+1 条（selftest 21 项全过）；E1–E5 logdump；F1/F2 经 axk_link 控制台回环 PASS |

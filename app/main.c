@@ -44,6 +44,7 @@
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
 #include "axk_link_app.h"
+#include "axk_app_service.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -337,6 +338,11 @@ static int32_t run_os_boot_task(void *arg)
     /* 上位机数据链路（M0/M1：回环后端先验证协议层） */
     if (axk_link_app_init() != AXK_OK) {
         AXK_LOGW("[link] init failed");
+    }
+
+    /* M5/M6：掉电保存（param/state）+ 调试控制台 / 日志转储（aipi-os v0.0.28） */
+    if (axk_app_service_init() != AXK_OK) {
+        AXK_LOGW("[svc] init failed");
     }
 
     /* 屏/LVGL/UI 初始化搬到独立大栈任务（osboot 只有 4 KB，装不下 LVGL 调用链） */

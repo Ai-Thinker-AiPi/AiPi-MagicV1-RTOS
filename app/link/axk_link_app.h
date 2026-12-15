@@ -4,7 +4,7 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-14
  *
- * 职责：把 axk_link（制品 v0.0.25，ddcp v1.5.2）接成产品侧的上位机通道。
+ * 职责：把 axk_link（制品 v0.0.28，ddcp v1.5.2）接成产品侧的上位机通道。
  * 后端：板内回环（M1，selftest 用）与 USB-CDC（AXK_CHAN_HOST，M2b 起）。
  * 所有收发都经 g_axk_port 平台契约，app 不直接碰 board/bflb。
  */
@@ -12,6 +12,8 @@
 #define AXK_LINK_APP_H
 
 #include <stdint.h>
+
+#include "axk/comm/axk_link.h"
 
 /**
  * @brief 初始化上位机链路：回环后端 + 启动 USB-CDC 通道 + 2 ms 轮询任务（主循环也会驱动）
@@ -48,5 +50,41 @@ int32_t axk_link_app_selftest(uint32_t kb);
  *              - AXK_ERROR: 失败
  */
 int32_t axk_link_app_set_backend(uint8_t use_host);
+
+/**
+ * @brief 控制台回环回调：把一帧上位机载荷喂给 console，并返回响应文本
+ *
+ * @param[in]  in      收到的载荷
+ * @param[in]  in_len  载荷长度
+ * @param[out] out     响应缓冲
+ * @param[in]  out_cap 响应缓冲容量
+ * @param[out] out_len 实际响应长度
+ * @return     int32_t AXK_OK 成功；其它值 = 失败
+ */
+typedef int32_t (*axk_link_console_hook_t)(const uint8_t *in, uint32_t in_len, uint8_t *out,
+                                           uint32_t out_cap, uint32_t *out_len);
+
+/**
+ * @brief 安装控制台回环回调（M6 F1/F2）
+ *
+ * @param[in] hook 回调，可为 NULL 表示卸载
+ * @return void
+ */
+void axk_link_app_set_console_hook(axk_link_console_hook_t hook);
+
+/**
+ * @brief 开关控制台回环模式：开时上位机载荷走 console，响应经 axk_link 回传
+ *
+ * @param[in] on 1 = 开；0 = 关（恢复正常摘要打印）
+ * @return void
+ */
+void axk_link_app_set_console_mode(uint8_t on);
+
+/**
+ * @brief 取链路实例句柄（console `link` 命令与 M6 回环用）
+ *
+ * @return axk_link_t* 链路实例
+ */
+axk_link_t *axk_link_app_handle(void);
 
 #endif /* AXK_LINK_APP_H */

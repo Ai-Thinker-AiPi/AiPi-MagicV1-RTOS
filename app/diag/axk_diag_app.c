@@ -192,3 +192,13 @@ int32_t axk_diag_app_snapshot(axk_diag_status_t *out)
     }
     return axk_diag_status(&s_diag, diag_now_ms(), out);
 }
+
+/**
+ * @brief 取诊断实例指针（console `diag` 命令用）
+ *
+ * @return axk_diag_ctx_t* 实例指针
+ */
+axk_diag_ctx_t *axk_diag_app_ctx(void)
+{
+    return &s_diag;
+}

@@ -113,6 +113,19 @@ static bool s_axk_bulk_active;
 
 static uint32_t axk_link_now_ms(void);
 
+/** @brief M6 控制台回环：载荷缓冲与响应泵 */
+#define AXK_LINK_CON_IN_MAX  256U
+#define AXK_LINK_CON_OUT_MAX 1536U
+static axk_link_console_hook_t s_axk_con_hook;
+static uint8_t s_axk_con_mode;
+static uint8_t s_axk_rx_payload[AXK_LINK_CON_IN_MAX];
+static uint32_t s_axk_rx_payload_len;
+static uint8_t s_axk_con_overflow;
+static uint8_t s_axk_resp[AXK_LINK_CON_OUT_MAX];
+static uint32_t s_axk_resp_len;
+static uint32_t s_axk_resp_off;
+static uint8_t s_axk_resp_state; /* 0=idle 1=begin 2=send 3=end */
+
 /** @brief 主机通道接收累计（M2b：每次结算后清零） */
 
 static uint32_t s_axk_rx_blocks;
@@ -305,6 +318,12 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
         return;
     }
     if (!s_axk_test.testing) {
+        /* 一次新传输的第一块回调：清掉上一次的 console 载荷缓冲。
+         * 注意不能只在元数据块分支里清：制品并不会把元数据块交付到 on_block。 */
+        if (!s_axk_host_xfer_active) {
+            s_axk_rx_payload_len = 0U;
+            s_axk_con_overflow = 0U;
+        }
         s_axk_host_xfer_active = true;
     }
     /* 元数据块：块号 1、13 字节、magic/版本（只在传输开头出现一次） */
@@ -312,6 +331,13 @@ static void axk_link_on_block(void *ctx, uint8_t blk, const uint8_t *data, uint1
         return;
     }
     if (!s_axk_test.testing) {
+        for (uint16_t i = 0U; i < len; i++) {
+            if (s_axk_rx_payload_len < AXK_LINK_CON_IN_MAX) {
+                s_axk_rx_payload[s_axk_rx_payload_len++] = data[i];
+            } else {
+                s_axk_con_overflow = 1U;
+            }
+        }
         s_axk_rx_blocks++;
         s_axk_rx_crc = axk_link_crc32(data, (uint32_t)len, s_axk_rx_crc);
         return;
@@ -425,6 +451,24 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
 {
     (void)ctx;
     if (!s_axk_test.testing) {
+        if ((s_axk_con_mode != 0U) && (s_axk_con_hook != NULL)) {
+            uint32_t out_len = 0U;
+
+            if ((reason == AXK_LINK_XFER_OK) && (s_axk_con_overflow == 0U)) {
+                if (s_axk_con_hook(s_axk_rx_payload, s_axk_rx_payload_len, s_axk_resp,
+                                   AXK_LINK_CON_OUT_MAX, &out_len) != AXK_OK) {
+                    out_len = 0U;
+                }
+            }
+            s_axk_resp_len = out_len;
+            s_axk_resp_off = 0U;
+            s_axk_resp_state = 1U;
+            s_axk_host_xfer_active = false;
+            s_axk_host_last_rx_ms = axk_link_now_ms();
+            s_axk_rx_blocks = 0U;
+            s_axk_rx_crc = 0xFFFFFFFFU;
+            return;
+        }
         char line[96];
         int line_len = snprintf(line, sizeof(line),
                                 "AXKLINK id=0x%04x reason=%d len=%u blks=%u ok=%u crc=%08x\r\n",
@@ -957,6 +1001,54 @@ static int32_t axk_link_poll_task(void *arg)
 }
 
 /**
+ * @brief M6 控制台回环：把响应经 axk_link 帧发回主机（背压时下轮续）
+ *
+ * @return void
+ */
+static void axk_link_host_console_pump(void)
+{
+    if (s_axk_resp_state == 0U) {
+        return;
+    }
+    if (s_axk_resp_state == 1U) {
+        int32_t ret = axk_link_begin(&s_axk_link, 0x6000U, s_axk_resp_len);
+
+        if (ret == AXK_OK) {
+            s_axk_resp_off = 0U;
+            s_axk_resp_state = 2U;
+        } else if (ret != AXK_TIMEOUT) {
+            s_axk_resp_state = 0U;
+        }
+        return;
+    }
+    if (s_axk_resp_state == 2U) {
+        uint32_t left = s_axk_resp_len - s_axk_resp_off;
+        int32_t ret;
+
+        if (left == 0U) {
+            s_axk_resp_state = 3U;
+            return;
+        }
+        ret = axk_link_send(&s_axk_link, s_axk_resp + s_axk_resp_off, left);
+        if (ret == AXK_OK) {
+            s_axk_resp_off = s_axk_resp_len;
+        } else if (ret != AXK_TIMEOUT) {
+            s_axk_resp_state = 0U;
+        }
+        return;
+    }
+    {
+        int32_t ret = axk_link_end(&s_axk_link);
+
+        if (ret == AXK_OK) {
+            s_axk_resp_state = 0U;
+        } else if (ret != AXK_TIMEOUT) {
+            s_axk_resp_state = 0U;
+        }
+    }
+}
+
+/**
  * @brief T15 批量发送泵：每次 poll 推一块；主机不读时 axk_link_send 返回 TIMEOUT（背压）
  *
  * @param[in] link_err 本轮是否已出现链路错误
@@ -1097,6 +1189,7 @@ void axk_link_app_poll(void)
                 }
             }
             axk_link_host_bulk_poll(link_err);
+            axk_link_host_console_pump();
             if (link_err) {
                 /* 断连/读失败：丢弃半帧与块号状态（统计保留），重连后重新 begin */
                 (void)axk_link_reset(&s_axk_link);
@@ -1272,3 +1365,36 @@ static int cmd_link(int argc, char **argv)
 }
 
 SHELL_CMD_EXPORT_ALIAS(cmd_link, link, "上位机链路 axk_link：info|stats|reset|loopback|selftest");
+
+/**
+ * @brief 安装控制台回环回调
+ *
+ * @param[in] hook 回调，可为 NULL
+ * @return void
+ */
+void axk_link_app_set_console_hook(axk_link_console_hook_t hook)
+{
+    s_axk_con_hook = hook;
+}
+
+/**
+ * @brief 开关控制台回环模式
+ *
+ * @param[in] on 1 = 开；0 = 关
+ * @return void
+ */
+void axk_link_app_set_console_mode(uint8_t on)
+{
+    s_axk_con_mode = (on != 0U) ? 1U : 0U;
+    s_axk_resp_state = 0U;
+}
+
+/**
+ * @brief 取链路实例句柄
+ *
+ * @return axk_link_t* 链路实例
+ */
+axk_link_t *axk_link_app_handle(void)
+{
+    return &s_axk_link;
+}

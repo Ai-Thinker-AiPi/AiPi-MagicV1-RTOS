@@ -445,6 +445,54 @@ def cmd_send(args):
         ser.close()
     return 0 if ok else 1
 
+def cmd_console(args):
+    """M6 F1/F2：把一行 console 命令作为 axk_link 载荷发给设备，收下帧化响应并解码。"""
+    import serial
+
+    text = args.text
+    if not text.endswith("\n"):
+        text += "\n"
+    payload = text.encode()
+    out = encode(payload, args.id)
+    ser = serial.Serial(args.port, args.baud, timeout=args.timeout)
+    buf = b""
+    try:
+        ser.dtr = True
+        ser.rts = True
+        time.sleep(0.2)
+        ser.reset_input_buffer()
+        for start in range(0, len(out), args.pace_bytes):
+            ser.write(out[start:start + args.pace_bytes])
+            ser.flush()
+            if args.pace_bytes < len(out):
+                time.sleep(0.002)
+        # 读响应：看到 EOT 帧后再等一小段静默
+        end = time.time() + args.wait
+        last_rx = time.time()
+        while time.time() < end:
+            c = ser.read(4096)
+            if c:
+                buf += c
+                last_rx = time.time()
+            elif (buf and (time.time() - last_rx) > 0.25):
+                break
+            else:
+                time.sleep(0.01)
+    finally:
+        ser.close()
+    frames, errors, resp = decode_frames(buf)
+    resp_text = bytes(resp).decode("utf-8", "replace")
+    ok = (not errors) and (len(resp) > 0)
+    print(f"console -> {args.port}: sent={len(payload)}B frames={len(frames)} errors={errors} "
+          f"resp_len={len(resp)} {'PASS' if ok else 'FAIL'}")
+    print("----- response -----")
+    sys.stdout.write(resp_text)
+    if not resp_text.endswith("\n"):
+        print()
+    print("--------------------")
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd")
@@ -468,6 +516,14 @@ def main():
     snd.add_argument("--no-reset", action="store_true", help="发送前不先 AXKRST 清状态")
     snd.add_argument("--pace-bytes", type=int, default=512, help="每包节流字节数")
     snd.add_argument("--pace-delay", type=float, default=0.002, help="每包之间的等待（秒）")
+    con = sub.add_parser("console")
+    con.add_argument("--port", required=True)
+    con.add_argument("--baud", type=int, default=115200)
+    con.add_argument("--timeout", type=float, default=0.5)
+    con.add_argument("--id", type=lambda s: int(s, 0), default=0x6000)
+    con.add_argument("--text", required=True, help="console 命令行（自动补换行）")
+    con.add_argument("--wait", type=float, default=4.0)
+    con.add_argument("--pace-bytes", type=int, default=512)
     dec = sub.add_parser("decode")
     dec.add_argument("--file", required=True)
     args = ap.parse_args()
@@ -481,6 +537,8 @@ def main():
         return cmd_decode(args)
     if args.cmd == "send":
         return cmd_send(args)
+    if args.cmd == "console":
+        return cmd_console(args)
     ap.print_help()
     return 1
 

@@ -9,7 +9,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 制品 | `aipi-os-beta-v0.0.25`（tag commit c4a3307 / kernel 736b51a，ddcp=v1.5.2）：v0.0.21 修块数口径与背压重试两个 P0；v0.0.22 对齐 DDCP tag；v0.0.23–v0.0.25 无代码/库改动（仅文档 + 版本元数据：exec 无插件测试方案、state/param 契约、USB-CDC 报告/host-link 回执），`lib/`、`include/` 与 v0.0.22 逐字节一致；`include/axk/comm/axk_link.h` + `lib/libaxk_core.a`，纯逻辑、不依赖 OSAL/平台表 |
+| 制品 | `aipi-os-beta-v0.0.28`（tag commit 71f2da9 / kernel 25f1193，ddcp=v1.5.2）：v0.0.21 修 axk_link 两 P0；v0.0.22 对齐 DDCP tag；v0.0.26 新增 M5 掉电保存（axk_param/axk_state/axk_persist）；v0.0.27 新增 M6 调试控制台/日志转储（axk_console/axk_logdump）；v0.0.28 新增 board-test-m5-m6.md 上板测试说明（lib 与 v0.0.27 相同） |
 | 产品侧 | `app/link/` 已实现 M0–M5（`axk_link_app.c`，回环 + HOST 后端）；`board/aipi-os/` 的 `AXK_CHAN_HOST` 已接 USB-CDC（`aipi_os_usb_cdc.c`，CherryUSB Device CDC ACM） |
 | PC 工具 | **制品里没有**；本仓自建 `tools/link_tool.py`（vectors/selftest/send/--fault）+ `cdc_echo_test.py`/`m4_fault_check.py`/`t15_tx_backpressure.py`/`t17_soak.py` |
 | 静态内存 | `axk_link_t` ≈ 3.2 KB（2×1029 B 帧缓冲 + v0.0.21 新增 1022 B 发送攒块缓冲 + 统计）；必须静态分配，不进堆 |
@@ -19,7 +19,7 @@
 
 **产品定位**：`app/link` 是"上位机下载逻辑"的入口，因此 HOST 通道**只走 USB-CDC**。
 
-**OS 侧接口说明（已核对制品 v0.0.25）**：传输本身是留给平台的，没有强制 CDC——
+**OS 侧接口说明（已核对制品 v0.0.28）**：传输本身是留给平台的，没有强制 CDC——
 
 | 出处 | 原文 |
 |---|---|
