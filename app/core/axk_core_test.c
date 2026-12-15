@@ -405,7 +405,7 @@ static void axk_ct_tick_reset(void)
 {
     uint32_t next = 0U;
 
-    g_axk_osal->enter_critical();
+    /* 不加锁：32 位对齐计数读写为单条 RV32 store/load；窗口统计允 ±1 边界。 */
     s_axk_ct_t1_sched.slots[0].runs = 0U;
     s_axk_ct_t1_sched.slots[0].faults = 0U;
     s_axk_ct_t1_sched.lates = 0U;
@@ -419,7 +419,6 @@ static void axk_ct_tick_reset(void)
     s_axk_ct_t1_missed = 0U;
     s_axk_ct_t1_loops = 0U;
     s_axk_ct_t1_block_events = 0U;
-    g_axk_osal->exit_critical();
     (void)axk_sched_next_deadline(&s_axk_ct_t1_sched, &next);
     AXK_LOGI("[core] tick reset ok now_ms=%u next_deadline=%u",
              (unsigned)g_axk_osal->now_ms(), (unsigned)next);
@@ -898,7 +897,6 @@ static void axk_ct_soak_start(uint32_t target_s)
 {
     axk_sched_slot_t *slot = &s_axk_ct_t1_sched.slots[0];
 
-    g_axk_osal->enter_critical();
     s_axk_ct_soak_start_ms = g_axk_osal->now_ms();
     s_axk_ct_soak_base_runs = slot->runs;
     s_axk_ct_soak_base_faults = slot->faults;
@@ -911,7 +909,6 @@ static void axk_ct_soak_start(uint32_t target_s)
     s_axk_ct_t1_jit_over2ms = 0U;
     s_axk_ct_soak_target_s = target_s;
     s_axk_ct_soak_active = 1U;
-    g_axk_osal->exit_critical();
     AXK_LOGI("[core] soak start now_ms=%u target_s=%u runs_base=%u faults_base=%u "
              "lates_base=%u ticks_base=%u stack_hwm_words=%u",
              (unsigned)s_axk_ct_soak_start_ms, (unsigned)target_s,
@@ -954,9 +951,7 @@ static int cmd_core(int argc, char **argv)
                 AXK_LOGE("[core] tick block: ms must be 1..5000");
                 return 1;
             }
-            g_axk_osal->enter_critical();
-            s_axk_ct_t1_block_ms = (uint32_t)v;
-            g_axk_osal->exit_critical();
+            s_axk_ct_t1_block_ms = (uint32_t)v;   /* 32 位对齐字：单次 store */
             AXK_LOGI("[core] tick block requested_ms=%d now_ms=%u", v, (unsigned)g_axk_osal->now_ms());
             return 0;
         }
