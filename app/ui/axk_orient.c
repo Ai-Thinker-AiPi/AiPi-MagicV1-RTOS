@@ -351,6 +351,32 @@ static int32_t axk_orient_selftest(void)
     } else {
         fail++;
     }
+    /* 任意角旋转（过渡动画用）与原地 quarter 旋转在 90°/270° 逐像素一致 */
+    {
+        uint16_t qbuf[16];
+        uint16_t abuf[16];
+
+        for (uint32_t i = 0U; i < 16U; i++) {
+            qbuf[i] = org[i];
+        }
+        axk_lcd_rot_rgb565(qbuf, 4U, 4U, 1U);
+        axk_lcd_rot_rgb565_angle(org, abuf, 4U, 4U, 90);
+        if (memcmp(qbuf, abuf, sizeof(qbuf)) == 0) {
+            pass++;
+        } else {
+            fail++;
+        }
+        for (uint32_t i = 0U; i < 16U; i++) {
+            qbuf[i] = org[i];
+        }
+        axk_lcd_rot_rgb565(qbuf, 4U, 4U, 3U);
+        axk_lcd_rot_rgb565_angle(org, abuf, 4U, 4U, 270);
+        if (memcmp(qbuf, abuf, sizeof(qbuf)) == 0) {
+            pass++;
+        } else {
+            fail++;
+        }
+    }
     for (uint32_t i = 0U; i < 4U; i++) {
         uint8_t want = (uint8_t)i;
 

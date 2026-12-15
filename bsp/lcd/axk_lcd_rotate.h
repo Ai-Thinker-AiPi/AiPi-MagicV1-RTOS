@@ -38,4 +38,19 @@ void axk_lcd_rot_rgb565(uint16_t *px, uint32_t w, uint32_t h, uint8_t quarter);
  */
 void axk_lcd_rot_touch(uint32_t w, uint32_t h, uint8_t quarter, uint32_t *x, uint32_t *y);
 
+/**
+ * @brief 以画面中心为轴把 RGB565 源帧旋转任意角度到目标帧（最近邻，空白填黑）
+ *
+ * @param[in]  src       源帧（w*h）
+ * @param[out] dst       目标帧（w*h，调用方提供）
+ * @param[in]  w         宽
+ * @param[in]  h         高
+ * @param[in]  angle_deg 顺时针旋转角度（度）
+ * @return void
+ * @note 供旋转过渡动画使用；目标像素反算源坐标，越界填黑；与 axk_lcd_rot_rgb565 的
+ *       0/90/180/270° 结果一致。
+ */
+void axk_lcd_rot_rgb565_angle(const uint16_t *src, uint16_t *dst, uint32_t w, uint32_t h,
+                              int32_t angle_deg);
+
 #endif /* AXK_LCD_ROTATE_H */

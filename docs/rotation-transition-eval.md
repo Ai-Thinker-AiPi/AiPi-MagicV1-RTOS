@@ -1,6 +1,6 @@
 # 屏幕旋转过渡动画评估（不修改 aipi-os）
 
-> 2026-12-15 · 产品仓评估，未实施
+> 2026-12-15 · 产品仓评估 → 已按方案 A 实施（见文末）
 > 结论：**可行，建议做产品侧「整帧软件任意角度旋转」动画**；不动 `libs/aipi-os` / `os` 任何代码或制品。
 
 ## 一、现状（已实机确认）
@@ -65,3 +65,15 @@
 - 验收：0↔90/180/270 任意两象限切换动画；动画期间不闪/不撕裂（复用现有双输出缓冲 + flip 等 vsync）；
   动画后静态画面与现有 quarter 路径逐像素一致；`rot selftest` 增采样正确性；
   `rot auto on/off`、`rot set` 行为不变；全程 `git diff libs/aipi-os os` 必须为空。
+
+---
+
+## 实施结果（2026-12-15）
+
+按方案 A 已落地：`axk_lcd_rot_rgb565_angle()`（Q15 sin 表、中心反算最近邻、越界填黑）
++ `axk_lvgl_rot_animate()`（flush 内 220 ms smoothstep、最短路径、逐帧 flip/vsync、终帧精确 quarter）。
+- 实机：`rot anim 0->90 deg, 11 frames` / `0->270 deg, 10 frames` / `270->0 deg, 9 frames`（≈40~45 fps 过渡）；
+  动画窗口 lvgl duty≈55% fps=11 flips=39，结束回到 fps=3；`rc=0` 无翻转错误。
+- `rot selftest` pass=28 fail=0（新增任意角 90/270 与 quarter 逐像素一致两条）。
+- 主机侧：gcc 单测 angle 0/90/270 与 quarter 0/1/3 逐像素一致（460×460 全帧 0 mismatch）。
+- 未动 `libs/aipi-os` / `os`；未新增帧缓冲；`LV_USE_MATRIX` 等配置未改。
