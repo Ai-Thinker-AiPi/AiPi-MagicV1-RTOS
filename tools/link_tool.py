@@ -482,9 +482,26 @@ def cmd_console(args):
         ser.close()
     frames, errors, resp = decode_frames(buf)
     resp_text = bytes(resp).decode("utf-8", "replace")
-    ok = (not errors) and (len(resp) > 0)
+    # 帧结构校验（等价于设备侧结算 OK）：meta(total_len/total_blocks/id/hdr_crc) + 连续块号 + EOT
+    settle_ok = False
+    detail = ""
+    metas = [f for f in frames if f[0] == "meta"]
+    datas = [f for f in frames if f[0] == "data"]
+    eots = [f for f in frames if f[0] == "eot"]
+    if len(metas) == 1 and len(eots) == 1 and frames and frames[-1][0] == "eot":
+        pd = metas[0][2]
+        got_id = (pd[3] << 8) | pd[4]
+        total_len = int.from_bytes(pd[5:9], "big")
+        total_blocks = (pd[9] << 8) | pd[10]
+        blks = [f[1] for f in datas]
+        seq_ok = all(blks[i] == ((2 + i - 1) % 255 + 1) for i in range(len(blks)))
+        settle_ok = (got_id == args.id) and (total_len == len(resp)) and \
+                    (total_blocks == len(datas)) and seq_ok
+        detail = (f"id=0x{got_id:04x} total_len={total_len} total_blocks={total_blocks} "
+                  f"data_blocks={len(datas)} seq_ok={seq_ok} eot=1")
+    ok = (not errors) and (len(resp) > 0) and settle_ok
     print(f"console -> {args.port}: sent={len(payload)}B frames={len(frames)} errors={errors} "
-          f"resp_len={len(resp)} {'PASS' if ok else 'FAIL'}")
+          f"resp_len={len(resp)} {detail} {'PASS' if ok else 'FAIL'}")
     print("----- response -----")
     sys.stdout.write(resp_text)
     if not resp_text.endswith("\n"):

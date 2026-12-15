@@ -41,6 +41,12 @@
 #define AXK_SVC_CON_OUT_MAX   2048U
 /** @brief 自测用平均行长（E3 用例：126 字节 × 9 行） */
 #define AXK_SVC_LINE_LEN_126  126U
+/** @brief 持久化镜像头长度（供坏份模拟定位载荷） */
+#define AXK_SVC_PERSIST_HDR   24U
+/** @brief 坏份模拟探测的载荷字节数 */
+#define AXK_SVC_PROBE_LEN     32U
+/** @brief m6 输出 HEX 的最大字节数 */
+#define AXK_SVC_HEX_DUMP_MAX  1000U
 
 /** @brief 静态实例（全部必须在静态区） */
 static axk_param_t s_param;
@@ -50,6 +56,9 @@ static axk_logdump_t s_log;
 static axk_console_t s_con;
 static char s_con_out[AXK_SVC_CON_OUT_MAX];
 static uint32_t s_con_out_len;
+/** @brief Flash 写/擦调用计数（A4/B3 no-op 断言用） */
+static uint32_t s_flash_writes;
+static uint32_t s_flash_erases;
 
 /** @brief 默认参数键表：k1=2 字节，k2=4 字节 */
 static const uint8_t s_key1_def[2] = { 0x00U, 0x00U };
@@ -92,6 +101,7 @@ static int32_t axk_svc_store_write(void *ctx, uint32_t off, const void *buf, uin
     if (off > (0xFFFFFFFFU - len)) {
         return AXK_ERROR;
     }
+    s_flash_writes++;
     return g_axk_port->flash_write(base + off, buf, len);
 }
 
@@ -114,6 +124,7 @@ static int32_t axk_svc_store_erase(void *ctx, uint32_t off, uint32_t len)
         ((len % AXK_SVC_SECTOR) != 0U)) {
         return AXK_ERROR;
     }
+    s_flash_erases++;
     return g_axk_port->flash_erase(base + off, len);
 }
 
@@ -457,14 +468,41 @@ static void axk_svc_print_state(axk_console_t *c)
 
     (void)axk_state_get(&s_state, &snap);
     (void)axk_state_status(&s_state, &source, &seq, &degraded);
-    n = snprintf(line, sizeof(line), "state phase=%s last_diag=%u boot_ok=%u source=%u seq=%u degraded=%u\n",
-                 names[(snap.phase <= 2U) ? snap.phase : 0U], (unsigned)snap.last_diag,
-                 (unsigned)snap.boot_ok, (unsigned)source, (unsigned)seq, (unsigned)degraded);
+    n = snprintf(line, sizeof(line),
+                 "state phase=%s last_diag=%u boot_ok=%u source=%u seq=%u degraded=%u\n",
+                 names[(snap.phase <= ((sizeof(names) / sizeof(names[0])) - 1U)) ? snap.phase : 0U],
+                 (unsigned)snap.last_diag, (unsigned)snap.boot_ok, (unsigned)source, (unsigned)seq,
+                 (unsigned)degraded);
     if (c != NULL) {
         (void)axk_console_write(c, line, (n > 0) ? (uint32_t)n : 0U);
     } else {
         AXK_LOGI("%s", line);
     }
+}
+
+/**
+ * @brief 按固定配置重建 param/state 实例（init 与 wipe 共用，避免重复配置代码）
+ *
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+static int32_t axk_svc_param_state_load(void)
+{
+    axk_param_cfg_t pcfg;
+    axk_state_cfg_t scfg;
+
+    memset(&pcfg, 0, sizeof(pcfg));
+    pcfg.keys = s_param_keys;
+    pcfg.nkeys = (uint32_t)(sizeof(s_param_keys) / sizeof(s_param_keys[0]));
+    pcfg.sector_bytes = AXK_SVC_SECTOR;
+    pcfg.schema_ver = AXK_PARAM_SCHEMA_VER;
+    if (axk_param_init(&s_param, &s_io_param, &pcfg) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    scfg.sector_bytes = AXK_SVC_SECTOR;
+    if (axk_state_init(&s_state, &s_io_state, &scfg) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    return AXK_OK;
 }
 
 /**
@@ -474,25 +512,13 @@ static void axk_svc_print_state(axk_console_t *c)
  */
 int32_t axk_app_service_init(void)
 {
-    axk_param_cfg_t pcfg;
-    axk_state_cfg_t scfg;
     axk_console_backend_t be;
 
     if (g_axk_port == NULL) {
         return AXK_ERROR;
     }
-    memset(&pcfg, 0, sizeof(pcfg));
-    pcfg.keys = s_param_keys;
-    pcfg.nkeys = (uint32_t)(sizeof(s_param_keys) / sizeof(s_param_keys[0]));
-    pcfg.sector_bytes = AXK_SVC_SECTOR;
-    pcfg.schema_ver = AXK_PARAM_SCHEMA_VER;
-    if (axk_param_init(&s_param, &s_io_param, &pcfg) != AXK_OK) {
-        AXK_LOGE("[svc] param init failed");
-        return AXK_ERROR;
-    }
-    scfg.sector_bytes = AXK_SVC_SECTOR;
-    if (axk_state_init(&s_state, &s_io_state, &scfg) != AXK_OK) {
-        AXK_LOGE("[svc] state init failed");
+    if (axk_svc_param_state_load() != AXK_OK) {
+        AXK_LOGE("[svc] param/state init failed");
         return AXK_ERROR;
     }
     (void)axk_slot_init(&s_slot, &s_io_slot);
@@ -514,6 +540,8 @@ int32_t axk_app_service_init(void)
     (void)axk_console_register(&s_con, "commitp", axk_svc_cmd_commitp, NULL);
     (void)axk_console_register(&s_con, "setstate", axk_svc_cmd_setstate, NULL);
     axk_link_app_set_console_hook(axk_app_service_console_feed);
+    s_flash_writes = 0U;
+    s_flash_erases = 0U;
     AXK_LOGI("[svc] M5/M6 ready (param/state/slot/logdump/console)");
     return AXK_OK;
 }
@@ -589,7 +617,6 @@ static void axk_svc_feed_str(axk_console_t *c, const char *s)
 static void axk_svc_selftest_console(void)
 {
     axk_console_backend_t be;
-    char out[256];
     char longline[160];
 
     memset(&be, 0, sizeof(be));
@@ -674,7 +701,6 @@ static void axk_svc_selftest_console(void)
         axk_svc_check("D5-help-custom",
                       strstr(s_con_out, "custom: logdump a b c\n") != NULL);
     }
-    (void)out;
 }
 
 /**
@@ -799,8 +825,8 @@ static void axk_svc_selftest_logdump(void)
 static int32_t axk_svc_corrupt_copy(uint8_t is_state, uint8_t idx)
 {
     const axk_slot_io_t *io = (is_state != 0U) ? &s_io_state : &s_io_param;
-    uint32_t base_off = (uint32_t)idx * AXK_SVC_SECTOR + 24U;
-    uint8_t buf[32];
+    uint32_t base_off = (uint32_t)idx * AXK_SVC_SECTOR + AXK_SVC_PERSIST_HDR;
+    uint8_t buf[AXK_SVC_PROBE_LEN];
 
     if (idx > 1U) {
         return AXK_ERROR;
@@ -826,8 +852,6 @@ static int32_t axk_svc_corrupt_copy(uint8_t is_state, uint8_t idx)
  */
 static int32_t axk_svc_wipe_all(void)
 {
-    axk_param_cfg_t pcfg;
-    axk_state_cfg_t scfg;
     int32_t ret = AXK_OK;
 
     if (s_io_state.erase(s_io_state.ctx, 0U, 2U * AXK_SVC_SECTOR) != AXK_OK) {
@@ -839,16 +863,7 @@ static int32_t axk_svc_wipe_all(void)
     if (s_io_slot.erase(s_io_slot.ctx, 0U, 4U * AXK_SVC_SECTOR) != AXK_OK) {
         ret = AXK_ERROR;
     }
-    memset(&pcfg, 0, sizeof(pcfg));
-    pcfg.keys = s_param_keys;
-    pcfg.nkeys = (uint32_t)(sizeof(s_param_keys) / sizeof(s_param_keys[0]));
-    pcfg.sector_bytes = AXK_SVC_SECTOR;
-    pcfg.schema_ver = AXK_PARAM_SCHEMA_VER;
-    if (axk_param_init(&s_param, &s_io_param, &pcfg) != AXK_OK) {
-        ret = AXK_ERROR;
-    }
-    scfg.sector_bytes = AXK_SVC_SECTOR;
-    if (axk_state_init(&s_state, &s_io_state, &scfg) != AXK_OK) {
+    if (axk_svc_param_state_load() != AXK_OK) {
         ret = AXK_ERROR;
     }
     (void)axk_slot_init(&s_slot, &s_io_slot);
@@ -872,6 +887,7 @@ static int cmd_m5(int argc, char **argv)
     if (strcmp(argv[1], "status") == 0) {
         axk_svc_print_param(NULL);
         axk_svc_print_state(NULL);
+        AXK_LOGI("flash writes=%u erases=%u", (unsigned)s_flash_writes, (unsigned)s_flash_erases);
         return 0;
     }
     if ((strcmp(argv[1], "set") == 0) && (argc >= 4)) {
@@ -962,7 +978,7 @@ static void axk_svc_dump_out(void)
     static char hex[2U * AXK_SVC_CON_OUT_MAX + 1U];
 
     AXK_LOGI("[m6] outlen=%u", (unsigned)s_con_out_len);
-    if (s_con_out_len <= 1000U) {
+    if (s_con_out_len <= AXK_SVC_HEX_DUMP_MAX) {
         axk_svc_hex((const uint8_t *)s_con_out, s_con_out_len, hex);
         AXK_LOGI("[m6] hex=%s", hex);
     }

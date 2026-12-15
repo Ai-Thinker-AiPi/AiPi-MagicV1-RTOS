@@ -116,6 +116,15 @@ static uint32_t axk_link_now_ms(void);
 /** @brief M6 控制台回环：载荷缓冲与响应泵 */
 #define AXK_LINK_CON_IN_MAX  256U
 #define AXK_LINK_CON_OUT_MAX 1536U
+/** @brief 控制台回环的传输 id（与批量发送 id 段 0x7000 区分） */
+#define AXK_LINK_CON_XFER_ID 0x6000U
+/** @brief 控制台响应发送状态机 */
+typedef enum {
+    AXK_LINK_CON_IDLE = 0, /**< 空闲 */
+    AXK_LINK_CON_BEGIN,    /**< 待 begin */
+    AXK_LINK_CON_SEND,     /**< 待 send */
+    AXK_LINK_CON_END       /**< 待 end */
+} axk_link_con_state_t;
 static axk_link_console_hook_t s_axk_con_hook;
 static uint8_t s_axk_con_mode;
 static uint8_t s_axk_rx_payload[AXK_LINK_CON_IN_MAX];
@@ -124,7 +133,7 @@ static uint8_t s_axk_con_overflow;
 static uint8_t s_axk_resp[AXK_LINK_CON_OUT_MAX];
 static uint32_t s_axk_resp_len;
 static uint32_t s_axk_resp_off;
-static uint8_t s_axk_resp_state; /* 0=idle 1=begin 2=send 3=end */
+static axk_link_con_state_t s_axk_resp_state;
 
 /** @brief 主机通道接收累计（M2b：每次结算后清零） */
 
@@ -462,7 +471,7 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
             }
             s_axk_resp_len = out_len;
             s_axk_resp_off = 0U;
-            s_axk_resp_state = 1U;
+            s_axk_resp_state = AXK_LINK_CON_BEGIN;
             s_axk_host_xfer_active = false;
             s_axk_host_last_rx_ms = axk_link_now_ms();
             s_axk_rx_blocks = 0U;
@@ -1007,43 +1016,41 @@ static int32_t axk_link_poll_task(void *arg)
  */
 static void axk_link_host_console_pump(void)
 {
-    if (s_axk_resp_state == 0U) {
+    if (s_axk_resp_state == AXK_LINK_CON_IDLE) {
         return;
     }
-    if (s_axk_resp_state == 1U) {
-        int32_t ret = axk_link_begin(&s_axk_link, 0x6000U, s_axk_resp_len);
+    if (s_axk_resp_state == AXK_LINK_CON_BEGIN) {
+        int32_t ret = axk_link_begin(&s_axk_link, AXK_LINK_CON_XFER_ID, s_axk_resp_len);
 
         if (ret == AXK_OK) {
             s_axk_resp_off = 0U;
-            s_axk_resp_state = 2U;
+            s_axk_resp_state = AXK_LINK_CON_SEND;
         } else if (ret != AXK_TIMEOUT) {
-            s_axk_resp_state = 0U;
+            s_axk_resp_state = AXK_LINK_CON_IDLE;
         }
         return;
     }
-    if (s_axk_resp_state == 2U) {
+    if (s_axk_resp_state == AXK_LINK_CON_SEND) {
         uint32_t left = s_axk_resp_len - s_axk_resp_off;
         int32_t ret;
 
         if (left == 0U) {
-            s_axk_resp_state = 3U;
+            s_axk_resp_state = AXK_LINK_CON_END;
             return;
         }
         ret = axk_link_send(&s_axk_link, s_axk_resp + s_axk_resp_off, left);
         if (ret == AXK_OK) {
             s_axk_resp_off = s_axk_resp_len;
         } else if (ret != AXK_TIMEOUT) {
-            s_axk_resp_state = 0U;
+            s_axk_resp_state = AXK_LINK_CON_IDLE;
         }
         return;
     }
     {
         int32_t ret = axk_link_end(&s_axk_link);
 
-        if (ret == AXK_OK) {
-            s_axk_resp_state = 0U;
-        } else if (ret != AXK_TIMEOUT) {
-            s_axk_resp_state = 0U;
+        if (ret != AXK_TIMEOUT) {
+            s_axk_resp_state = AXK_LINK_CON_IDLE;
         }
     }
 }
@@ -1386,7 +1393,7 @@ void axk_link_app_set_console_hook(axk_link_console_hook_t hook)
 void axk_link_app_set_console_mode(uint8_t on)
 {
     s_axk_con_mode = (on != 0U) ? 1U : 0U;
-    s_axk_resp_state = 0U;
+    s_axk_resp_state = AXK_LINK_CON_IDLE;
 }
 
 /**
