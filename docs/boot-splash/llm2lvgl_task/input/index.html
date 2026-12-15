@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AiPi-MagicV1 开机启动动画 · 460×460</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #141414; }
+  body { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 24px 0 30px; font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; color: #ddd; }
+  body.clean { background: #000; display: block; padding: 0; }
+  .stage { position: relative; width: 460px; height: 460px; background: #000; overflow: hidden; flex: none; }
+  .logo { position: absolute; left: 80px; top: 165px; width: 300px; height: 72px; opacity: 0;
+          will-change: opacity, transform; }
+  .tagline { position: absolute; left: 0; top: 265px; width: 460px; text-align: center; color: #fff;
+             font-size: 24px; font-weight: 500; letter-spacing: 2px; line-height: 30px; opacity: 0;
+             will-change: opacity, transform; }
+  .ctrl { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+  .ctrl input[type=range] { width: 360px; }
+  .ctrl button { background: #333; color: #eee; border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+  body.clean .ctrl { display: none; }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <img class="logo" id="logo" src="icon.svg" alt="logo">
+    <div class="tagline" id="tagline">让AI创造不止于软件</div>
+  </div>
+  <div class="ctrl">
+    <button id="replay">重播</button>
+    <input type="range" id="seek" min="0" max="2400" value="0" step="10">
+    <span id="tlabel">0 ms</span>
+    <button id="playbtn">播放</button>
+  </div>
+<script>
+/* 总时长 2400ms：图标 0~600ms；文字 700~1200ms；呼吸 1250~2350ms */
+const logo = document.getElementById('logo');
+const tagline = document.getElementById('tagline');
+const seek = document.getElementById('seek');
+const tlabel = document.getElementById('tlabel');
+const TOTAL = 2400;
+let anims = [];
+
+function buildAnims() {
+  anims = [
+    new KeyframeEffect(logo, [
+      { opacity: 0, transform: 'translateY(14px) scale(.94)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: 600, delay: 0, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' }),
+    new KeyframeEffect(logo, [
+      { opacity: 1 }, { opacity: .82 }, { opacity: 1 }
+    ], { duration: 1100, delay: 1250, easing: 'ease-in-out' }),
+    new KeyframeEffect(tagline, [
+      { opacity: 0, transform: 'translateY(10px)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: 500, delay: 700, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' })
+  ];
+  return anims.map(e => { const a = new Animation(e, document.timeline); a.pause(); return a; });
+}
+
+let animations = [];
+function setTime(t) {
+  t = Math.max(0, Math.min(TOTAL, t));
+  for (const a of animations) a.currentTime = t;
+  seek.value = t; tlabel.textContent = Math.round(t) + ' ms';
+}
+function init() {
+  animations = buildAnims();
+  const q = new URLSearchParams(location.search);
+  if (q.has('clean')) { document.body.classList.add('clean'); document.documentElement.style.background = '#000'; }
+  setTime(q.has('t') ? parseFloat(q.get('t')) : 0);
+  if (!q.has('t')) { play(); }
+  seek.addEventListener('input', () => { pause(); setTime(+seek.value); });
+  document.getElementById('replay').onclick = () => { pause(); setTime(0); play(); };
+  document.getElementById('playbtn').onclick = () => { if (playing) pause(); else play(); };
+}
+let playing = false, t0 = 0;
+function play() {
+  playing = true; t0 = performance.now();
+  const step = (now) => {
+    if (!playing) return;
+    let t = now - t0;
+    if (t >= TOTAL) { t = TOTAL; playing = false; }
+    setTime(t);
+    if (playing) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+  document.getElementById('playbtn').textContent = '暂停';
+}
+function pause() { playing = false; document.getElementById('playbtn').textContent = '播放'; }
+window.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>
