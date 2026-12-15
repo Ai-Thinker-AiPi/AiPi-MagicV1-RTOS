@@ -29,6 +29,8 @@
 #define AXK_ORIENT_PERIOD_MS 100U
 /** @brief 连续同象限采样数（去抖） */
 #define AXK_ORIENT_STABLE_N 3U
+/** @brief 候选稳定后再等这么久才应用（毫秒）：避免 0→180 途中在 90° 提前落脚、分成两段动画 */
+#define AXK_ORIENT_SETTLE_MS 300U
 /** @brief 斜置判定阈值（原始值，±2g 下 1g≈1024；约 0.39g） */
 #define AXK_ORIENT_TILT_MIN 400
 /** @brief 切换滞回比：候选轴分量 > 2×当前轴分量（约 63.4°）；当前轴已反号（>90°）直接允许 */
@@ -42,6 +44,8 @@ static volatile uint8_t s_orient_auto = AXK_ORIENT_AUTO_DEFAULT;
 static volatile uint8_t s_orient_index;         /* 已生效的方向索引（0=默认，1=90°，2=180°，3=270°） */
 static volatile uint8_t s_orient_cand = AXK_ORIENT_CAND_NONE;
 static volatile uint8_t s_orient_cand_cnt;
+static volatile uint8_t s_orient_settling;
+static volatile uint32_t s_orient_settle_t0;
 static volatile uint8_t s_orient_req_valid;
 static volatile uint8_t s_orient_req_index;
 static volatile uint32_t s_orient_changes;
@@ -185,6 +189,7 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     if (s_orient_auto == 0U) {
         s_orient_cand = AXK_ORIENT_CAND_NONE;
         s_orient_cand_cnt = 0U;
+        s_orient_settling = 0U;
         return;
     }
     if (axk_imu_read(&x, &y, &z) != 0) {
@@ -208,11 +213,13 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     if (axk_orient_classify(x, y, z, &q) == 0) {
         s_orient_cand = AXK_ORIENT_CAND_NONE;
         s_orient_cand_cnt = 0U;
+        s_orient_settling = 0U;
         return;
     }
     if (q == s_orient_index) {
         s_orient_cand = AXK_ORIENT_CAND_NONE;
         s_orient_cand_cnt = 0U;
+        s_orient_settling = 0U;
         return;
     }
     if (axk_orient_is_flat(x, y, z) == 0) {
@@ -223,6 +230,7 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
         if ((cur >= 0) && (cand <= (cur * AXK_ORIENT_SWITCH_RATIO))) {
             s_orient_cand = AXK_ORIENT_CAND_NONE;
             s_orient_cand_cnt = 0U;
+            s_orient_settling = 0U;
             return;
         }
     }
@@ -233,11 +241,21 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     } else {
         s_orient_cand = q;
         s_orient_cand_cnt = 1U;
+        s_orient_settling = 0U;
     }
     if (s_orient_cand_cnt >= AXK_ORIENT_STABLE_N) {
-        axk_orient_apply(q);
-        s_orient_cand = AXK_ORIENT_CAND_NONE;
-        s_orient_cand_cnt = 0U;
+        /* 稳定只是“候选成立”；还要再等 settle 时间，期间若转向继续（如 90→180）则不在此停下 */
+        if (s_orient_settling == 0U) {
+            s_orient_settling = 1U;
+            s_orient_settle_t0 = lv_tick_get();
+        } else if ((uint32_t)(lv_tick_get() - s_orient_settle_t0) >= AXK_ORIENT_SETTLE_MS) {
+            axk_orient_apply(q);
+            s_orient_cand = AXK_ORIENT_CAND_NONE;
+            s_orient_cand_cnt = 0U;
+            s_orient_settling = 0U;
+        }
+    } else {
+        s_orient_settling = 0U;
     }
 }
 
@@ -273,6 +291,7 @@ void axk_orient_set_auto(uint8_t on)
     s_orient_auto = (on != 0U) ? 1U : 0U;
     s_orient_cand = AXK_ORIENT_CAND_NONE;
     s_orient_cand_cnt = 0U;
+    s_orient_settling = 0U;
 }
 
 /**
