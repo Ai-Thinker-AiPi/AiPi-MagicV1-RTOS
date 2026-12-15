@@ -1,188 +1,149 @@
 /**
  * @file    axk_ui.c
- * @brief   AiPi-MagicV1 主界面（LVGL v9，460x460 AMOLED）
+ * @brief   AiPi-MagicV1 开机启动动画（LVGL v9，460x460 AMOLED）
  * @author  Ai-Thinker AiPi 团队
- * @date    2026-12-10
+ * @date    2026-12-15
  *
- * 界面构成：深色底 + 标题区 + 实时时钟 + 状态行 + 进度指示。
- * 只做本地刷新（1 Hz），不跑动画，保证 CPU 占用低。
+ * 只包含 logo 与一行中文标语，纯黑背景、白色前景：
+ *   0~900 ms    logo 淡入 + 上移 18px→0 + 轻微放大 .92→1
+ *   1000~1800 ms 文字淡入 + 上移 12px→0
+ *   2000~3300 ms logo 轻呼吸（opacity 1→.85→1）
+ *   >=3300 ms   保持终态（无循环、无后续重绘）
+ * 动画全部是 LVGL 对象属性（opa/translate/scale）的补间，不是逐帧图片序列。
  */
 #include "lvgl.h"
 
 #include "axk/common/axk_log.h"
-#include "axk_rtc.h"
-#include "axk_lcd_co5300.h"
-#include "axk_lcd_lvgl.h"
-#include "lv_demo_widgets.h"
 #include "axk_ui.h"
+#include "axk_boot_logo.h"
 
-/** @brief 界面刷新周期（毫秒） */
-#define AXK_UI_PERIOD_MS 1000U
+/** @brief 屏幕与布局常量 */
+#define AXK_UI_SCREEN_W 460
+#define AXK_UI_SCREEN_H 460
+#define AXK_UI_LOGO_W 300
+#define AXK_UI_LOGO_H 72
+#define AXK_UI_LOGO_TOP 165
+#define AXK_UI_TEXT_TOP 265
 
-/** @brief 主题色 */
-#define AXK_UI_COLOR_BG     0x0EU
-#define AXK_UI_COLOR_CARD   0x1AU
-#define AXK_UI_COLOR_TEXT   0xE8U
-#define AXK_UI_COLOR_ACCENT 0x4BU
-
-static lv_obj_t *s_ui_clock;
-static lv_obj_t *s_ui_date;
-static lv_obj_t *s_ui_tick;
-static lv_obj_t *s_ui_bar;
-static uint32_t s_ui_count;
+/** @brief 标语字形子集（24px，axk_boot_font.c 生成） */
+extern const lv_font_t axk_boot_font;
 
 /**
- * @brief 界面定时器：1 Hz 更新时钟、运行计数与进度条
+ * @brief 补间执行回调：设置对象整体不透明度
  *
- * @param[in] timer LVGL 定时器（未使用）
+ * @param[in] var   目标对象（lv_obj_t*）
+ * @param[in] value 不透明度 0~255
  * @return void
  */
-static void axk_ui_timer_cb(lv_timer_t *timer)
+static void axk_ui_set_opa(void *var, int32_t value)
 {
-    axk_rtc_time_t tm;
-    char buf[40];
-
-    (void)timer;
-
-    if (axk_rtc_read(&tm) == 0) {
-        lv_snprintf(buf, sizeof(buf), "%02d:%02d:%02d", tm.hour, tm.minute, tm.second);
-        lv_label_set_text(s_ui_clock, buf);
-
-        lv_snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tm.year, tm.month, tm.day);
-        lv_label_set_text(s_ui_date, buf);
-    } else {
-        lv_label_set_text(s_ui_clock, "--:--:--");
-        lv_label_set_text(s_ui_date, "RTC n/a");
-    }
-
-    s_ui_count++;
-    lv_snprintf(buf, sizeof(buf), "uptime %us", (unsigned)s_ui_count);
-    lv_label_set_text(s_ui_tick, buf);
-    lv_bar_set_value(s_ui_bar, (int32_t)(s_ui_count % 101U), LV_ANIM_OFF);
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
 }
 
 /**
- * @brief 创建一块卡片容器
+ * @brief 补间执行回调：设置对象纵向位移
  *
- * @param[in] parent 父对象
- * @param[in] x      左上角 x
- * @param[in] y      左上角 y
- * @param[in] w      宽
- * @param[in] h      高
- * @return lv_obj_t* 卡片对象
+ * @param[in] var   目标对象（lv_obj_t*）
+ * @param[in] value 纵向位移（像素，向上为负）
+ * @return void
  */
-static lv_obj_t *axk_ui_card_create(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h)
+static void axk_ui_set_translate_y(void *var, int32_t value)
 {
-    lv_obj_t *card = lv_obj_create(parent);
-
-    lv_obj_set_pos(card, x, y);
-    lv_obj_set_size(card, w, h);
-    lv_obj_set_style_bg_color(card, lv_color_hex(AXK_UI_COLOR_CARD), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(card, 16, LV_PART_MAIN);
-    lv_obj_set_style_border_width(card, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(card, 16, LV_PART_MAIN);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-
-    return card;
+    lv_obj_set_style_translate_y((lv_obj_t *)var, value, 0);
 }
 
+/**
+ * @brief 补间执行回调：设置对象缩放（256 = 1.0 倍）
+ *
+ * @param[in] var   目标对象（lv_obj_t*）
+ * @param[in] value 缩放值（256 = 100%）
+ * @return void
+ */
+static void axk_ui_set_scale(void *var, int32_t value)
+{
+    lv_obj_set_style_transform_scale((lv_obj_t *)var, value, 0);
+}
 
+/**
+ * @brief 启动一段补间：属性从 from 过渡到 to，可带延迟
+ *
+ * @param[in] var      目标对象
+ * @param[in] cb       属性设置回调
+ * @param[in] from     起始值
+ * @param[in] to       结束值
+ * @param[in] delay_ms 延迟（毫秒）
+ * @param[in] dur_ms   时长（毫秒）
+ * @param[in] path     补间曲线
+ * @return void
+ */
+static void axk_ui_anim_run(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to,
+                            uint32_t delay_ms, uint32_t dur_ms, lv_anim_path_cb_t path)
+{
+    lv_anim_t a;
 
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, var);
+    lv_anim_set_exec_cb(&a, cb);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_delay(&a, delay_ms);
+    lv_anim_set_duration(&a, dur_ms);
+    lv_anim_set_path_cb(&a, path);
+    lv_anim_start(&a);
+}
+
+/**
+ * @brief 构建开机启动动画界面（替换原 lv_demo_widgets）
+ *
+ * @return int32_t 0 成功；-1 当前 screen 不可用
+ * @note 必须在 LVGL 初始化完成（axk_lcd_lvgl_init）之后、渲染任务启动之前调用。
+ */
 int32_t axk_ui_init(void)
 {
     lv_obj_t *screen = lv_screen_active();
-    lv_obj_t *title;
-    lv_obj_t *subtitle;
-    lv_obj_t *card;
+    lv_obj_t *logo;
+    lv_obj_t *tagline;
 
     if (screen == NULL) {
         return -1;
     }
 
-#if defined(AXK_UI_DEMO_WIDGETS) && (AXK_UI_DEMO_WIDGETS == 1)
     lv_obj_clean(screen);
-    lv_demo_widgets();
-    AXK_LOGI("[ui] official lv_demo_widgets started");
-    return 0;
-#endif
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_set_size(screen, AXK_UI_SCREEN_W, AXK_UI_SCREEN_H);
 
-    /* 深色底 */
-    lv_obj_set_style_bg_color(screen, lv_color_hex(AXK_UI_COLOR_BG), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
+    logo = lv_image_create(screen);
+    lv_image_set_src(logo, &axk_boot_logo);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, AXK_UI_LOGO_TOP);
+    lv_obj_set_style_transform_pivot_x(logo, AXK_UI_LOGO_W / 2, 0);
+    lv_obj_set_style_transform_pivot_y(logo, AXK_UI_LOGO_H / 2, 0);
+    lv_obj_set_style_opa(logo, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_translate_y(logo, 18, 0);
+    lv_obj_set_style_transform_scale(logo, 235, 0);
 
-    /* 标题 */
-    title = lv_label_create(screen);
-    if (title == NULL) {
-        return -1;
-    }
-    lv_label_set_text(title, "AiPi-MagicV1");
-    lv_obj_set_style_text_color(title, lv_color_hex(AXK_UI_COLOR_TEXT), LV_PART_MAIN);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 32, 28);
+    tagline = lv_label_create(screen);
+    lv_label_set_text(tagline, "让AI创造不止于软件");
+    lv_obj_set_style_text_font(tagline, &axk_boot_font, 0);
+    lv_obj_set_style_text_color(tagline, lv_color_white(), 0);
+    lv_obj_set_style_text_letter_space(tagline, 2, 0);
+    lv_obj_set_style_text_align(tagline, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(tagline, AXK_UI_SCREEN_W);
+    lv_obj_align(tagline, LV_ALIGN_TOP_MID, 0, AXK_UI_TEXT_TOP);
+    lv_obj_set_style_opa(tagline, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_translate_y(tagline, 12, 0);
 
-    subtitle = lv_label_create(screen);
-    if (subtitle == NULL) {
-        return -1;
-    }
-    lv_label_set_text(subtitle, "BL618DG / AMOLED 460x460");
-    lv_obj_set_style_text_color(subtitle, lv_color_hex(AXK_UI_COLOR_ACCENT), LV_PART_MAIN);
-    lv_obj_align(subtitle, LV_ALIGN_TOP_LEFT, 32, 52);
+    /* logo：淡入 + 上移 + 轻微放大（0~900 ms） */
+    axk_ui_anim_run(logo, axk_ui_set_opa, 0, 255, 0U, 900U, lv_anim_path_ease_out);
+    axk_ui_anim_run(logo, axk_ui_set_translate_y, 18, 0, 0U, 900U, lv_anim_path_ease_out);
+    axk_ui_anim_run(logo, axk_ui_set_scale, 235, 256, 0U, 900U, lv_anim_path_ease_out);
+    /* 文字：淡入 + 上移（1000~1800 ms） */
+    axk_ui_anim_run(tagline, axk_ui_set_opa, 0, 255, 1000U, 800U, lv_anim_path_ease_out);
+    axk_ui_anim_run(tagline, axk_ui_set_translate_y, 12, 0, 1000U, 800U, lv_anim_path_ease_out);
+    /* logo：轻呼吸（2000~3300 ms），结束后保持 */
+    axk_ui_anim_run(logo, axk_ui_set_opa, 255, 217, 2000U, 650U, lv_anim_path_ease_in_out);
+    axk_ui_anim_run(logo, axk_ui_set_opa, 217, 255, 2650U, 650U, lv_anim_path_ease_in_out);
 
-    /* 时钟卡片 */
-    card = axk_ui_card_create(screen, 32, 92, 396, 150);
-    s_ui_clock = lv_label_create(card);
-    if (s_ui_clock == NULL) {
-        return -1;
-    }
-    lv_label_set_text(s_ui_clock, "--:--:--");
-    lv_obj_set_style_text_color(s_ui_clock, lv_color_hex(AXK_UI_COLOR_TEXT), LV_PART_MAIN);
-    lv_obj_align(s_ui_clock, LV_ALIGN_LEFT_MID, 0, -8);
-
-    s_ui_date = lv_label_create(card);
-    if (s_ui_date == NULL) {
-        return -1;
-    }
-    lv_label_set_text(s_ui_date, "RTC");
-    lv_obj_set_style_text_color(s_ui_date, lv_color_hex(AXK_UI_COLOR_ACCENT), LV_PART_MAIN);
-    lv_obj_align(s_ui_date, LV_ALIGN_LEFT_MID, 0, 26);
-
-    /* 状态卡片 */
-    card = axk_ui_card_create(screen, 32, 258, 396, 100);
-
-    s_ui_tick = lv_label_create(card);
-    if (s_ui_tick == NULL) {
-        return -1;
-    }
-    lv_label_set_text(s_ui_tick, "uptime 0s");
-    lv_obj_set_style_text_color(s_ui_tick, lv_color_hex(AXK_UI_COLOR_TEXT), LV_PART_MAIN);
-    lv_obj_align(s_ui_tick, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    s_ui_bar = lv_bar_create(card);
-    if (s_ui_bar == NULL) {
-        return -1;
-    }
-    lv_obj_set_size(s_ui_bar, 360, 12);
-    lv_obj_align(s_ui_bar, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_bar_set_range(s_ui_bar, 0, 100);
-    lv_bar_set_value(s_ui_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(s_ui_bar, lv_color_hex(AXK_UI_COLOR_CARD), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_ui_bar, lv_color_hex(AXK_UI_COLOR_ACCENT), LV_PART_INDICATOR);
-
-    /* 底部信息 */
-    {
-        lv_obj_t *footer = lv_label_create(screen);
-
-        if (footer != NULL) {
-            lv_label_set_text(footer, "LVGL v9.5.0  |  DPU Base  |  DIRECT");
-            lv_obj_set_style_text_color(footer, lv_color_hex(AXK_UI_COLOR_ACCENT), LV_PART_MAIN);
-            lv_obj_align(footer, LV_ALIGN_BOTTOM_MID, 0, -24);
-        }
-    }
-
-    if (lv_timer_create(axk_ui_timer_cb, AXK_UI_PERIOD_MS, NULL) == NULL) {
-        return -1;
-    }
-
-    AXK_LOGI("[ui] main screen built");
+    AXK_LOGI("[ui] boot splash started (3300 ms timeline)");
     return 0;
 }

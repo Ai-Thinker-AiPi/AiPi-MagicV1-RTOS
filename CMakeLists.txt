@@ -120,17 +120,8 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/led/axk_ws2812.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_ui.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/lv_demos.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_analytics.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_components.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_profile.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/lv_demo_widgets_shop.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_clothes.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_demo_widgets_avatar.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_demo_widgets_needle.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets/assets/img_lvgl_logo.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_boot_logo.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_boot_font.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c)
 
-# 最终界面：官方 lv_demo_widgets
-target_compile_definitions(app PRIVATE AXK_UI_DEMO_WIDGETS=1)
+# 开机界面：boot splash 动画（已删除 lv_demo_widgets 显示）
