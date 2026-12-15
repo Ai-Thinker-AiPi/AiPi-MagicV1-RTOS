@@ -149,6 +149,8 @@ static void axk_ch9438_echo_cb(uint8_t port, const uint8_t *data, uint32_t len)
 
 /** @brief 显示初始化任务栈（字节）：display_init + lv_init + widgets demo 调用链较深 */
 #define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
+/** @brief 显示初始化任务优先级：高于 osboot（AXK_PRIO_NORM→10），让屏幕尽早出画面；LVGL 任务（30）再高于它 */
+#define AXK_DISPLAY_INIT_PRIO (configMAX_PRIORITIES - 3U)
 
 /**
  * @brief 显示初始化任务：上电时序 → DSI/DPU → LVGL → 界面 → 渲染任务
@@ -177,32 +179,7 @@ static void axk_display_init_task(void *arg)
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
 
-    /* 插件通道（UART2）必须在显示初始化之后打开：
-     * 实测在 display_init 之前配 IO14 为 UART 会卡死显示初始化 */
-#if !defined(AXK_POWER_LOOPBACK_SELFTEST) || (AXK_POWER_LOOPBACK_SELFTEST == 0)
-    if (g_axk_port->chan_open((uint8_t)AXK_CHAN_PLUGIN, 115200U) != AXK_OK) {
-        AXK_LOGE("[ddcp] plugin channel open failed (uart2)");
-    } else {
-        AXK_LOGI("[ddcp] plugin channel open (uart2 @115200)");
-    }
-#endif
-
-    /* 通道已就绪，再启动 DDCP 运行时（握手必须发生在 chan_open 之后） */
-    if (axk_ddcp_app_start() != AXK_OK) {
-        AXK_LOGE("[ddcp] runtime start failed");
-    }
-    /* 诊断运行时（T5）：心跳 + 周期自检 + 每 10 s 快照 */
-    if (axk_diag_app_start() != AXK_OK) {
-        AXK_LOGE("[diag] runtime start failed");
-    }
-    (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
-    (void)axk_ch9438_cli_start(); /* CH9438 低功耗命令与自动休眠 */
-
-    /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
-    if (axk_ws2812_init(8U) == 0) {
-        (void)axk_ws2812_fill(0U, 32U, 0U);
-    }
-
+    /* === UI 关键路径（优先）：最先出画面，其它运行时/外设初始化排在后面 === */
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");
         vTaskDelete(NULL);
@@ -237,6 +214,34 @@ static void axk_display_init_task(void *arg)
         AXK_LOGE("[lvgl] task start failed");
     }
 
+    /* === UI 已开始渲染：其余运行时/外设初始化（不再阻塞首帧） === */
+
+    /* 插件通道（UART2）必须在显示初始化之后打开：
+     * 实测在 display_init 之前配 IO14 为 UART 会卡死显示初始化 */
+#if !defined(AXK_POWER_LOOPBACK_SELFTEST) || (AXK_POWER_LOOPBACK_SELFTEST == 0)
+    if (g_axk_port->chan_open((uint8_t)AXK_CHAN_PLUGIN, 115200U) != AXK_OK) {
+        AXK_LOGE("[ddcp] plugin channel open failed (uart2)");
+    } else {
+        AXK_LOGI("[ddcp] plugin channel open (uart2 @115200)");
+    }
+#endif
+
+    /* 通道已就绪，再启动 DDCP 运行时（握手必须发生在 chan_open 之后） */
+    if (axk_ddcp_app_start() != AXK_OK) {
+        AXK_LOGE("[ddcp] runtime start failed");
+    }
+    /* 诊断运行时（T5）：心跳 + 周期自检 + 每 10 s 快照 */
+    if (axk_diag_app_start() != AXK_OK) {
+        AXK_LOGE("[diag] runtime start failed");
+    }
+    (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
+    (void)axk_ch9438_cli_start(); /* CH9438 低功耗命令与自动休眠（任务默认 idle 无动作） */
+
+    /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
+    if (axk_ws2812_init(8U) == 0) {
+        (void)axk_ws2812_fill(0U, 32U, 0U);
+    }
+
     AXK_LOGI("[init] display chain ready (stack=%u B)", (unsigned)AXK_DISPLAY_INIT_STACK_BYTES);
     vTaskDelete(NULL);
 }
@@ -258,6 +263,14 @@ static int32_t run_os_boot_task(void *arg)
     int32_t ret;
 
     (void)arg;
+
+    /* UI 优先：先创建显示初始化任务（优先级 29 > osboot 的 10）。xTaskCreate 后立即抢占 osboot，
+     * 让屏幕尽早出画面；显示任务结束（vTaskDelete）后 osboot 继续 aipi-os 自检与其它外设初始化/自检。 */
+    if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
+                    AXK_DISPLAY_INIT_PRIO, NULL) != pdPASS) {
+        AXK_LOGE("[init] display init task create failed");
+    }
+
     AXK_LOGI("[os] tick_hz=%u", (unsigned)g_axk_osal->tick_hz());
 
     ret = g_axk_osal->mutex_create(&mutex, "boot");
@@ -355,12 +368,6 @@ static int32_t run_os_boot_task(void *arg)
     /* TC-CORE 真机测试胶水：core 命令 + T1 100 ms 任务 + axk_link 运行文件入口 */
     if (axk_core_test_init() != AXK_OK) {
         AXK_LOGW("[core] test glue init failed");
-    }
-
-    /* 屏/LVGL/UI 初始化搬到独立大栈任务（osboot 只有 4 KB，装不下 LVGL 调用链） */
-    if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
-                    AXK_PRIO_NORM, NULL) != pdPASS) {
-        AXK_LOGE("[init] display init task create failed");
     }
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。
