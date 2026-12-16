@@ -16,6 +16,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_ui.h"
 #include "axk_boot_logo.h"
+#include "axk_home_ui.h"
 
 /** @brief 屏幕与布局常量 */
 #define AXK_UI_SCREEN_W 460
@@ -183,4 +184,15 @@ int32_t axk_ui_init(void)
 
     AXK_LOGI("[ui] boot splash started (3300 ms timeline)");
     return 0;
+}
+
+/**
+ * @brief 从开机画面过渡到主页（400ms 淡入，V4A/V4B 两种版面）
+ */
+void axk_ui_show_home(uint8_t variant)
+{
+    lv_obj_t *home = axk_home_ui_create(NULL, variant);
+
+    lv_screen_load_anim(home, LV_SCREEN_LOAD_ANIM_FADE_IN, 400U, 0U, true);
+    AXK_LOGI("[ui] show home variant=%u", (unsigned)variant);
 }

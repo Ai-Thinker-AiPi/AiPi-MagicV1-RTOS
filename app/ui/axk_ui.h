@@ -21,6 +21,12 @@ extern "C" {
  */
 int32_t axk_ui_init(void);
 
+/**
+ * @brief 从开机画面过渡到主页（400ms 淡入）
+ * @param[in] variant 主页视觉方案：0=V4A，1=V4B
+ */
+void axk_ui_show_home(uint8_t variant);
+
 #ifdef __cplusplus
 }
 #endif
