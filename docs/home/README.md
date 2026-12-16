@@ -193,3 +193,13 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   最终线宽约 1px，保证小尺寸下 "aipi" 可辨认。
 - 实机：`make ota` PASS（ok bank=0，第 2 次尝试成功，41.39s）；串口 DEMO 连接态正常
   （mask=0x07；`[ui] home usb connected`；wifi 连接后蓝点）。
+
+
+## 2026-12-16 晚（补丁 7）：aipi logo 改用「资源 3.svg」白色填充版
+
+- 用户提供 `D:\Users\Seahi\Desktop\SVG\资源 3.svg`（fill:#fff 白色填充，viewBox 772.77×185.25），
+  替换上一版描边版 `资源 1.svg`。
+- 渲染：高 14px（与 WiFi 图标实测高度一致），按 viewBox 比例宽 58px；4x 渲染后 LANCZOS 缩到 58×14 位图。
+  放置仍为 (12,9)。模拟器实测亮色 bbox `(12,9)-(69,22)`，58×14。
+- `axk_home_icons.c` 的 `axk_home_icon_logo` 已换成白色填充版位图（58×14）；其余图标/UI 未动。
+- 实机 `make ota` PASS（ok bank=1，42.07s）；串口 DEMO 连接态正常（mask=0x07，`home usb connected` 等）。

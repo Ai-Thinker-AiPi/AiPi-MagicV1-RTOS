@@ -48,6 +48,8 @@
 
 - **左上角 aipi 小 logo（2026-12-16 晚，补丁 6）**：用用户 SVG `资源 1.svg` 渲染 57×14 小位图 `axk_home_icon_logo`，高 14 = WiFi 图标实测高度，放 (12,9) 与 WiFi 图标同顶；小尺寸下去掉 non-scaling-stroke 并将线宽按比例设为 14 单位（最终约 1px）。模拟器 bbox logo (12,9)-(68,22) 57×14。实机 OTA PASS（41.39s）。
 
+- **aipi logo 改白色填充版（2026-12-16 晚，补丁 7）**：`资源 3.svg`（fill:#fff, viewBox 772.77×185.25）按高 14 渲染成 58×14 白色填充位图，bbox (12,9)-(69,22)，替换描边版；无其他 UI 改动；实机 OTA PASS（42.07s, ok bank=1）。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐
