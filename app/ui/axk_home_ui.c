@@ -56,9 +56,9 @@ static void axk_home_card_modal_open(uint32_t idx);
 
 /* 顶部状态栏：高度向下扩到原提示栏下沿；提示栏与状态栏同区域并后绘（更高优先级）。 */
 #define AXK_HOME_STATUS_X       12
-#define AXK_HOME_STATUS_Y       0
+#define AXK_HOME_STATUS_Y       4
 #define AXK_HOME_STATUS_W       436
-#define AXK_HOME_STATUS_H       62
+#define AXK_HOME_STATUS_H       58
 #define AXK_HOME_STATUS_RADIUS  12
 #define AXK_HOME_COLOR_BG      0x050505U
 #define AXK_HOME_COLOR_ACCENT  0x0C81EAU
@@ -556,13 +556,13 @@ static void axk_home_alert_create(lv_obj_t *s)
         {
             lv_obj_t *icon = axk_home_pic(s_alert_box[k],
                                           (k == 0U) ? &axk_home_icon_fault_icon : &axk_home_icon_high_icon, 0, 0);
-            lv_image_set_scale(icon, 180U);
+            lv_image_set_scale(icon, 240U);
             lv_obj_align(icon, LV_ALIGN_LEFT_MID, 16, 0);
         }
-        s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font16, 0, 0);
-        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, (k == 0U) ? 48 : 42, 0);
-        s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font16, 0, 0);
-        lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -10, 0);
+        s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font18, 0, 0);
+        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, 56, 0);
+        s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font18, 0, 0);
+        lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -14, 0);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -1186,11 +1186,11 @@ static void axk_home_header(lv_obj_t *s)
                        LV_OPA_COVER, 1);
 
     /* 状态栏内图标：放大到 1.5x，并向内缩进（logo 视觉左沿留 22px，右侧胶囊离状态栏边 10px） */
-    logo = axk_home_pic(s, &axk_home_icon_logo, 36, 24);
+    logo = axk_home_pic(s, &axk_home_icon_logo, 36, 26);
     lv_image_set_scale(logo, 384U);
 
     /* WiFi 胶囊 116x38：图标 18x13.4 → 27x20.1，文字右移，内部留白 10px */
-    wifi_pill = axk_home_box(s, 216, 12, 116, 38, 19, AXK_HOME_COLOR_BG, LV_OPA_COVER,
+    wifi_pill = axk_home_box(s, 216, 14, 116, 38, 19, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                              AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(wifi_pill, 0x152131U, 0U);
@@ -1204,7 +1204,7 @@ static void axk_home_header(lv_obj_t *s)
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     /* USB 胶囊 100x38：图标 10.8x17.7 → 16.2x26.5 */
-    usb_pill = axk_home_box(s, 338, 12, 100, 38, 19, AXK_HOME_COLOR_BG, LV_OPA_COVER,
+    usb_pill = axk_home_box(s, 338, 14, 100, 38, 19, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                             AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     icon = axk_home_pic(usb_pill, &axk_home_icon_usb, 10, 10);
     lv_image_set_scale(icon, 384U);
@@ -1469,6 +1469,19 @@ static void axk_home_update_time(const axk_rtc_time_t *tm)
 /**
  * @brief 1 s 主页数据刷新（LVGL 定时器上下文）：RTC、WiFi、DDCP 在位位图 → 只更新变化项
  */
+void axk_home_ui_set_refresh_paused(uint8_t paused)
+{
+    if (s_refresh_timer != NULL) {
+        if (paused != 0U) {
+            lv_timer_pause(s_refresh_timer);
+            AXK_LOGI("[ui] home refresh paused");
+        } else {
+            lv_timer_resume(s_refresh_timer);
+            AXK_LOGI("[ui] home refresh resumed");
+        }
+    }
+}
+
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;

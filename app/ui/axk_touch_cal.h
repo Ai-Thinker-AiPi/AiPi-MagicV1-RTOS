@@ -15,6 +15,11 @@
 int32_t axk_touch_cal_init(void);
 
 /**
+ * @brief 主页刷新钩子内调用：处理 CLI 的启动/取消请求（不新建定时器）
+ */
+void axk_touch_cal_poll(void);
+
+/**
  * @brief 从 app service 的 param 区加载校准系数
  *
  * @return int32_t 0 已加载；-1 无有效校准（使用恒等映射）

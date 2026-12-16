@@ -18,6 +18,7 @@
 #include "axk_touch_cst820.h"
 #include "axk_touch_cal.h"
 #include "axk_orient.h"
+#include "axk_home_ui.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_app_service.h"
 
@@ -647,6 +648,7 @@ static void axk_touch_cal_ui_close(void)
         return;
     }
     s_active = 0U;
+    axk_home_ui_set_refresh_paused(0U);
     if (s_cal_screen != NULL) {
         lv_obj_t *prev = s_prev_screen;
 
@@ -668,6 +670,7 @@ static void axk_touch_cal_ui_show(void)
     lv_obj_t *s;
 
     s_prev_screen = lv_screen_active();
+    axk_home_ui_set_refresh_paused(1U);
     s = lv_obj_create(NULL);
     s_cal_screen = s;
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);

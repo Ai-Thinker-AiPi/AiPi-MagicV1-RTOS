@@ -28,3 +28,8 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant);
 #endif
 
 #endif /* AXK_HOME_UI_H */
+
+/**
+ * @brief 暂停/恢复主页 1s 刷新（校准全屏界面期间暂停，返回主页时恢复）
+ */
+void axk_home_ui_set_refresh_paused(uint8_t paused);
