@@ -36,8 +36,8 @@
 
   .hit { position: absolute; background: transparent; border: 1px solid transparent; border-radius: 14px;
          cursor: pointer; padding: 0; z-index: 5; }
-  .hit:hover { border-color: rgba(31,240,150,.55); }
-  .hit:active { background: rgba(31,240,150,.12); }
+  .hit:hover { border-color: rgba(31,177,240,.55); }
+  .hit:active { background: rgba(31,177,240,.12); }
   .wifi-mask { display: none; position: absolute; left: 0; top: 0; width: 460px; height: 460px;
                background: rgba(0,0,0,.66); align-items: center; justify-content: center; z-index: 20; }
   .wifi-mask.show { display: flex; }
@@ -49,8 +49,8 @@
   .wifi-row { display: flex; font-size: 14px; line-height: 26px; color: #eee; }
   .wifi-row span { width: 64px; color: #8a8a8a; }
   .wifi-hint { margin-top: 12px; color: #555; font-size: 12px; }
-  .toast { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); background: rgba(20,60,45,.95);
-           border: 1px solid #1ff096; color: #d8ffe9; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+  .toast { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); background: rgba(15,30,55,.95);
+           border: 1px solid #1fb1f0; color: #d8ecff; font-size: 13px; padding: 6px 12px; border-radius: 8px;
            opacity: 0; transition: opacity .18s; pointer-events: none; z-index: 30; white-space: nowrap; }
   .ctrl { display: flex; align-items: center; gap: 10px; font-size: 13px; }
   .ctrl input[type=range] { width: 300px; }
@@ -66,7 +66,7 @@
       <div class="tagline" id="tagline">让AI创造不止于软件</div>
     </div>
     <div class="home" id="home">
-      <img src="design_v4b_source.svg" alt="MagicV1 主页 V4B 胶囊柔化仪表" width="460" height="460">
+      <img src="design_v4b_blue.svg" alt="MagicV1 主页 V4B 胶囊柔化仪表" width="460" height="460">
       <button class="hit" data-kind="wifi" title="WiFi 信息" style="left:294px;top:4px;width:80px;height:28px"></button>
       <button class="hit" data-kind="card" data-card="1" style="left:13px;top:247px;width:137px;height:83px"></button>
       <button class="hit" data-kind="card" data-card="2" style="left:162px;top:247px;width:137px;height:83px"></button>
@@ -80,7 +80,7 @@
         <div class="wifi-title">WiFi 信息</div>
         <button class="wifi-close" id="wifiClose">关闭</button>
         <div class="wifi-row"><span>SSID</span><b>FAE@Seahi</b></div>
-        <div class="wifi-row"><span>状态</span><b style="color:#1ff096">已连接</b></div>
+        <div class="wifi-row"><span>状态</span><b style="color:#1fb1f0">已连接</b></div>
         <div class="wifi-row"><span>信号</span><b>-32 dBm</b></div>
         <div class="wifi-row"><span>信道</span><b>6</b></div>
         <div class="wifi-hint">点击空白处关闭</div>
@@ -105,7 +105,7 @@ const WIFI_ON_SVG = '<svg viewBox="0 0 24 24" fill="none"><path d="M2.6 8.8a14 1
 const WIFI_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none"><path d="M2.6 8.8a14 14 0 0 1 18.8 0" stroke="#555" stroke-width="2" stroke-linecap="round"/><path d="M6 12.4a8.8 8.8 0 0 1 12 0" stroke="#555" stroke-width="2" stroke-linecap="round"/><path d="M9.4 16a4 4 0 0 1 5.2 0" stroke="#555" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.3" fill="#555"/><line x1="3.5" y1="3.5" x2="20.5" y2="20.5" stroke="#555" stroke-width="2" stroke-linecap="round"/></svg>';
 const plugState = [1,0,1,0,0,1];
 function buildHome() {
-  /* 主页改为 V4B 原始 SVG 设计稿（design_v4b_source.svg），无需 JS 构建卡片 */
+  /* 主页改为 V4B 原始 SVG 设计稿（design_v4b_blue.svg），无需 JS 构建卡片 */
 }
 function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
 function easeOut(p) { return 1 - (1 - p) * (1 - p); }
