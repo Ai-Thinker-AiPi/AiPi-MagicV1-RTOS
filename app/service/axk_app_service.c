@@ -63,9 +63,12 @@ static uint32_t s_flash_erases;
 /** @brief 默认参数键表：k1=2 字节，k2=4 字节 */
 static const uint8_t s_key1_def[2] = { 0x00U, 0x00U };
 static const uint8_t s_key2_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
+/** @brief 触摸校准块默认值（magic=0 → 无有效校准，恒等映射） */
+static const uint8_t s_key3_def[AXK_APP_SERVICE_TOUCH_CAL_LEN] = { 0U };
 static const axk_param_key_t s_param_keys[] = {
     { 1U, 2U, s_key1_def },
     { 2U, 4U, s_key2_def },
+    { 3U, AXK_APP_SERVICE_TOUCH_CAL_LEN, s_key3_def },
 };
 
 /** @brief 存储回调：off 相对区域起点，ctx 存区域基址 */
@@ -503,6 +506,37 @@ static int32_t axk_svc_param_state_load(void)
         return AXK_ERROR;
     }
     return AXK_OK;
+}
+
+/**
+ * @brief 读持久化的触摸校准块（param key 3）
+ */
+int32_t axk_app_service_touch_cal_get(void *out, uint32_t cap, uint32_t *out_len)
+{
+    uint32_t len = 0U;
+
+    if ((out == NULL) || (out_len == NULL) || (cap < AXK_APP_SERVICE_TOUCH_CAL_LEN)) {
+        return AXK_ERROR;
+    }
+    if (axk_param_get(&s_param, 3U, out, cap, &len) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    *out_len = len;
+    return AXK_OK;
+}
+
+/**
+ * @brief 写触摸校准块并 commit 到 Flash（param key 3）
+ */
+int32_t axk_app_service_touch_cal_set(const void *data, uint32_t len)
+{
+    if ((data == NULL) || (len != AXK_APP_SERVICE_TOUCH_CAL_LEN)) {
+        return AXK_ERROR;
+    }
+    if (axk_param_set(&s_param, 3U, data, len) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    return axk_param_commit(&s_param);
 }
 
 /**

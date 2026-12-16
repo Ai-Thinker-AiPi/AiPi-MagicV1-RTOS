@@ -26,6 +26,7 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
+#include "axk_touch_cal.h"
 
 /** @brief touch 日志开关：0=关掉（代码保留，改 1 恢复） */
 #define AXK_TOUCH_LOG_ENABLE 1
@@ -63,6 +64,9 @@ static volatile bool s_axk_touch_irq;
 static volatile bool s_axk_touch_pressed;
 /** @brief 最近一次按下的时间戳（ms），用于空闲自动调光 */
 static volatile uint32_t s_axk_touch_last_ms;
+/** @brief 最近一次按下时的 CST820 原始坐标（校准界面读取，未经旋转/校准） */
+static volatile uint16_t s_axk_touch_raw_x;
+static volatile uint16_t s_axk_touch_raw_y;
 
 /**
  * @brief 触摸 INT 中断回调（IO43 下降沿）
@@ -288,6 +292,23 @@ int32_t axk_touch_read(axk_touch_point_t *point)
 }
 
 /**
+ * @brief 读最近一次按下的原始触摸坐标（供触摸校准界面）
+ *
+ * @param[out] x 原始 x（可为 NULL）
+ * @param[out] y 原始 y（可为 NULL）
+ * @return void
+ */
+void axk_touch_get_last_raw(uint16_t *x, uint16_t *y)
+{
+    if (x != NULL) {
+        *x = s_axk_touch_raw_x;
+    }
+    if (y != NULL) {
+        *y = s_axk_touch_raw_y;
+    }
+}
+
+/**
  * @brief LVGL 输入设备读取回调（在 LVGL 任务里被调用）
  *
  * @param[in]  indev LVGL 输入设备
@@ -317,9 +338,18 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
         s_axk_touch_pressed = true;
         s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+        s_axk_touch_raw_x = p.x;
+        s_axk_touch_raw_y = p.y;
         {
-            uint32_t tx = (uint32_t)p.x;
-            uint32_t ty = (uint32_t)p.y;
+            uint32_t tx;
+            uint32_t ty;
+            int32_t cal_x = (int32_t)p.x;
+            int32_t cal_y = (int32_t)p.y;
+
+            /* 先应用用户校准（raw → 0° 逻辑坐标），再做显示旋转逆变换 */
+            axk_touch_cal_apply_raw(&cal_x, &cal_y);
+            tx = (uint32_t)cal_x;
+            ty = (uint32_t)cal_y;
 
             /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标 */
             axk_lcd_rot_touch(AXK_LCD_WIDTH, AXK_LCD_HEIGHT, axk_lcd_lvgl_get_rotation(), &tx, &ty);

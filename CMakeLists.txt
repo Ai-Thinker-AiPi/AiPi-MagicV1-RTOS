@@ -113,6 +113,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cli.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/link/axk_link_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_orient.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_touch_cal.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/lcd/axk_lcd_rotate.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/service/axk_app_service.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_core_test.c
@@ -125,6 +126,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_ui.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font16.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font18.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font20.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_sec30.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_value50.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_unit24.c

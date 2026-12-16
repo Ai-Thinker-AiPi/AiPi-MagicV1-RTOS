@@ -32,4 +32,26 @@ int32_t axk_app_service_init(void);
 int32_t axk_app_service_console_feed(const uint8_t *in, uint32_t in_len, uint8_t *out,
                                      uint32_t out_cap, uint32_t *out_len);
 
+/** @brief 触摸校准持久化块长度（param key 3，28 字节） */
+#define AXK_APP_SERVICE_TOUCH_CAL_LEN 28U
+
+/**
+ * @brief 读持久化的触摸校准块（param key 3）
+ *
+ * @param[out] out     输出缓冲
+ * @param[in]  cap     缓冲容量（至少 28）
+ * @param[out] out_len 实际长度
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数/存储失败
+ */
+int32_t axk_app_service_touch_cal_get(void *out, uint32_t cap, uint32_t *out_len);
+
+/**
+ * @brief 写触摸校准块并 commit 到 Flash（param key 3，28 字节）
+ *
+ * @param[in] data 校准块（28 字节）
+ * @param[in] len  必须为 AXK_APP_SERVICE_TOUCH_CAL_LEN
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_app_service_touch_cal_set(const void *data, uint32_t len);
+
 #endif /* AXK_APP_SERVICE_H */

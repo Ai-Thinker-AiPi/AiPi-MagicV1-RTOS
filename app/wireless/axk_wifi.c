@@ -363,6 +363,33 @@ void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
     }
 }
 
+void axk_wifi_get_netinfo(char *ip, uint32_t ip_len, char *gw, uint32_t gw_len)
+{
+    struct netif *n;
+    const char *ips = "--";
+    const char *gws = "--";
+
+    for (n = netif_list; n != NULL; n = n->next) {
+        if ((n->name != NULL) && (strcmp(n->name, "lo") == 0)) {
+            continue;
+        }
+        if ((netif_is_up(n) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(n))) {
+            continue;
+        }
+        ips = ip4addr_ntoa(netif_ip4_addr(n));
+        gws = ip4addr_ntoa(netif_ip4_gw(n));
+        break;
+    }
+    if ((ip != NULL) && (ip_len != 0U)) {
+        (void)strncpy(ip, ips, ip_len - 1U);
+        ip[ip_len - 1U] = '\0';
+    }
+    if ((gw != NULL) && (gw_len != 0U)) {
+        (void)strncpy(gw, gws, gw_len - 1U);
+        gw[gw_len - 1U] = '\0';
+    }
+}
+
 bool axk_wifi_is_connecting(void)
 {
     return s_axk_wifi_connecting;

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
@@ -32,6 +33,7 @@ bool axk_wifi_has_error(void);
 
 extern const lv_font_t axk_home_font16;
 extern const lv_font_t axk_home_font18;
+extern const lv_font_t axk_home_font20;
 extern const lv_font_t axk_home_clock;
 extern const lv_font_t axk_home_sec30;
 extern const lv_font_t axk_home_value50;
@@ -557,20 +559,98 @@ static void axk_home_alert_create(lv_obj_t *s)
 }
 
 /**
- * @brief 打开居中的 WiFi 信息蒙版弹窗（点击 WiFi 胶囊触发）
+ * @brief 弹窗底部按钮（动态 y；样式与详情弹层底部按钮一致）
+ */
+static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t w,
+                                 const char *text, bool primary, lv_event_cb_t cb, lv_obj_t *mask)
+{
+    lv_obj_t *btn = axk_home_box(panel, x, y, w, 48, 10,
+                                 primary ? 0x0F1A26U : 0x111419U, LV_OPA_COVER,
+                                 primary ? 0x2E5A88U : 0x2B313AU, LV_OPA_COVER, 1);
+    lv_obj_t *label;
+
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    axk_home_press_feedback(btn, primary ? 0x18365AU : 0x232D3AU,
+                            primary ? 0x5AA9FFU : 0x52637AU);
+    if (cb != NULL) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, mask);
+    }
+    label = axk_home_label(btn, text, primary ? 0x5AA9FFU : 0xE9EDF2U, &axk_home_font16, 0, 0);
+    lv_obj_center(label);
+}
+
+static void axk_home_wifi_switch_cb(lv_event_t *e)
+{
+    lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
+
+    if (m != NULL) {
+        lv_obj_delete(m);
+    }
+    if (s_wifi_modal == m) {
+        s_wifi_modal = NULL;
+    }
+    /* 当前无网络列表可选：先用重连重新走扫描（5G 优先，失败回落 2.4G）。 */
+    axk_wifi_reconnect();
+    AXK_LOGI("[ui] wifi switch-network requested (reconnect current)");
+}
+
+static void axk_home_wifi_reconnect_cb(lv_event_t *e)
+{
+    lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
+
+    if (m != NULL) {
+        lv_obj_delete(m);
+    }
+    if (s_wifi_modal == m) {
+        s_wifi_modal = NULL;
+    }
+    axk_wifi_reconnect();
+    AXK_LOGI("[ui] wifi reconnect requested");
+}
+
+/**
+ * @brief 打开 WiFi 信息弹窗：按 AiPiWiFi弹窗_预览.html 独立稿（460 适配）
+ *
+ * 已连接：标题+已连接 chip、SSID、信号(格+d Bm+强弱词)、频段·信道、分隔线、IP/网关、关闭/切换网络。
+ * 未连接/连接错误：数据全置空(--/未获取)+原因提示；底部 关闭/切换网络/重新连接(主操作)。
  */
 static void axk_home_wifi_modal_open(void)
 {
     lv_obj_t *mask;
     lv_obj_t *panel;
-    lv_obj_t *close_btn;
+    lv_obj_t *chip;
+    lv_obj_t *dot;
+    lv_obj_t *lbl;
+    lv_obj_t *right;
     bool connected = false;
     bool connecting = false;
     bool wifi_error = false;
     int rssi = 0;
     uint8_t channel = 0;
     char ssid[64];
-    char buf[64];
+    char ip[32];
+    char gw[32];
+    char buf[160];
+    const char *chip_text;
+    uint32_t chip_color;
+    uint32_t chip_bg;
+    uint32_t chip_border;
+    uint32_t text_strong = 0xE3E7ECU;
+    uint32_t text_dim = 0x8A929EU;
+    int32_t chip_w;
+    int32_t y;
+    int32_t ssid_y;
+    int32_t sub_y;
+    int32_t note_y = -1;
+    int32_t div_y;
+    int32_t row_y;
+    int32_t actions_y;
+    int32_t panel_h;
+    int32_t panel_y;
+    bool use_note;
+    int level = 0;
+    static const char *const level_words[5] = { "弱", "弱", "弱", "中", "强" };
+    static const uint8_t bar_h[4] = { 4U, 6U, 9U, 11U };
 
     if ((s_home_screen == NULL) || (s_wifi_modal != NULL)) {
         return;
@@ -584,40 +664,143 @@ static void axk_home_wifi_modal_open(void)
     if (ssid[0] == '\0') {
         (void)snprintf(ssid, sizeof(ssid), "--");
     }
+    axk_wifi_get_netinfo(ip, (uint32_t)sizeof(ip), gw, (uint32_t)sizeof(gw));
+
+    if (connected) {
+        chip_text = "已连接";
+        chip_color = AXK_HOME_COLOR_ACCENT;
+        chip_bg = 0x0E1B2CU;
+        chip_border = 0x1D3C63U;
+    } else if (connecting) {
+        chip_text = "连接中";
+        chip_color = 0x9AA2ADU;
+        chip_bg = 0x12151AU;
+        chip_border = 0x262B33U;
+    } else if (wifi_error) {
+        chip_text = "连接错误";
+        chip_color = AXK_HOME_COLOR_DANGER;
+        chip_bg = 0x2B1213U;
+        chip_border = 0x6E2D2EU;
+    } else {
+        chip_text = "未连接";
+        chip_color = 0x9AA2ADU;
+        chip_bg = 0x12151AU;
+        chip_border = 0x262B33U;
+    }
+    chip_w = (strlen(chip_text) > 10U) ? 112 : 96;
+    use_note = (!connected && !connecting);
+
+    /* 纵向布局（面板内坐标）：头 30 → SSID → 副行 →（未连接原因）→ 分割线 → 两行 → 动作栏 */
+    y = 14;
+    y += 30;
+    ssid_y = y + 6;
+    y = ssid_y + 27;
+    sub_y = y + 6;
+    y = sub_y + 22;
+    if (use_note) {
+        note_y = y + 8;
+        y = note_y + 22;
+    }
+    div_y = y + 12;
+    y = div_y + 1;
+    row_y = y + 10;
+    y = row_y + 28 * 2;
+    actions_y = y + 12;
+    y = actions_y + 48;
+    panel_h = y + 16;
+    panel_y = (460 - panel_h) / 2;
 
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
     s_wifi_modal = mask;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mask, axk_home_modal_close, LV_EVENT_CLICKED, mask);
 
-    panel = axk_home_box(mask, 50, 92, 360, 276, 18, 0x111111, LV_OPA_COVER, 0x3A3A3A, LV_OPA_COVER, 1);
+    panel = axk_home_box(mask, 14, panel_y, 432, panel_h, 16, 0x0A0B0DU, LV_OPA_COVER,
+                         0x2C323BU, LV_OPA_COVER, 1);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(panel, axk_home_swallow, LV_EVENT_CLICKED, NULL);
 
-    (void)axk_home_label(panel, "WiFi 信息", 0xFFFFFF, &axk_home_font16, 20, 16);
+    (void)axk_home_label(panel, "WiFi 信息", 0xFFFFFFU, &axk_home_font18, 18, 17);
 
-    close_btn = axk_home_box(panel, 292, 12, 50, 28, 8, 0x222222, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(close_btn, LV_OBJ_FLAG_CLICKABLE);
-    axk_home_press_feedback(close_btn, 0x3A4656U, 0U);
-    lv_obj_add_event_cb(close_btn, axk_home_modal_close, LV_EVENT_CLICKED, mask);
-    (void)axk_home_label(close_btn, "关闭", 0xD0D0D0, &axk_home_font16, 14, 5);
+    chip = axk_home_box(panel, 414 - chip_w, 14, chip_w, 28, 14, chip_bg, LV_OPA_COVER,
+                        chip_border, LV_OPA_COVER, 1);
+    if (connected || wifi_error) {
+        dot = axk_home_box(chip, 10, 10, 8, 8, LV_RADIUS_CIRCLE, chip_color, LV_OPA_COVER,
+                           0, LV_OPA_TRANSP, 0);
+    } else {
+        dot = axk_home_box(chip, 10, 10, 8, 8, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
+                           chip_color, LV_OPA_COVER, 1);
+    }
+    (void)axk_home_label(chip, chip_text, chip_color, &axk_home_font16, 24, 4);
+    (void)dot;
 
-    (void)axk_home_label(panel, "SSID", 0x8A8A8A, &axk_home_font16, 20, 64);
-    (void)axk_home_label(panel, ssid, 0xFFFFFF, &axk_home_font16, 110, 64);
-    (void)axk_home_label(panel, "状态", 0x8A8A8A, &axk_home_font16, 20, 104);
-    (void)axk_home_label(panel, connected ? "已连接" : (connecting ? "连接中"
-                                                                  : (wifi_error ? "连接错误" : "未连接")),
-                         connected ? AXK_HOME_COLOR_ACCENT
-                                   : (wifi_error ? AXK_HOME_COLOR_DANGER : 0x8A8A8A),
-                         &axk_home_font16, 110, 104);
-    (void)axk_home_label(panel, "信号", 0x8A8A8A, &axk_home_font16, 20, 144);
-    (void)snprintf(buf, sizeof(buf), "%d dBm", rssi);
-    (void)axk_home_label(panel, buf, 0xFFFFFF, &axk_home_font16, 110, 144);
-    (void)axk_home_label(panel, "信道", 0x8A8A8A, &axk_home_font16, 20, 184);
-    (void)snprintf(buf, sizeof(buf), "%u", (unsigned)channel);
-    (void)axk_home_label(panel, buf, 0xFFFFFF, &axk_home_font16, 110, 184);
-    (void)axk_home_label(panel, "点击空白处关闭", 0x555555, &axk_home_font16, 110, 238);
-    AXK_LOGI("[ui] wifi modal open connected=%d rssi=%d ch=%u", (int)connected, rssi, (unsigned)channel);
+    (void)axk_home_label(panel, ssid, 0xFFFFFFU, &axk_home_font20, 18, ssid_y);
+
+    /* 信号：4 格竖条 + 「强弱词 · dBm」；未连接时全部置灰、文字「信号 --」 */
+    if (connected) {
+        if (rssi >= -55) {
+            level = 4;
+        } else if (rssi >= -67) {
+            level = 3;
+        } else if (rssi >= -78) {
+            level = 2;
+        } else {
+            level = 1;
+        }
+        (void)snprintf(buf, sizeof(buf), "%s · %d dBm", level_words[level], rssi);
+    } else {
+        level = 0;
+        (void)snprintf(buf, sizeof(buf), "信号 --");
+    }
+    for (int32_t bi = 0; bi < 4; bi++) {
+        uint32_t bc = (connected && (bi < level)) ? AXK_HOME_COLOR_ACCENT : 0x3A4049U;
+
+        (void)axk_home_box(panel, 18 + bi * 5, sub_y + 18 - (int32_t)bar_h[bi], 3,
+                           (int32_t)bar_h[bi], 1, bc, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    }
+    (void)axk_home_label(panel, buf, connected ? 0xD7DCE3U : text_dim, &axk_home_font16, 40, sub_y);
+
+    if (connected) {
+        if (channel <= 14U) {
+            (void)snprintf(buf, sizeof(buf), "2.4 GHz · 信道 %u", (unsigned)channel);
+        } else {
+            (void)snprintf(buf, sizeof(buf), "5 GHz · 信道 %u", (unsigned)channel);
+        }
+    } else {
+        (void)snprintf(buf, sizeof(buf), "信道 --");
+    }
+    right = axk_home_label(panel, buf, 0x7D8590U, &axk_home_font16, 0, 0);
+    lv_obj_align(right, LV_ALIGN_TOP_RIGHT, -18, sub_y);
+
+    if (use_note) {
+        if (strcmp(ssid, "--") == 0) {
+            (void)snprintf(buf, sizeof(buf), "无法连接到上次保存的网络，请检查路由器后重试");
+        } else {
+            (void)snprintf(buf, sizeof(buf), "无法连接到上次保存的 %s，请检查路由器后重试", ssid);
+        }
+        (void)axk_home_label(panel, buf, 0x9AA2ADU, &axk_home_font16, 18, note_y);
+    }
+
+    (void)axk_home_box(panel, 18, div_y, 396, 1, 0, 0x1C2026U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+
+    (void)axk_home_label(panel, "IP 地址", text_dim, &axk_home_font16, 18, row_y);
+    (void)axk_home_label(panel, connected ? ip : "未获取",
+                         connected ? text_strong : text_dim, &axk_home_font16, 86, row_y);
+    (void)axk_home_label(panel, "网关", text_dim, &axk_home_font16, 18, row_y + 28);
+    (void)axk_home_label(panel, connected ? gw : "--",
+                         connected ? text_strong : text_dim, &axk_home_font16, 86, row_y + 28);
+
+    if (connected) {
+        axk_home_wifi_button(panel, 18, actions_y, 193, "关闭", false, axk_home_modal_close, mask);
+        axk_home_wifi_button(panel, 220, actions_y, 194, "切换网络", true, axk_home_wifi_switch_cb, mask);
+    } else {
+        axk_home_wifi_button(panel, 18, actions_y, 126, "关闭", false, axk_home_modal_close, mask);
+        axk_home_wifi_button(panel, 153, actions_y, 126, "切换网络", false, axk_home_wifi_switch_cb, mask);
+        axk_home_wifi_button(panel, 288, actions_y, 126, "重新连接", true, axk_home_wifi_reconnect_cb, mask);
+    }
+
+    AXK_LOGI("[ui] wifi modal open connected=%d rssi=%d ch=%u ip=%s gw=%s",
+             (int)connected, rssi, (unsigned)channel, ip, gw);
 }
 
 static void axk_home_wifi_click_cb(lv_event_t *e)

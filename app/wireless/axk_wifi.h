@@ -54,6 +54,18 @@ bool axk_wifi_has_error(void);
 int32_t axk_wifi_get_ssid(char *buf, uint32_t len);
 
 /**
+ * @brief 取当前 STA 的 IPv4 地址与网关字符串（新 WiFi 信息弹窗用）
+ *
+ * @param[out] ip     输出 IP 字符串（不能为空）
+ * @param[in]  ip_len IP 缓冲长度
+ * @param[out] gw     输出网关字符串（不能为空）
+ * @param[in]  gw_len 网关缓冲长度
+ * @return void
+ * @note 未连接/无地址时输出 "--"
+ */
+void axk_wifi_get_netinfo(char *ip, uint32_t ip_len, char *gw, uint32_t gw_len);
+
+/**
  * @brief 开关 WiFi 省电（DTIM 模式）
  *
  * @param[in] on true=进入 PS（按 AP DTIM 周期唤醒），false=退出 PS

@@ -76,6 +76,15 @@ int32_t axk_touch_lvgl_init(void);
 int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len);
 
 /**
+ * @brief 读最近一次按下的原始触摸坐标（供触摸校准界面）
+ *
+ * @param[out] x 原始 x（可为 NULL）
+ * @param[out] y 原始 y（可为 NULL）
+ * @return void
+ */
+void axk_touch_get_last_raw(uint16_t *x, uint16_t *y);
+
+/**
  * @brief 距上一次触摸按下的毫秒数
  *
  * @return uint32_t 空闲毫秒数（开机后未触摸过则从启动算起）
