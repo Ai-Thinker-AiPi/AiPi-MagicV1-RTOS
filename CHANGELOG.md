@@ -70,6 +70,8 @@
 
 - **异常汇总新增「不再显示」按钮（2026-12-16，补丁 17）**：底部「关闭」+「不再显示」两个 193×48 按钮；点「不再显示」关闭弹窗并隐藏异常/警告提示栏（本次上电有效，重启恢复）；补齐「不再显示」字形并重生成 font16/18；预览 8 张汇总截图与 :active/#alertMute 热区同步；make ota PASS 55.91s ok bank=0。
 
+- **开机动画→主页改为非沉浸直切（2026-12-16，补丁 18）**：移除 400ms 全屏 FADE_IN，`axk_ui_show_home()` 用 `LV_SCREEN_LOAD_ANIM_NONE, 0ms, auto_del=true` 直接切主页；gate 轮询 100→20ms；wait-breath 仍在 3300ms→自检完成期间续呼吸。flow_preview 同步 T_READY=4300 直切；make ota PASS 50.09s ok bank=1。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

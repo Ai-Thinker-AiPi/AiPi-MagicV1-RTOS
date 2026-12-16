@@ -348,19 +348,23 @@ int32_t axk_ui_init(void)
         s_splash_done = 0U;
         s_home_entered = 0U;
         s_axk_wait_breathing = 0U;
-        s_gate_timer = lv_timer_create(axk_ui_gate_timer_cb, 100U, NULL);
+        s_gate_timer = lv_timer_create(axk_ui_gate_timer_cb, 20U, NULL);
     }
     AXK_LOGI("[ui] boot splash started (3300 ms timeline)");
     return 0;
 }
 
 /**
- * @brief 从开机画面过渡到主页（400ms 淡入，V4A/V4B 两种版面）
+ * @brief 从开机画面进入主页：无过渡动画，直接切换（非沉浸过渡）
+ *
+ * @note 用户反馈 400ms 全屏 FADE_IN 不够丝滑；改为自检完成、等待呼吸停止后
+ *       立即 lv_screen_load_anim(..., NONE, 0, 0, true) 直切主页（time=0/delay=0
+ *       在 LVGL 内部走 immediate load 分支，并自动删除旧 splash）。
  */
 void axk_ui_show_home(uint8_t variant)
 {
     lv_obj_t *home = axk_home_ui_create(NULL, variant);
 
-    lv_screen_load_anim(home, LV_SCREEN_LOAD_ANIM_FADE_IN, 400U, 0U, true);
-    AXK_LOGI("[ui] show home variant=%u", (unsigned)variant);
+    lv_screen_load_anim(home, LV_SCREEN_LOAD_ANIM_NONE, 0U, 0U, true);
+    AXK_LOGI("[ui] show home variant=%u (direct switch)", (unsigned)variant);
 }

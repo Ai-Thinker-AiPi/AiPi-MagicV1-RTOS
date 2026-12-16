@@ -353,3 +353,17 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
 - 字库 `SYMS` 补「不再显示」四个字，重新生成 font16/18；`home-preview` 8 张异常汇总弹窗截图已用新模板重生成；
   `v7_review.html` 增加 `#alertMute` 热区：点后 `state.muted=true` 并用 #mutedMask 盖住提示栏，重置按钮恢复；Headless Chrome 回归通过。
 - 验证：`make` PASS；`make ota` PASS（55.91s，ok bank=0）；实机启动正常。
+
+
+## 2026-12-16（补丁 18）：开机动画→主页改为非沉浸直接切换
+
+- 用户反馈开机动画到主页的 400ms 全屏 FADE_IN 不够丝滑，可不使用沉浸过渡方式。
+- `axk_ui_show_home()`：`lv_screen_load_anim(home, LV_SCREEN_LOAD_ANIM_NONE, 0U, 0U, true)`
+  （time=0/delay=0 走 LVGL immediate load 分支，自动删旧 splash；不再 FADE_IN 叠加主页）。
+  日志改为 `[ui] show home variant=1 (direct switch)`。
+- `s_gate_timer` 周期 100ms→20ms：自检完成→放行主页最多等 20ms。
+- 等待期仍用 wait-breath 轻呼吸（255↔217/650ms 往返），selftest 完成即停呼吸并直切；
+  `home-preview/flow_preview.html` 同步：T_READY=4300ms，3300 后继续轻呼吸，到点直切（无淡入）；
+  Headless Chrome 验证 3300/3950/4300ms 状态。
+- 验证：`make` PASS；`make ota` PASS（50.09s，ok bank=1）；实机日志含
+  `[ui] show home variant=1 (direct switch)`，启动正常。
