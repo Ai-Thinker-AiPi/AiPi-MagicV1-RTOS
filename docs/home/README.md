@@ -110,3 +110,29 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   实机 `make ota` 自动重试后 PASS（ok bank=1）；串口 `[ui] home built (V7 narrow clock / stretched cards, blue)`、
   `[ui] home ports ready=1 ok=1 mask=0x00`（在板位图 0 → 6 路显示待机）、`[ui] home wifi connected`。
   preflight：manifest 54/54、sdk v2.3.40、ABI 0x5 通过（tag=beta-v0.0.32 commit=fbd5ef4）。
+
+
+## 2026-12-16 晚（补丁 2）：按 SVG 实测坐标对位 + CHx / 无设备 / 未插入 / 异常
+
+上一版未完整读取 SVG 元素位置，出现顶部图标压到 WiFi/USB 文字、时钟数字错位、缺分隔线等问题。本补丁按 SVG path 的实测 bbox 修正：
+
+- **顶栏图标**：不再用 24px 符号字体。新增 `app/ui/axk_home_icons.c`：3 个 ARGB8888 小位图，来自蓝色 460 渲染的 SVG 实测 bbox
+  —— WiFi 19×6 / 11×5 / 5×4（bbox 279..297, 9..22）、USB 11×18（377..387, 7..24）、左上角标 17×16（12..28, 8..23）。
+  实跑 bbox 与设计稿一致，WiFi/USB 文字不再被图标压住（USB 文字左移到 x398）。
+- **时钟**：`HH:MM` 拆成 4 个 24px 居中槽位（0→21..44、9→52..75、4→98..124（中心 111，SVG 100..123 中心 111.5）、1 中心 142.5）；
+  冒号在 decor 里按 SVG 实测画两点 (84,405,8,8) / (84,422,8,7)；30px 秒槽 161/175（原 161..174、177..189）。
+- **补 2 条 SVG 实测分隔线**（#2a2a2a）：y=379 x=46..447，y=136 x=252..419。
+- 日期 / 星期 y 调到 394 / 419（实测字形顶 397 / 420 与 SVG 一致）。
+- **通道 & 状态语义**（上一轮改完，此处汇总）：
+  - 名称 `预留位` 全部 → `无设备`；编号 `01..06` → `CH1..CH6`（font18 重新生成加 C/H 字形）。
+  - 未插入（read8 在位位图 bit=0）→ 灰色 `#c0c0bf`「未插入」+ 灰名 `#757475` + 虚线框 + 3×2 预留位方格 + 暗条；
+  - 插入且工作正常 → 主题蓝 `#0c81ea`「正常」+ 8×97 蓝条 + 蓝点 + 3 段蓝条 + 50px 读数；
+  - 异常 → 红 `#FF4D4F`「异常」+ 红条 + 红点 + 3 段红条（读数隐藏）：在位的路且
+    read10 ADC 满轨位图 bit=1，或 read11 健康位图 bit5 U13_FAULT=1；
+  - DDCP 未就绪 / 读失败 → 黄 `#B08A2E`「未知」。
+  - 每秒读 1.7 的 index 8 / 10 / 11（仅在 1.7 能力存在时调用）。
+- 验证：SDL 模拟器正常态 `ui_v7_emulator.png`（已更新）、异常态 `ui_v7_abnormal_emulator.png`（模拟 CH2 满轨→红色）；
+  实机 `make ota` PASS（重试后 ok bank=0，50.96s）；串口
+  `[ui] home ports ready=1 ok=1 mask=0x00 over=0x00 health=0x1c`、`[ui] home wifi connected`。
+  当前在位位图 0x00（无负载）→ 6 路显示「未插入」灰色。
+- 剩余差异：字符字形仍为近似字体（Bahnschrift Light / Noto Sans SC），与 SVG 原字形有形状差（尺寸/位置已对齐）。

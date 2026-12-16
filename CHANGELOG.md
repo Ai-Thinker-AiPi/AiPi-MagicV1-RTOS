@@ -38,6 +38,8 @@
 - **主页改版 V7（2026-12-16 晚）**：按用户提供的 460触屏主页V7-时钟收窄卡片舒展 SVG（青绿→蓝）用 LVGL 原生控件重建：6 张舒展卡片 2 列×3 行（213×102）、左上图标 + WiFi/USB 胶囊、底部 58px 窄时钟 + 30px 秒 + 日期星期；正常/待机/未知三态；新增 font18(重生成)/sec30/value50/unit24 字体，删除 sec48。设计源/蓝版/参考渲染/实跑截图：`docs/home/design_v7_*.svg`、`design_v7_blue_460.png`、`ui_v7_emulator.png`。验证：SDL 模拟器 + 实机 make ota PASS。
 - **依赖升级 aipi-os beta-v0.0.31 → beta-v0.0.32（DDCP v1.6.0, ABI v1.3）**：Power 板 v0.2.6 的 tools/list 元数据分页需要 v1.6 客户端翻页，旧 v1.5.2 仅见第一页 3 条（power.ch1..ch3）→ 1.7 不存在 → 未知 + 会话重建循环；升级后实机翻 3 页收到 8 caps，`home ports ok=1 mask=0x00`。新增 `axk_ddcp_app_has_cap()`，调用前先查能力避免误计失败。preflight 54/54 通过（tag=beta-v0.0.32 commit=fbd5ef4）。
 
+- **V7 精确对位补丁（2026-12-16 晚）**：按 SVG 实测 bbox 修顶栏：新增 `axk_home_icons.c` 顶栏图标小位图（WiFi/USB/左上角标，实测位置与尺寸）不再压文字；时钟拆 4 个居中槽位 + decor 画冒号两点 + 秒槽对位；补 #2a2a2a 分隔线 y379 / y136；日期/星期微调。名称「预留位」→「无设备」、编号 → CH1..CH6；未插入=灰「未插入」、正常=主题蓝、异常=红、DDCP 未就绪=黄「未知」；异常=在位路 read10 满轨位或 read11 bit5 U13_FAULT；每秒读 1.7 的 8/10/11。验证：SDL 正常/异常态截图，实机 OTA PASS，串口 mask=0x00 over=0x00 health=0x1c / wifi connected。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐
