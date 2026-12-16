@@ -44,7 +44,7 @@
 - `html2lvgl_input/` — 新工具输入：`boot_splash_static.html`（终态静态布局，460×460）+ `logo300x72.png`
 - `html2lvgl_out/` — 新工具 html-to-lvgl 输出
 
-## html-to-lvgl（替代已删除的 llm2lvgl）
+## html-to-lvgl
 
 工具：https://github.com/RichardMcQuiston01/html-to-lvgl.git （本地 /tmp/html-to-lvgl）
 
