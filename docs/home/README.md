@@ -164,3 +164,19 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
 - 实机日志（12:46）：`[ui] home DEMO connected simulation ON (CH1-CH3 normal)`、
   `[ui] home ports ready=1 ok=1 mask=0x07 over=0x00 health=0x1c`、`[ui] home usb connected`、`[ui] home wifi connected`。
 - `make ota` PASS（ok bank=0，31.32s）。演示完成后把宏改回 0、重新 `make ota` 即可。
+
+
+## 2026-12-16 晚（补丁 5）：删除左上角矩形 + SVG 元素位置再对齐
+
+- 删除左上角多余的矩形图标：`axk_home_icon_logo` 及顶栏绘制移出，`axk_home_icons.c` 重生成（仅 WiFi/USB 两图）。
+- 按 460 渲染的实测 bbox 逐卡对齐（`app/ui/axk_home_ui.c`）：
+  - 编号→名称点阵改为逐卡数据（`s_dots_abs`，绝对坐标）：各卡数量不同（CH3 六个，其余五个），位置来自 SVG；
+    待机态点色从 #302f2f 改为 #757475（正常/异常 #a8a7a7）。
+  - 右下 3 段小条：位置/宽度逐卡对齐（如 CH1 `127,154,181` 宽 `22,23,23`; CH2 `126,154,181` 宽 `23,22,23`）。
+  - 状态圆点：x/y/w/h 逐卡对齐（`s_dot_rel_x/s_dot_rel_y/s_dot_w/s_dot_h`）；状态文字 x 逐卡微调。
+  - WiFi/USB 文字字距 -1px（与 SVG 的 305..333 / 398..425 对齐）。
+- 对比：`v7_blue_460` vs 模拟器截图，平均通道差 10.97 → 10.50，diff>30 像素 13.0% → 12.7%。
+  仍存差异主要来自改用近似字体（Bahnschrift Light / Noto Sans SC）的字形轮廓，及用户改字的 CHx/无设备/未插入。
+- 实机仍为演示模式 `AXK_HOME_DEMO_CONNECTED=1`（mask=0x07）：`home DEMO connected simulation ON`、
+  `home ports ready=1 ok=1 mask=0x07 over=0x00 health=0x1c`、wifi/usb connected。
+  `make ota` PASS（ok bank=1，30.78s）。

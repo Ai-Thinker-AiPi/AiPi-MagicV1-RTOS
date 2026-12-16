@@ -44,6 +44,8 @@
 
 - **真机模拟连接态演示（2026-12-16 晚，补丁 4）**：`axk_home_ui.c` 顶部 `#define AXK_HOME_DEMO_CONNECTED 1`，真机固定 CH1–CH3 在位正常（mask 0x07/over 0/health 0x1C），CH4–CH6 未插入；演示用，改 0 后恢复真实 DDCP。实机日志 `home DEMO connected simulation ON`、`home ports ready=1 ok=1 mask=0x07 over=0x00 health=0x1c`；OTA PASS。
 
+- **删除左上角矩形 + SVG 元素位置再对齐（2026-12-16 晚，补丁 5）**：移除多余的 axk_home_icon_logo；逐卡对齐编号→名称点阵（CH3 六点，其余五点，实测绝对坐标）、右下 3 段小条位置/宽度、状态圆点几何、状态文字 x 偏移、WiFi/USB 文字字距 -1px；待机点色改 #757475。模拟对比平均通道差 10.97→10.50。实机仍为 DEMO connected（mask=0x07），make ota PASS。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

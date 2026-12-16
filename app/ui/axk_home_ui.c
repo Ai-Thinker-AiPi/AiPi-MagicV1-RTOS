@@ -34,7 +34,6 @@ extern const lv_font_t axk_home_value50;
 extern const lv_font_t axk_home_unit24;
 extern const lv_image_dsc_t axk_home_icon_wifi;
 extern const lv_image_dsc_t axk_home_icon_usb;
-extern const lv_image_dsc_t axk_home_icon_logo;
 
 /* 演示用开关：1 = 真机强制「模拟连接」态（CH1–CH3 在位且正常；CH4–CH6 未插入；不依赖真实负载）
  *              0 = 正常按 DDCP 实时数据为准。演示完改回 0 重新烧录即可恢复。 */
@@ -80,13 +79,31 @@ static const int16_t s_value_rel_x[6] = {57, 66, 63, 0, 0, 0};
 static const int16_t s_value_rel_y[6] = {35, 35, 32, 0, 0, 0};
 static const int16_t s_unit_rel_x[6] = {153, 162, 148, 0, 0, 0};
 static const int16_t s_unit_rel_y[6] = {53, 58, 50, 0, 0, 0};
-static const uint8_t s_dot_rel_y[6] = {79, 79, 76, 75, 79, 79};
+static const int16_t s_dot_rel_x[6] = {16, 15, 16, 15, 16, 16};
+static const uint8_t s_dot_rel_y[6] = {79, 79, 76, 75, 78, 79};
+static const uint8_t s_dot_w[6] = {16, 16, 16, 16, 15, 15};
+static const uint8_t s_dot_h[6] = {16, 16, 16, 15, 16, 15};
+static const uint8_t s_status_rel_x[6] = {38, 38, 39, 38, 38, 38};
 static const uint8_t s_status_rel_y[6] = {79, 78, 75, 73, 77, 77};
 static const uint8_t s_bar_rel_y[6] = {84, 84, 81, 81, 84, 84};
 static const int16_t s_bar_rel_x[6][3] = {
-    {126, 154, 181}, {126, 153, 181}, {126, 153, 180},
+    {127, 154, 181}, {126, 154, 181}, {126, 153, 180},
     {123, 151, 178}, {122, 150, 178}, {123, 151, 178}
 };
+static const uint8_t s_bar_w[6][3] = {
+    {22, 23, 23}, {23, 22, 23}, {22, 23, 23},
+    {22, 22, 23}, {22, 23, 23}, {22, 22, 23}
+};
+/* 编号→名称点阵：逐卡实测 bbox（460 绝对坐标）。各卡个数不同：CH3 为 6 个，其余 5 个 */
+static const uint16_t s_dots_abs[6][6][4] = {
+    {{73, 50, 5, 4}, {85, 50, 4, 4}, {97, 50, 4, 4}, {108, 50, 4, 4}, {120, 50, 5, 5}, {0, 0, 0, 0}},
+    {{307, 50, 5, 4}, {320, 50, 4, 4}, {332, 50, 4, 4}, {343, 50, 5, 5}, {354, 50, 5, 4}, {0, 0, 0, 0}},
+    {{77, 160, 4, 4}, {90, 160, 4, 4}, {101, 160, 4, 4}, {112, 160, 4, 4}, {122, 160, 5, 4}, {132, 160, 4, 4}},
+    {{302, 160, 4, 4}, {314, 160, 4, 4}, {325, 160, 4, 4}, {336, 160, 4, 4}, {346, 160, 4, 4}, {0, 0, 0, 0}},
+    {{77, 270, 4, 4}, {89, 270, 4, 4}, {101, 270, 3, 4}, {111, 270, 5, 4}, {125, 270, 4, 4}, {0, 0, 0, 0}},
+    {{302, 270, 4, 4}, {314, 270, 4, 4}, {325, 270, 4, 4}, {337, 270, 3, 4}, {348, 270, 4, 4}, {0, 0, 0, 0}}
+};
+static const uint8_t s_dot_count[6] = {5, 5, 6, 5, 5, 5};
 
 static lv_obj_t *s_home_screen;
 static lv_obj_t *s_decor;
@@ -350,7 +367,8 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
         int32_t ch = s_card_h[row];
         int32_t x;
         int32_t r;
-        uint32_t leader = (s_card_state[i] == AXK_HOME_PORT_NORMAL) ? AXK_HOME_COLOR_DIM : AXK_HOME_COLOR_TILE;
+        uint32_t leader = ((s_card_state[i] == AXK_HOME_PORT_NORMAL) || (s_card_state[i] == AXK_HOME_PORT_ABNORMAL))
+                              ? AXK_HOME_COLOR_DIM : AXK_HOME_COLOR_DIM2;
 
         if (s_card_state[i] == AXK_HOME_PORT_NORMAL) {
             axk_home_draw_frame(layer, cx, cy, 213, ch, 10, AXK_HOME_COLOR_LINE, 2);
@@ -360,9 +378,11 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
                                                                                    : AXK_HOME_COLOR_UNKNOWN);
         }
 
-        /* 编号 → 名称之间的点阵（5 个小方点） */
-        for (x = 62; x <= 108; x += 11) {
-            axk_home_draw_rect(layer, &base, cx + x, cy + 16, 5, 4, leader, 1);
+        /* 编号 → 名称之间的点阵：逐卡按 SVG 实测 bbox（CH3 六个点，其余五个点） */
+        for (x = 0; x < (int32_t)s_dot_count[i]; x++) {
+            axk_home_draw_rect(layer, &base,
+                               (int32_t)s_dots_abs[i][x][0], (int32_t)s_dots_abs[i][x][1],
+                               (int32_t)s_dots_abs[i][x][2], (int32_t)s_dots_abs[i][x][3], leader, 1);
         }
 
         /* 待机/未知：3x2 的预留位小方格（#302f2f 描边） */
@@ -417,7 +437,7 @@ static void axk_home_header(lv_obj_t *s)
     lv_obj_t *wifi_pill;
     lv_obj_t *usb_pill;
 
-    (void)axk_home_pic(s, &axk_home_icon_logo, 12, 8);
+    /* 左上角矩形原先就是多余的，按用户要求删除；本函数只留右上 WiFi/USB 胶囊 */
 
     /* WiFi 胶囊 (271,5) 89x24；图标 (279.4,9.8) 18x13.4；文字 x305；数字 x342 */
     wifi_pill = axk_home_box(s, 271, 5, 89, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
@@ -425,7 +445,11 @@ static void axk_home_header(lv_obj_t *s)
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(wifi_pill, axk_home_wifi_click_cb, LV_EVENT_CLICKED, NULL);
     (void)axk_home_pic(wifi_pill, &axk_home_icon_wifi, 7, 3);
-    (void)axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 33, 2);
+    {
+        lv_obj_t *wl = axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 33, 2);
+
+        lv_obj_set_style_text_letter_space(wl, -1, 0); /* SVG 字距更紧：宽 305..333 */
+    }
     /* 状态小圆点：SVG 实测 (341.8,10.8) 11.7x11.7（相对胶囊 71,6）；连接=主题色，断开=灰 */
     s_wifi_dot = axk_home_box(wifi_pill, 70, 5, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -434,7 +458,11 @@ static void axk_home_header(lv_obj_t *s)
     usb_pill = axk_home_box(s, 367, 5, 82, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                             AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     (void)axk_home_pic(usb_pill, &axk_home_icon_usb, 9, 1);
-    (void)axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 29, 2);
+    {
+        lv_obj_t *ul = axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 29, 2);
+
+        lv_obj_set_style_text_letter_space(ul, -1, 0); /* SVG 字距更紧：宽 398..425 */
+    }
     /* 状态小圆点：SVG 实测 (432.5,10.8) 11.3x11.6（相对胶囊 65,6） */
     s_usb_dot = axk_home_box(usb_pill, 64, 5, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
                              LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -576,12 +604,13 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
                                           s_unit_rel_x[idx], s_unit_rel_y[idx]);
     }
 
-    s_card_dot[idx] = axk_home_box(card, 16, s_dot_rel_y[idx], 16, 16, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
-                                   LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    s_card_status[idx] = axk_home_label(card, "未知", AXK_HOME_COLOR_UNKNOWN, &axk_home_font16, 39, s_status_rel_y[idx]);
+    s_card_dot[idx] = axk_home_box(card, s_dot_rel_x[idx], s_dot_rel_y[idx], s_dot_w[idx], s_dot_h[idx],
+                                   LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    s_card_status[idx] = axk_home_label(card, "未知", AXK_HOME_COLOR_UNKNOWN, &axk_home_font16,
+                                        s_status_rel_x[idx], s_status_rel_y[idx]);
 
     for (b = 0; b < 3U; b++) {
-        s_card_bar[idx][b] = axk_home_box(card, s_bar_rel_x[idx][b], s_bar_rel_y[idx], 22, 8, 2,
+        s_card_bar[idx][b] = axk_home_box(card, s_bar_rel_x[idx][b], s_bar_rel_y[idx], s_bar_w[idx][b], 8, 2,
                                           AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     }
     s_card_state[idx] = AXK_HOME_PORT_UNKNOWN;
