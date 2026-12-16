@@ -1,0 +1,8 @@
+TODO
+====
+Written by html2lvgl. This file is replaced on every run, so do not edit it.
+
+ui_boot_splash.c
+  [IMAGE_REGISTER] logo (/tmp/h2l_work/boot_splash.html body/div[0]/img[0])
+    <img src="logo300x72.png">: register image "logo300x72" with lv_xml_register_image() after converting it with LVGL's image converter
+    Fix: Convert logo300x72.png with LVGL's image converter, then call lv_xml_register_image(NULL, "logo300x72", <image data>) before creating this screen.

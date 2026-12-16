@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "diagnostics": [
+    {
+      "code": "IMAGE_REGISTER",
+      "severity": "info",
+      "message": "<img src=\"logo300x72.png\">: register image \"logo300x72\" with lv_xml_register_image() after converting it with LVGL's image converter",
+      "fix": "Convert logo300x72.png with LVGL's image converter, then call lv_xml_register_image(NULL, \"logo300x72\", <image data>) before creating this screen.",
+      "source": {
+        "file": "/tmp/h2l_work/boot_splash.html",
+        "selector": "body/div[0]/img[0]"
+      },
+      "output": {
+        "file": "ui_boot_splash.c",
+        "widget": "logo"
+      }
+    }
+  ]
+}
