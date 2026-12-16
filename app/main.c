@@ -317,7 +317,10 @@ static int32_t run_os_boot_task(void *arg)
     AXK_LOGI("[os] timer %s, hits=%u", (ret == AXK_OK) ? "ok" : "FAIL", (unsigned)s_axk_timer_hits);
 
     AXK_LOGI("[os] scheduler running, osal checks done");
-    (void)axk_osal_selftest_run();
+    {
+        int axk_osal_fails = axk_osal_selftest_run();
+        axk_ui_boot_selftest_done((int32_t)axk_osal_fails);
+    }
 
     /* DDCP：插件总线（MCP over UART）运行时；握手失败只影响 DDCP 自身 */
     /* 本机插件替身 + 软件回环：仅用于无 Power 板时自测（默认关闭，走真实 UART2） */

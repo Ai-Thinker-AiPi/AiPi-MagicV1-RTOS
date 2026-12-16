@@ -27,6 +27,9 @@ int32_t axk_ui_init(void);
  */
 void axk_ui_show_home(uint8_t variant);
 
+/** @brief 报告启动自检结果；failures==0 才允许从开机画面过渡到主页 */
+void axk_ui_boot_selftest_done(int32_t failures);
+
 #ifdef __cplusplus
 }
 #endif

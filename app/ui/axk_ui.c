@@ -29,6 +29,46 @@
 /** @brief 标语字形子集（24px，axk_boot_font.c 生成） */
 extern const lv_font_t axk_boot_font;
 
+/** @brief 主页门禁：动画结束 + 自检完成且无失败 → 过渡到主页 */
+static uint8_t s_splash_done;
+static uint8_t s_boot_checked;
+static uint8_t s_boot_ok;
+static uint8_t s_home_entered;
+static lv_timer_t *s_gate_timer;
+
+static void axk_ui_splash_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    s_splash_done = 1U;
+}
+
+/**
+ * @brief 报告启动自检结果（osboot 侧调用，任意任务上下文安全：只写标志）
+ */
+void axk_ui_boot_selftest_done(int32_t failures)
+{
+    s_boot_checked = 1U;
+    s_boot_ok = (failures == 0) ? 1U : 0U;
+}
+
+static void axk_ui_gate_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if ((s_home_entered != 0U) || (s_splash_done == 0U) || (s_boot_checked == 0U)) {
+        return;
+    }
+    s_home_entered = 1U;
+    if (s_boot_ok == 0U) {
+        AXK_LOGE("[ui] boot selftest failed -> stay on splash");
+        return;
+    }
+    if (s_gate_timer != NULL) {
+        lv_timer_delete(s_gate_timer);
+        s_gate_timer = NULL;
+    }
+    axk_ui_show_home(AXK_HOME_VARIANT_V4B);
+}
+
 /**
  * @brief 补间执行回调：设置对象整体不透明度
  *
@@ -182,6 +222,15 @@ int32_t axk_ui_init(void)
     axk_ui_anim_run(tagline, axk_ui_set_opa, 0, 255, 1000U, 800U, lv_anim_path_ease_out);
     axk_ui_anim_run(tagline, axk_ui_set_translate_y, 12, 0, 1000U, 800U, lv_anim_path_ease_out);
 
+    {
+        lv_anim_t *timeline = lv_anim_get(logo, axk_ui_logo_opa_timeline);
+        if (timeline != NULL) {
+            lv_anim_set_completed_cb(timeline, axk_ui_splash_done_cb);
+        }
+        s_splash_done = 0U;
+        s_home_entered = 0U;
+        s_gate_timer = lv_timer_create(axk_ui_gate_timer_cb, 100U, NULL);
+    }
     AXK_LOGI("[ui] boot splash started (3300 ms timeline)");
     return 0;
 }
