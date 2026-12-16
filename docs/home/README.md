@@ -47,3 +47,32 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
 - `ui_v4a_emulator.png`：app/ui/axk_home_ui.c 的 V4A 版在 LVGL SDL 模拟器实跑截图（460×460）
 - `ui_v4b_emulator.png`：V4B 版实跑截图
 - 两版都用 LVGL 原生控件构建（label / obj / box / font），不是整屏图片。
+
+
+## 2026-12-16：按合成稿重建 LVGL 主页（V4B 蓝 + V4A 蓝时间框）
+
+- 基准：`flow_preview.html` 的合成结果（V4B 蓝 SVG 打底，V4A 蓝 SVG 的 y=42..222 时间框区域覆盖）。
+  `flow_4000ms_v4b_v4ahud.png` 之前那份被截断到 y=372，已用全幅 460×460 重拍。
+- `app/ui/axk_home_ui.c` 重写为 460 空间实测版面（全部 lv_obj / lv_label + lv_draw_rect 装饰，无整屏图片）：
+  - 顶栏：16×16 图标框 + 「主控面板」；WiFi 胶囊 (294,5) 75×26（可点开信息弹窗）、USB 胶囊 (378,5) 71×26，状态点 9×9。
+  - 时间框（V4A）：四周刻度尺（114 个刻度矩形，蓝 #1184F2=主刻度 / 深灰 #494948=短刻度）+ 四角标记（弧线逐行实测）；
+    时钟 124px（Bahnschrift Light，近白 #F4F4F4）、秒 48px（#838383）、日期/星期 12px；
+    左下 21 根柱状装饰 + 竖分隔线。
+  - 分隔线 y=229（#2C2C2C）+ 左侧蓝色短条 (11,227) 26×6。
+  - 6 路卡片：2×3（x=13/162/310，宽 137；y=244/340，高 85/87，圆角 14，#0B0B0B）；
+    左侧竖条 5px、状态点 14×14、刻度尺 21 根、进度条 107px（轨道 #3D3C3C，正常态填充 68.2%/79.0%/46.2%）。
+- 数据刷新（1 s timer，只更新变化项）：
+  - 时间：`axk_rtc_read()` → HH:MM / :SS /「M月D日」/「星期X」；星期用 Y/M/D 按 Sakamoto 计算（0=周日）——
+    BM8563 的周寄存器初值写死为 1，不能直接拿来显示。
+  - WiFi：`axk_wifi_get_status()` → 胶囊内状态点蓝/灰；弹窗打开时读 SSID/信号/信道。
+  - 6 路：`axk_ddcp_app_status()` + `axk_ddcp_app_call(1,7,8)`（读数取 bit0..5）
+    → 正常（蓝，#1E9BF0）/待机（灰，#7E7E7E，空心环）/未知（黄 #B08A2E，DDCP 未就绪或读失败）。
+- 字体：`axk_home_font12.c`（Noto Sans SC Medium 12px 子集，新增 未知/年/- 等字符）、
+  `axk_home_font16.c`（保留给 WiFi 弹窗）、`axk_home_clock.c`（Bahnschrift Light 124px）、`axk_home_sec48.c`（48px）。
+  字形由 fontTools 实例化 bahnschrift.ttf 的 wght=300（Light）后用 lv_font_conv 生成。
+- FPS 监控：`lvgl9_conf_user.h` 的 `LV_USE_PERF_MONITOR_POS` 改为 `LV_ALIGN_BOTTOM_RIGHT`。
+- 验证：SDL 模拟器截图 `ui_v4b_composite_emulator.png`（合成稿 vs 实跑，像素差异主要来自时钟字形）；
+  实机 `make ota` PASS 30.84 s bank=1。串口日志：`[ui] home built (V4B blue + V4A HUD)` →
+  `[ui] home refresh started: 10:51:22 wifi=0 ddcp_ok=1 mask=0x00` →
+  `[ui] home wifi connected`（WiFi 重连后状态点刷新）；触摸回调 `[ui] home card click CHn state=1` 正常。
+  （2026-12-16 实机在位位图 0x00 → 6 路显示「待机」，接上负载后应按在位位图变成「正常」。）

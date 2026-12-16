@@ -124,6 +124,8 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_boot_font.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_ui.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font16.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font12.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_sec48.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_clock.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c)
 

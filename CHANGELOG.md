@@ -2,6 +2,8 @@
 
 ## 未发布（开发中）
 
+- **主页按合成稿重建（2026-12-16）**：`app/ui/axk_home_ui.c` 按 V4B 蓝 SVG + V4A 蓝时间框合成稿用 LVGL 原生控件重建（460 空间实测：顶栏胶囊、V4A 刻度尺/124px 时钟/48px 秒/日期星期、分隔线、6 路卡片/状态点/刻度尺/进度条）；1 s 刷新接入 RTC（星期按 Y/M/D 计算）、WiFi 状态点、DDCP 1.7 read index 8 在位位图（正常/待机/未知）；`LV_USE_PERF_MONITOR_POS` 改为右下角。新增 font12/sec48 字体，clock 改 Bahnschrift Light 124px。验证：SDL 模拟器截图 + 实机 make ota PASS 30.84 s bank=1（串口 `[ui] home refresh started ... mask=0x00`）。设计记录见 `docs/home/README.md`。
+
 > 当前不打 tag。产品层尚无完整功能，依赖按「SDK 钉 tag + 内核钉 tag」固定。
 
 首个提交只落**目录骨架与文档**，不含可运行功能：
