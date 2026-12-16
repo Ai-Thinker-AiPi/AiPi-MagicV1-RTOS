@@ -54,6 +54,11 @@ static void axk_home_card_modal_open(uint32_t idx);
  *              0 = 正常按 DDCP 实时数据为准。演示完改回 0 重新烧录即可恢复。 */
 #define AXK_HOME_DEMO_CONNECTED 1
 
+/* 顶部状态栏：高度向下扩到原提示栏下沿；提示栏与状态栏同区域并后绘（更高优先级）。 */
+#define AXK_HOME_STATUS_X       0
+#define AXK_HOME_STATUS_Y       0
+#define AXK_HOME_STATUS_W       460
+#define AXK_HOME_STATUS_H       62
 #define AXK_HOME_COLOR_BG      0x050505U
 #define AXK_HOME_COLOR_ACCENT  0x0C81EAU
 #define AXK_HOME_COLOR_TEXT    0xFEFEFEU
@@ -524,7 +529,6 @@ static void axk_home_alert_update(void)
         (void)snprintf(buf, sizeof(buf), "%u 项警告· CH%u %s警告", (unsigned)nw, (unsigned)(iw + 1U),
                        s_port_name[iw]);
         lv_label_set_text(s_alert_text[1], buf);
-        lv_obj_set_y(s_alert_box[1], 36);
         lv_obj_remove_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
@@ -541,7 +545,10 @@ static void axk_home_alert_create(lv_obj_t *s)
     for (k = 0U; k < 2U; k++) {
         uint32_t color = (k == 0U) ? AXK_HOME_COLOR_DANGER : AXK_HOME_COLOR_WARN;
 
-        s_alert_box[k] = axk_home_box(s, 12, 36, 436, 24, 4, 0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
+        /* 提示栏：与状态栏同一位置/大小（整块顶部区域覆盖），后创建 → 显示优先级更高 */
+        s_alert_box[k] = axk_home_box(s, AXK_HOME_STATUS_X, AXK_HOME_STATUS_Y,
+                                      AXK_HOME_STATUS_W, AXK_HOME_STATUS_H, 0,
+                                      0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(s_alert_box[k], 0x1D2530U, 0U);
         lv_obj_add_event_cb(s_alert_box[k], axk_home_alert_click_cb, LV_EVENT_CLICKED, NULL);
@@ -550,10 +557,10 @@ static void axk_home_alert_create(lv_obj_t *s)
                                           (k == 0U) ? &axk_home_icon_fault_icon : &axk_home_icon_high_icon, 0, 0);
             lv_obj_align(icon, LV_ALIGN_LEFT_MID, 8, 0);
         }
-        s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font16,
-                                         (k == 0U) ? 27 : 25, 4);
-        s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font16, 0, 4);
-        lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -8, 0);
+        s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font16, 0, 0);
+        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, (k == 0U) ? 27 : 25, 0);
+        s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font16, 0, 0);
+        lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -10, 0);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -1166,37 +1173,39 @@ static void axk_home_header(lv_obj_t *s)
 {
     lv_obj_t *wifi_pill;
     lv_obj_t *usb_pill;
+    lv_obj_t *logo;
+    lv_obj_t *icon;
+    lv_obj_t *wl;
+    lv_obj_t *ul;
 
-    /* 左上 aipi 小 logo（用户 SVG 资源 1.svg，57x14 = 与 WiFi 图标同高 14px；放 x12,y9 与 WiFi 图标同顶） */
-    (void)axk_home_pic(s, &axk_home_icon_logo, 12, 9);
+    /* 状态栏加高到 62 后：logo / 胶囊按行高居中，图标放大（原 1.0 → 约 1.25 倍） */
+    logo = axk_home_pic(s, &axk_home_icon_logo, 15, 24);
+    lv_image_set_scale(logo, 320U);
 
-    /* WiFi 胶囊 (271,5) 89x24；图标 (279.4,9.8) 18x13.4；文字 x305；状态圆点 x342 */
-    wifi_pill = axk_home_box(s, 271, 5, 89, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
+    /* WiFi 胶囊：105x32（原 89x24），图标 18x13.4 → 约 22.5x16.8 */
+    wifi_pill = axk_home_box(s, 245, 15, 105, 32, 16, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                              AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(wifi_pill, 0x152131U, 0U);
     lv_obj_add_event_cb(wifi_pill, axk_home_wifi_click_cb, LV_EVENT_CLICKED, NULL);
-    (void)axk_home_pic(wifi_pill, &axk_home_icon_wifi, 7, 3);
-    {
-        lv_obj_t *wl = axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 33, 2);
-
-        lv_obj_set_style_text_letter_space(wl, -1, 0); /* SVG 字距更紧：宽 305..333 */
-    }
-    /* 状态小圆点：SVG 实测 (341.8,10.8) 11.7x11.7（相对胶囊 71,6）；连接=主题色，断开=灰 */
-    s_wifi_dot = axk_home_box(wifi_pill, 70, 5, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
+    icon = axk_home_pic(wifi_pill, &axk_home_icon_wifi, 9, 9);
+    lv_image_set_scale(icon, 320U);
+    wl = axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 0, 0);
+    lv_obj_set_style_text_letter_space(wl, -1, 0);
+    lv_obj_align(wl, LV_ALIGN_LEFT_MID, 34, 0);
+    /* 状态小圆点：右侧 7px，垂直居中 */
+    s_wifi_dot = axk_home_box(wifi_pill, 86, 10, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
-    /* USB 胶囊 (367,5) 82x24；图标 (377,7.4) 10.8x17.7；文字 x398；数字 x432 */
-    usb_pill = axk_home_box(s, 367, 5, 82, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
+    /* USB 胶囊：93x32，图标 10.8x17.7 → 约 13x21.2 */
+    usb_pill = axk_home_box(s, 356, 15, 93, 32, 16, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                             AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
-    (void)axk_home_pic(usb_pill, &axk_home_icon_usb, 9, 1);
-    {
-        lv_obj_t *ul = axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 29, 2);
-
-        lv_obj_set_style_text_letter_space(ul, -1, 0); /* SVG 字距更紧：宽 398..425 */
-    }
-    /* 状态小圆点：SVG 实测 (432.5,10.8) 11.3x11.6（相对胶囊 65,6） */
-    s_usb_dot = axk_home_box(usb_pill, 64, 5, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
+    icon = axk_home_pic(usb_pill, &axk_home_icon_usb, 10, 6);
+    lv_image_set_scale(icon, 300U);
+    ul = axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 0, 0);
+    lv_obj_set_style_text_letter_space(ul, -1, 0);
+    lv_obj_align(ul, LV_ALIGN_LEFT_MID, 29, 0);
+    s_usb_dot = axk_home_box(usb_pill, 74, 10, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
                              LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 }
 

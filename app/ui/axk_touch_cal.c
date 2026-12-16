@@ -1,6 +1,6 @@
 /**
  * @file    axk_touch_cal.c
- * @brief   触摸校准：串口 CLI 启动四角十字校准界面，拟合仿射映射并持久化
+ * @brief   触摸校准：串口 CLI 启动独立校准界面（AiPi触摸校准_预览.html），5 点拟合仿射映射并持久化
  *
  * 用法（CH340 shell）：touchcal [start|status|cancel|reset]
  *  - start（或省略参数）：强制旋转 0° 后打开全屏校准界面，依次点四个十字中心
@@ -22,7 +22,7 @@
 #include "axk_app_service.h"
 
 /** @brief 校准点数 */
-#define AXK_TOUCH_CAL_POINTS   4U
+#define AXK_TOUCH_CAL_POINTS   5U
 /** @brief 校准目标坐标：四角内缩，避开屏幕边缘（左上/右上/右下/左下） */
 #define AXK_TOUCH_CAL_MARGIN   70
 /** @brief Q16 定点一单位 */
@@ -62,24 +62,22 @@ static volatile uint16_t s_orig_angle;
 
 static lv_timer_t *s_timer;
 static lv_obj_t *s_cal_screen;
-static lv_obj_t *s_target;
-static lv_obj_t *s_step_label;
-static lv_obj_t *s_hint_label;
 static uint16_t s_raw_x[AXK_TOUCH_CAL_POINTS];
 static uint16_t s_raw_y[AXK_TOUCH_CAL_POINTS];
 static uint8_t s_cal_idx;
 static uint8_t s_done;
-static uint32_t s_done_tick;
 static int32_t s_last_err_mpx;
 
 extern const lv_font_t axk_home_font16;
 extern const lv_font_t axk_home_font18;
+extern const lv_font_t axk_home_font20;
 
 static const int16_t s_targets[AXK_TOUCH_CAL_POINTS][2] = {
-    { AXK_TOUCH_CAL_MARGIN, AXK_TOUCH_CAL_MARGIN },
-    { 460 - AXK_TOUCH_CAL_MARGIN, AXK_TOUCH_CAL_MARGIN },
-    { 460 - AXK_TOUCH_CAL_MARGIN, 460 - AXK_TOUCH_CAL_MARGIN },
-    { AXK_TOUCH_CAL_MARGIN, 460 - AXK_TOUCH_CAL_MARGIN }
+    { 54, 54 },    /* 1 左上 */
+    { 406, 54 },   /* 2 右上 */
+    { 406, 406 },  /* 3 右下 */
+    { 54, 406 },   /* 4 左下 */
+    { 230, 230 }   /* 5 中心 */
 };
 
 static int32_t axk_touch_cal_q16(double v)
@@ -286,6 +284,349 @@ static int32_t axk_touch_cal_fit(axk_touch_cal_nv_t *out_map, int32_t *err_mpx)
     return 0;
 }
 
+/* ===================== UI（独立校准界面，按 AiPi触摸校准_预览.html） ===================== */
+
+#define AXK_TC_BG        0x000000U
+#define AXK_TC_TEXT      0xFFFFFFU
+#define AXK_TC_MUTED     0x9AA2ADU
+#define AXK_TC_DIM       0x8A929EU
+#define AXK_TC_ACCENT    0x3F9BFFU
+#define AXK_TC_DANGER    0xFF6B6DU
+#define AXK_TC_CARD      0x08090CU
+#define AXK_TC_LINE      0x1C2128U
+
+enum {
+    AXK_TC_ST_IDLE = 0,
+    AXK_TC_ST_GUIDE,
+    AXK_TC_ST_SAMPLE,
+    AXK_TC_ST_OK,
+    AXK_TC_ST_FAIL
+};
+
+static uint8_t s_state;
+static lv_obj_t *s_prev_screen;
+
+static void axk_touch_cal_build_guide(void);
+static void axk_touch_cal_build_sample(void);
+static void axk_touch_cal_build_success(void);
+static void axk_touch_cal_build_fail(void);
+static void axk_touch_cal_ui_close(void);
+
+static lv_obj_t *axk_touch_cal_box(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h,
+                                   int32_t radius, uint32_t bg, lv_opa_t bg_opa,
+                                   uint32_t border, lv_opa_t border_opa, int32_t border_w)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(o, bg_opa, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(border), 0);
+    lv_obj_set_style_border_opa(o, border_opa, 0);
+    lv_obj_set_style_border_width(o, border_w, 0);
+    lv_obj_set_style_pad_all(o, 0, 0);
+    lv_obj_set_style_shadow_width(o, 0, 0);
+    lv_obj_set_style_outline_width(o, 0, 0);
+    return o;
+}
+
+static lv_obj_t *axk_touch_cal_text(lv_obj_t *parent, const char *text, uint32_t color,
+                                    const lv_font_t *font, int32_t x, int32_t y)
+{
+    lv_obj_t *l = lv_label_create(parent);
+
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(l, x, y);
+    return l;
+}
+
+static void axk_touch_cal_close_cb(lv_event_t *e);
+static void axk_touch_cal_start_cb(lv_event_t *e);
+
+static void axk_touch_cal_button(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h,
+                                 const char *text, bool primary, lv_event_cb_t cb)
+{
+    uint32_t bg = primary ? 0x0F1A26U : 0x111419U;
+    uint32_t border = primary ? 0x2E5A88U : 0x2B313AU;
+    uint32_t fg = primary ? 0x5AA9FFU : 0xE9EDF2U;
+    lv_obj_t *o = axk_touch_cal_box(parent, x, y, w, h, 11, bg, LV_OPA_COVER, border, LV_OPA_COVER, 1);
+    lv_obj_t *l;
+
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(o, cb, LV_EVENT_CLICKED, NULL);
+    l = axk_touch_cal_text(o, text, fg, &axk_home_font16, 0, 0);
+    lv_obj_center(l);
+}
+
+static void axk_touch_cal_click_cb(lv_event_t *e)
+{
+    uint16_t rx = 0U;
+    uint16_t ry = 0U;
+
+    (void)e;
+    if ((s_state != AXK_TC_ST_SAMPLE) || (s_cal_idx >= AXK_TOUCH_CAL_POINTS)) {
+        return;
+    }
+    axk_touch_get_last_raw(&rx, &ry);
+    if ((rx >= 460U) || (ry >= 460U)) {
+        AXK_LOGW("[touchcal] invalid raw (%u,%u), ignored", (unsigned)rx, (unsigned)ry);
+        return;
+    }
+    s_raw_x[s_cal_idx] = rx;
+    s_raw_y[s_cal_idx] = ry;
+    AXK_LOGI("[touchcal] point %u/%u raw=(%u,%u) target=(%d,%d)",
+             (unsigned)(s_cal_idx + 1U), (unsigned)AXK_TOUCH_CAL_POINTS, (unsigned)rx,
+             (unsigned)ry, (int)s_targets[s_cal_idx][0], (int)s_targets[s_cal_idx][1]);
+    s_cal_idx++;
+    if (s_cal_idx < AXK_TOUCH_CAL_POINTS) {
+        lv_obj_clean(s_cal_screen);
+        axk_touch_cal_build_sample();
+        return;
+    }
+
+    {
+        axk_touch_cal_nv_t map;
+        int32_t err_mpx = 0;
+
+        if (axk_touch_cal_fit(&map, &err_mpx) != 0) {
+            s_last_err_mpx = err_mpx;
+            AXK_LOGE("[touchcal] fit rejected: max_err_mpx=%ld", (long)err_mpx);
+            s_done = 0U;
+            lv_obj_clean(s_cal_screen);
+            axk_touch_cal_build_fail();
+            return;
+        }
+        s_last_err_mpx = err_mpx;
+        s_map = map;
+        s_map_valid = 1U;
+        AXK_LOGI("[touchcal] fit ok: max_err_mpx=%ld ax=%ld bx=%ld cx=%ld ay=%ld by=%ld cy=%ld",
+                 (long)err_mpx, (long)map.ax, (long)map.bx, (long)map.cx, (long)map.ay,
+                 (long)map.by, (long)map.cy);
+        if (axk_app_service_touch_cal_set(&map, sizeof(map)) != AXK_OK) {
+            AXK_LOGE("[touchcal] save to flash failed; mapping active in RAM only");
+        } else {
+            AXK_LOGI("[touchcal] saved to flash (param key 3, %u bytes)", (unsigned)sizeof(map));
+        }
+        s_done = 1U;
+        lv_obj_clean(s_cal_screen);
+        axk_touch_cal_build_success();
+    }
+}
+
+static void axk_touch_cal_close_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    axk_touch_cal_ui_close();
+}
+
+static void axk_touch_cal_start_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    s_cal_idx = 0U;
+    s_done = 0U;
+    s_state = AXK_TC_ST_SAMPLE;
+    lv_obj_clean(s_cal_screen);
+    axk_touch_cal_build_sample();
+}
+
+static void axk_touch_cal_click_cb(lv_event_t *e);
+
+static void axk_touch_cal_target_draw(lv_obj_t *s, int32_t cx, int32_t cy, bool done)
+{
+    lv_obj_t *g;
+    lv_obj_t *o;
+
+    if (done) {
+        o = axk_touch_cal_box(s, cx - 8, cy - 8, 16, 16, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
+                              AXK_TC_ACCENT, (lv_opa_t)80, 1);
+        (void)o;
+        return;
+    }
+    g = axk_touch_cal_box(s, cx - 40, cy - 40, 80, 80, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    (void)axk_touch_cal_box(g, 10, 10, 60, 60, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
+                            AXK_TC_ACCENT, (lv_opa_t)120, 2);
+    (void)axk_touch_cal_box(g, 20, 20, 40, 40, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
+                            AXK_TC_ACCENT, (lv_opa_t)160, 1);
+    (void)axk_touch_cal_box(g, 12, 39, 56, 2, 1, AXK_TC_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_touch_cal_box(g, 39, 12, 2, 56, 1, AXK_TC_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_touch_cal_box(g, 36, 36, 8, 8, LV_RADIUS_CIRCLE, AXK_TC_ACCENT, LV_OPA_COVER,
+                            0, LV_OPA_TRANSP, 0);
+}
+
+static void axk_touch_cal_progress(lv_obj_t *s, uint8_t idx)
+{
+    int32_t x = 170;
+    char buf[16];
+    lv_obj_t *l;
+
+    for (uint8_t i = 0U; i < AXK_TOUCH_CAL_POINTS; i++) {
+        if (i < idx) {
+            (void)axk_touch_cal_box(s, x, 17, 6, 6, LV_RADIUS_CIRCLE, AXK_TC_ACCENT, LV_OPA_COVER,
+                                    0, LV_OPA_TRANSP, 0);
+            x += 11;
+        } else if (i == idx) {
+            (void)axk_touch_cal_box(s, x, 17, 18, 6, 3, AXK_TC_ACCENT, LV_OPA_COVER, 0,
+                                    LV_OPA_TRANSP, 0);
+            x += 23;
+        } else {
+            (void)axk_touch_cal_box(s, x, 17, 6, 6, LV_RADIUS_CIRCLE, 0x2A3038U, LV_OPA_COVER,
+                                    0, LV_OPA_TRANSP, 0);
+            x += 11;
+        }
+    }
+    (void)snprintf(buf, sizeof(buf), "%u / %u", (unsigned)(idx + 1U), (unsigned)AXK_TOUCH_CAL_POINTS);
+    l = axk_touch_cal_text(s, buf, 0x7D8590U, &axk_home_font16, x + 2, 9);
+    (void)l;
+}
+
+static void axk_touch_cal_build_sample(void)
+{
+    lv_obj_t *s = s_cal_screen;
+    lv_obj_t *l;
+    uint8_t i;
+
+    s_state = AXK_TC_ST_SAMPLE;
+    for (i = 0U; i < s_cal_idx; i++) {
+        axk_touch_cal_target_draw(s, (int32_t)s_targets[i][0], (int32_t)s_targets[i][1], true);
+    }
+    axk_touch_cal_target_draw(s, (int32_t)s_targets[s_cal_idx][0], (int32_t)s_targets[s_cal_idx][1], false);
+
+    axk_touch_cal_progress(s, s_cal_idx);
+    l = axk_touch_cal_text(s, "请用指尖点击十字中心，不要滑动", AXK_TC_DIM, &axk_home_font16, 0, 0);
+    lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -16);
+    {
+        lv_obj_t *exit = axk_touch_cal_box(s, 8, 4, 86, 38, 8, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+        lv_obj_t *el;
+
+        lv_obj_add_flag(exit, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(exit, axk_touch_cal_close_cb, LV_EVENT_CLICKED, NULL);
+        el = axk_touch_cal_text(exit, "‹ 退出", AXK_TC_DIM, &axk_home_font16, 10, 8);
+        (void)el;
+    }
+}
+
+static void axk_touch_cal_illustration(lv_obj_t *s)
+{
+    lv_obj_t *g = axk_touch_cal_box(s, 182, 58, 96, 96, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+
+    (void)axk_touch_cal_box(g, 8, 8, 80, 80, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP, 0x1B3550U,
+                            LV_OPA_COVER, 1);
+    (void)axk_touch_cal_box(g, 22, 22, 52, 52, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP, AXK_TC_ACCENT,
+                            (lv_opa_t)140, 2);
+    (void)axk_touch_cal_box(g, 0, 47, 96, 2, 1, AXK_TC_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_touch_cal_box(g, 47, 0, 2, 96, 1, AXK_TC_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_touch_cal_box(g, 40, 40, 16, 16, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP, AXK_TC_ACCENT,
+                            (lv_opa_t)150, 1);
+    (void)axk_touch_cal_box(g, 44, 44, 8, 8, LV_RADIUS_CIRCLE, AXK_TC_ACCENT, LV_OPA_COVER,
+                            0, LV_OPA_TRANSP, 0);
+}
+
+static void axk_touch_cal_build_guide(void)
+{
+    lv_obj_t *s = s_cal_screen;
+    lv_obj_t *l;
+    lv_obj_t *card;
+    lv_obj_t *rows[3];
+    static const char *const tips[3] = {
+        "1  按顺序点击 5 个十字中心",
+        "2  用指尖垂直点按，不要滑动或倾斜",
+        "3  保持设备平放与屏幕清洁，约需 10 秒"
+    };
+
+    s_state = AXK_TC_ST_GUIDE;
+    l = axk_touch_cal_text(s, "触摸校准", AXK_TC_TEXT, &axk_home_font18, 15, 18);
+    (void)l;
+    axk_touch_cal_illustration(s);
+    l = axk_touch_cal_text(s, "校准触摸精度", AXK_TC_TEXT, &axk_home_font20, 0, 174);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 174);
+    l = axk_touch_cal_text(s, "屏幕会依次出现 5 个十字，依次点击中心", AXK_TC_MUTED,
+                           &axk_home_font16, 0, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 206);
+    l = axk_touch_cal_text(s, "完成后，触摸落点会更接近手指位置", AXK_TC_MUTED,
+                           &axk_home_font16, 0, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 228);
+
+    card = axk_touch_cal_box(s, 20, 262, 420, 104, 12, AXK_TC_CARD, LV_OPA_COVER,
+                             AXK_TC_LINE, LV_OPA_COVER, 1);
+    for (uint8_t i = 0U; i < 3U; i++) {
+        rows[i] = axk_touch_cal_text(card, tips[i], 0xC8CED6U, &axk_home_font16, 13, 11 + (int32_t)i * 28);
+    }
+    (void)rows;
+    axk_touch_cal_button(s, 16, 398, 209, 44, "返回", false, axk_touch_cal_close_cb);
+    axk_touch_cal_button(s, 235, 398, 209, 44, "开始校准", true, axk_touch_cal_start_cb);
+}
+
+static void axk_touch_cal_result_chip(lv_obj_t *s, const char *text, bool ok)
+{
+    uint32_t fg = ok ? 0x6CB1FFU : 0xFF8A8BU;
+    uint32_t bg = ok ? 0x0D1A26U : 0x2A1214U;
+    uint32_t bd = ok ? 0x1E3E60U : 0x5E2A2DU;
+    lv_obj_t *box = axk_touch_cal_box(s, 0, 0, 160, 24, 12, bg, LV_OPA_COVER, bd, LV_OPA_COVER, 1);
+    lv_obj_t *l = axk_touch_cal_text(box, text, fg, &axk_home_font16, 0, 0);
+
+    lv_obj_center(l);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 222);
+}
+
+static void axk_touch_cal_build_success(void)
+{
+    lv_obj_t *s = s_cal_screen;
+    lv_obj_t *l;
+    lv_obj_t *ic;
+    lv_obj_t *g;
+
+    s_state = AXK_TC_ST_OK;
+    l = axk_touch_cal_text(s, "触摸校准", AXK_TC_TEXT, &axk_home_font18, 15, 18);
+    (void)l;
+    ic = axk_touch_cal_box(s, 200, 104, 60, 60, LV_RADIUS_CIRCLE, 0x0D1A26U, LV_OPA_COVER,
+                          0x1E3E60U, LV_OPA_COVER, 1);
+    g = axk_touch_cal_text(ic, "✓", 0x4AA3FFU, &axk_home_font20, 0, 0);
+    lv_obj_center(g);
+    l = axk_touch_cal_text(s, "校准完成", AXK_TC_TEXT, &axk_home_font20, 0, 180);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 180);
+    axk_touch_cal_result_chip(s, "已采集 5 / 5 个点", true);
+    l = axk_touch_cal_text(s, "新的触摸参数已保存，可立即点按屏幕验证", AXK_TC_MUTED,
+                           &axk_home_font16, 0, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 258);
+    axk_touch_cal_button(s, 16, 398, 209, 44, "重新校准", false, axk_touch_cal_start_cb);
+    axk_touch_cal_button(s, 235, 398, 209, 44, "完成", true, axk_touch_cal_close_cb);
+}
+
+static void axk_touch_cal_build_fail(void)
+{
+    lv_obj_t *s = s_cal_screen;
+    lv_obj_t *l;
+    lv_obj_t *ic;
+    lv_obj_t *g;
+
+    s_state = AXK_TC_ST_FAIL;
+    l = axk_touch_cal_text(s, "触摸校准", AXK_TC_TEXT, &axk_home_font18, 15, 18);
+    (void)l;
+    ic = axk_touch_cal_box(s, 200, 104, 60, 60, LV_RADIUS_CIRCLE, 0x2A1214U, LV_OPA_COVER,
+                          0x5E2A2DU, LV_OPA_COVER, 1);
+    g = axk_touch_cal_text(ic, "!", AXK_TC_DANGER, &axk_home_font20, 0, 0);
+    lv_obj_center(g);
+    l = axk_touch_cal_text(s, "校准失败", AXK_TC_TEXT, &axk_home_font20, 0, 180);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 180);
+    axk_touch_cal_result_chip(s, "点位偏差过大", false);
+    l = axk_touch_cal_text(s, "请用指尖垂直点击十字中心后重试", AXK_TC_MUTED,
+                           &axk_home_font16, 0, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 259);
+    l = axk_touch_cal_text(s, "多次失败时，请检查并清洁屏幕", AXK_TC_MUTED, &axk_home_font16, 0, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 279);
+    axk_touch_cal_button(s, 16, 398, 209, 44, "退出", false, axk_touch_cal_close_cb);
+    axk_touch_cal_button(s, 235, 398, 209, 44, "重试", true, axk_touch_cal_start_cb);
+}
+
+/* ===================== 生命周期 / CLI ===================== */
+
 static void axk_touch_cal_restore_orient(void)
 {
     if (s_orient_saved == 0U) {
@@ -307,210 +648,48 @@ static void axk_touch_cal_ui_close(void)
     }
     s_active = 0U;
     if (s_cal_screen != NULL) {
+        lv_obj_t *prev = s_prev_screen;
+
+        if (prev != NULL) {
+            lv_screen_load(prev);
+        }
         lv_obj_delete(s_cal_screen);
     }
     s_cal_screen = NULL;
-    s_target = NULL;
-    s_step_label = NULL;
-    s_hint_label = NULL;
+    s_prev_screen = NULL;
+    s_state = AXK_TC_ST_IDLE;
     s_done = 0U;
     axk_touch_cal_restore_orient();
     AXK_LOGI("[touchcal] calibration UI closed");
 }
 
-static lv_obj_t *axk_touch_cal_label(lv_obj_t *parent, const char *text, uint32_t color,
-                                    const lv_font_t *font)
-{
-    lv_obj_t *l = lv_label_create(parent);
-
-    lv_label_set_text(l, text);
-    lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    return l;
-}
-
-static void axk_touch_cal_move_target(void)
-{
-    char buf[32];
-
-    if ((s_target == NULL) || (s_step_label == NULL)) {
-        return;
-    }
-    lv_obj_set_pos(s_target, (int32_t)s_targets[s_cal_idx][0] - 32,
-                   (int32_t)s_targets[s_cal_idx][1] - 32);
-    (void)snprintf(buf, sizeof(buf), "第 %u / %u 点", (unsigned)(s_cal_idx + 1U),
-                   (unsigned)AXK_TOUCH_CAL_POINTS);
-    lv_label_set_text(s_step_label, buf);
-    lv_obj_align(s_step_label, LV_ALIGN_TOP_RIGHT, -18, 14);
-}
-
-static void axk_touch_cal_set_hint(const char *text)
-{
-    if (s_hint_label == NULL) {
-        return;
-    }
-    lv_label_set_text(s_hint_label, text);
-    lv_obj_align(s_hint_label, LV_ALIGN_TOP_MID, 0, 208);
-}
-
-static void axk_touch_cal_point_cb(lv_event_t *e)
-{
-    uint16_t rx = 0U;
-    uint16_t ry = 0U;
-
-    (void)e;
-    if ((s_active == 0U) || (s_done != 0U) || (s_cal_idx >= AXK_TOUCH_CAL_POINTS)) {
-        return;
-    }
-    axk_touch_get_last_raw(&rx, &ry);
-    if ((rx >= 460U) || (ry >= 460U)) {
-        AXK_LOGW("[touchcal] invalid raw (%u,%u), ignored", (unsigned)rx, (unsigned)ry);
-        return;
-    }
-    s_raw_x[s_cal_idx] = rx;
-    s_raw_y[s_cal_idx] = ry;
-    AXK_LOGI("[touchcal] point %u/%u raw=(%u,%u) target=(%d,%d)",
-             (unsigned)(s_cal_idx + 1U), (unsigned)AXK_TOUCH_CAL_POINTS, (unsigned)rx,
-             (unsigned)ry, (int)s_targets[s_cal_idx][0], (int)s_targets[s_cal_idx][1]);
-    s_cal_idx++;
-    if (s_cal_idx < AXK_TOUCH_CAL_POINTS) {
-        axk_touch_cal_set_hint("请点击十字中心");
-        axk_touch_cal_move_target();
-        return;
-    }
-
-    {
-        axk_touch_cal_nv_t map;
-        int32_t err_mpx = 0;
-
-        if (axk_touch_cal_fit(&map, &err_mpx) != 0) {
-            s_last_err_mpx = err_mpx;
-            AXK_LOGE("[touchcal] fit rejected: max_err_mpx=%ld; restarting", (long)err_mpx);
-            s_cal_idx = 0U;
-            axk_touch_cal_set_hint("偏差过大，请重试");
-            axk_touch_cal_move_target();
-            return;
-        }
-        s_last_err_mpx = err_mpx;
-        s_map = map;
-        s_map_valid = 1U;
-        AXK_LOGI("[touchcal] fit ok: max_err_mpx=%ld ax=%ld bx=%ld cx=%ld ay=%ld by=%ld cy=%ld",
-                 (long)err_mpx, (long)map.ax, (long)map.bx, (long)map.cx, (long)map.ay,
-                 (long)map.by, (long)map.cy);
-        if (axk_app_service_touch_cal_set(&map, sizeof(map)) != AXK_OK) {
-            AXK_LOGE("[touchcal] save to flash failed; mapping active in RAM only");
-        } else {
-            AXK_LOGI("[touchcal] saved to flash (param key 3, %u bytes)", (unsigned)sizeof(map));
-        }
-        s_done = 1U;
-        s_done_tick = lv_tick_get();
-        lv_obj_add_flag(s_target, LV_OBJ_FLAG_HIDDEN);
-        axk_touch_cal_set_hint("校准完成，即将返回");
-        lv_label_set_text(s_step_label, "4 / 4");
-    }
-}
-
 static void axk_touch_cal_ui_show(void)
 {
     lv_obj_t *s;
-    lv_obj_t *touch_area;
-    lv_obj_t *ring;
-    lv_obj_t *line;
-    lv_obj_t *dot;
-    lv_obj_t *title;
 
-    /* 作为当前主页屏幕的子对象覆盖层（不改 active screen，避免切屏带来的刷新风险） */
-    s = lv_obj_create(lv_screen_active());
+    s_prev_screen = lv_screen_active();
+    s = lv_obj_create(NULL);
     s_cal_screen = s;
-    lv_obj_set_pos(s, 0, 0);
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s, 460, 460);
     lv_obj_set_style_radius(s, 0, 0);
-    lv_obj_set_style_bg_color(s, lv_color_hex(0x050505), 0);
+    lv_obj_set_style_bg_color(s, lv_color_hex(AXK_TC_BG), 0);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(s, 0, 0);
     lv_obj_set_style_border_width(s, 0, 0);
     lv_obj_set_style_shadow_width(s, 0, 0);
     lv_obj_set_style_outline_width(s, 0, 0);
-
-    title = axk_touch_cal_label(s, "触摸校准", 0xFFFFFFU, &axk_home_font18);
-    lv_obj_set_pos(title, 18, 14);
-
-    s_step_label = axk_touch_cal_label(s, "", AXK_TOUCH_CAL_ACCENT, &axk_home_font16);
-    lv_obj_align(s_step_label, LV_ALIGN_TOP_RIGHT, -18, 14);
-
-    s_hint_label = axk_touch_cal_label(s, "请点击十字中心", 0xAAB4C0U, &axk_home_font18);
-    lv_obj_align(s_hint_label, LV_ALIGN_TOP_MID, 0, 208);
-
-    s_target = lv_obj_create(s);
-    lv_obj_set_size(s_target, 64, 64);
-    lv_obj_set_style_bg_opa(s_target, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(s_target, 0, 0);
-    lv_obj_set_style_pad_all(s_target, 0, 0);
-    lv_obj_set_style_radius(s_target, 0, 0);
-    lv_obj_remove_flag(s_target, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(s_target, LV_OBJ_FLAG_CLICKABLE);
-
-    ring = lv_obj_create(s_target);
-    lv_obj_set_size(ring, 48, 48);
-    lv_obj_set_pos(ring, 8, 8);
-    lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(ring, 2, 0);
-    lv_obj_set_style_border_color(ring, lv_color_hex(AXK_TOUCH_CAL_ACCENT), 0);
-    lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
-
-    line = lv_obj_create(s_target);
-    lv_obj_set_size(line, 64, 2);
-    lv_obj_set_pos(line, 0, 31);
-    lv_obj_set_style_bg_color(line, lv_color_hex(AXK_TOUCH_CAL_ACCENT), 0);
-    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(line, 0, 0);
-    lv_obj_set_style_radius(line, 0, 0);
-    lv_obj_remove_flag(line, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(line, LV_OBJ_FLAG_SCROLLABLE);
-
-    line = lv_obj_create(s_target);
-    lv_obj_set_size(line, 2, 64);
-    lv_obj_set_pos(line, 31, 0);
-    lv_obj_set_style_bg_color(line, lv_color_hex(AXK_TOUCH_CAL_ACCENT), 0);
-    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(line, 0, 0);
-    lv_obj_set_style_radius(line, 0, 0);
-    lv_obj_remove_flag(line, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(line, LV_OBJ_FLAG_SCROLLABLE);
-
-    dot = lv_obj_create(s_target);
-    lv_obj_set_size(dot, 10, 10);
-    lv_obj_set_pos(dot, 27, 27);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(dot, lv_color_hex(0xFFFFFFU), 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(dot, 0, 0);
-    lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
-
-    /* 最上层全屏透明接收层：即使旧校准把坐标映射偏了，也能收到 PRESSED（并读取 raw） */
-    touch_area = lv_obj_create(s);
-    lv_obj_set_size(touch_area, 460, 460);
-    lv_obj_set_pos(touch_area, 0, 0);
-    lv_obj_set_style_bg_opa(touch_area, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(touch_area, 0, 0);
-    lv_obj_set_style_pad_all(touch_area, 0, 0);
-    lv_obj_set_style_radius(touch_area, 0, 0);
-    lv_obj_remove_flag(touch_area, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(touch_area, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(touch_area, axk_touch_cal_point_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_flag(s, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s, axk_touch_cal_click_cb, LV_EVENT_CLICKED, NULL);
 
     s_cal_idx = 0U;
     s_done = 0U;
-    axk_touch_cal_move_target();
-    axk_touch_cal_set_hint("请点击十字中心");
+    s_state = AXK_TC_ST_GUIDE;
+    axk_touch_cal_build_guide();
+    lv_screen_load(s);
 
     s_active = 1U;
-    AXK_LOGI("[touchcal] calibration UI shown: tap 4 crosshairs (TL/TR/BR/BL)");
+    AXK_LOGI("[touchcal] calibration UI shown (guide)");
 }
 
 static void axk_touch_cal_timer_cb(lv_timer_t *t)
@@ -534,19 +713,9 @@ static void axk_touch_cal_timer_cb(lv_timer_t *t)
         }
         s_req_start = 0U;
         axk_touch_cal_ui_show();
-        return;
-    }
-    if ((s_active != 0U) && (s_done != 0U) &&
-        ((uint32_t)(lv_tick_get() - s_done_tick) >= AXK_TOUCH_CAL_DONE_MS)) {
-        axk_touch_cal_ui_close();
     }
 }
 
-/**
- * @brief 初始化校准控制定时器（LVGL 任务上下文）
- *
- * @return int32_t 0 成功；-1 失败
- */
 int32_t axk_touch_cal_init(void)
 {
     if (s_timer != NULL) {
@@ -556,11 +725,6 @@ int32_t axk_touch_cal_init(void)
     return (s_timer != NULL) ? 0 : -1;
 }
 
-/**
- * @brief 从 app service/param 加载校准（启动完成 sysc 初始化后调用）
- *
- * @return int32_t 0 已加载；-1 无有效校准（恒等映射）
- */
 int32_t axk_touch_cal_load(void)
 {
     axk_touch_cal_nv_t nv;
@@ -580,11 +744,6 @@ int32_t axk_touch_cal_load(void)
     return -1;
 }
 
-/**
- * @brief CLI 请求开始校准（由 shell 任务调用；LVGL 定时器落地 UI）
- *
- * @return int32_t 0 已接受；-1 正在校准/请求中
- */
 int32_t axk_touch_cal_request_start(void)
 {
     if ((s_active != 0U) || (s_req_start != 0U)) {
@@ -594,33 +753,19 @@ int32_t axk_touch_cal_request_start(void)
     s_orig_angle = axk_orient_get_angle();
     s_orient_saved = 1U;
     axk_orient_set_auto(0U);
-    if (s_orig_angle != 0U) {
-        (void)axk_orient_set_angle(0U);
-    } else {
-        (void)axk_orient_set_angle(0U);
-    }
+    (void)axk_orient_set_angle(0U);
     s_req_start = 1U;
     AXK_LOGI("[touchcal] requested: orig_auto=%u orig_angle=%u; forcing 0 deg",
              (unsigned)s_orig_auto, (unsigned)s_orig_angle);
     return 0;
 }
 
-/**
- * @brief CLI 请求取消校准
- *
- * @return int32_t 0 已提交
- */
 int32_t axk_touch_cal_request_cancel(void)
 {
     s_req_cancel = 1U;
     return 0;
 }
 
-/**
- * @brief 清除已保存校准，恢复恒等映射（param key 3 写零）
- *
- * @return int32_t AXK_OK 成功；其它失败
- */
 int32_t axk_touch_cal_reset(void)
 {
     axk_touch_cal_nv_t nv;
@@ -655,9 +800,9 @@ static int cmd_touchcal(int argc, char **argv)
         return (axk_touch_cal_reset() == AXK_OK) ? 0 : 1;
     }
     if (strcmp(argv[1], "status") == 0) {
-        AXK_LOGI("[touchcal] active=%u valid=%u idx=%u done=%u last_err_mpx=%ld",
+        AXK_LOGI("[touchcal] active=%u valid=%u idx=%u done=%u state=%u last_err_mpx=%ld",
                  (unsigned)s_active, (unsigned)s_map_valid, (unsigned)s_cal_idx,
-                 (unsigned)s_done, (long)s_last_err_mpx);
+                 (unsigned)s_done, (unsigned)s_state, (long)s_last_err_mpx);
         if (s_map_valid != 0U) {
             AXK_LOGI("[touchcal] map: x=(%ld*x+%ld*y+%ld)>>16 y=(%ld*x+%ld*y+%ld)>>16",
                      (long)s_map.ax, (long)s_map.bx, (long)s_map.cx, (long)s_map.ay,
