@@ -180,3 +180,16 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
 - 实机仍为演示模式 `AXK_HOME_DEMO_CONNECTED=1`（mask=0x07）：`home DEMO connected simulation ON`、
   `home ports ready=1 ok=1 mask=0x07 over=0x00 health=0x1c`、wifi/usb connected。
   `make ota` PASS（ok bank=1，30.78s）。
+
+
+## 2026-12-16 晚（补丁 6）：左上角 aipi 小 logo
+
+- 新增 `axk_home_icon_logo`（`app/ui/axk_home_icons.c`，57×14 ARGB8888），来源为用户提供的
+  `D:\Users\Seahi\Desktop\SVG\资源 1.svg`（viewBox 777.77×190.15）。
+- 高度 14px = WiFi 图标实测高度；宽按 viewBox 比例 57px；放置于 (12, 9)，与 WiFi 图标同顶。
+  模拟器实测 bbox：logo `(12,9)-(68,22)` 57×14；WiFi 图标 `(279,9)-(297,22)` 19×14。
+- 原 SVG `vector-effect="non-scaling-stroke"` + `stroke-width:5px` 在 14px 高度会保留 5px 粗线；
+  渲染小 logo 时去掉 vector-effect、按 viewBox 比例设 stroke-width 14（4x 渲染后 LANCZOS 缩到 57×14），
+  最终线宽约 1px，保证小尺寸下 "aipi" 可辨认。
+- 实机：`make ota` PASS（ok bank=0，第 2 次尝试成功，41.39s）；串口 DEMO 连接态正常
+  （mask=0x07；`[ui] home usb connected`；wifi 连接后蓝点）。

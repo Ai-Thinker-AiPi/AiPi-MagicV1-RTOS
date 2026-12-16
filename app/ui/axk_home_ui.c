@@ -34,6 +34,7 @@ extern const lv_font_t axk_home_value50;
 extern const lv_font_t axk_home_unit24;
 extern const lv_image_dsc_t axk_home_icon_wifi;
 extern const lv_image_dsc_t axk_home_icon_usb;
+extern const lv_image_dsc_t axk_home_icon_logo;
 
 /* 演示用开关：1 = 真机强制「模拟连接」态（CH1–CH3 在位且正常；CH4–CH6 未插入；不依赖真实负载）
  *              0 = 正常按 DDCP 实时数据为准。演示完改回 0 重新烧录即可恢复。 */
@@ -429,7 +430,7 @@ static lv_obj_t *axk_home_pic(lv_obj_t *parent, const lv_image_dsc_t *src, int32
 }
 
 /**
- * @brief 顶栏：左上图标、右上 WiFi / USB 胶囊
+ * @brief 顶栏：左上 aipi 小 logo、右上 WiFi / USB 胶囊
  *        图标位置/尺寸取自 SVG（圆形/路径）——由 axk_home_icons.c 的位图按实测坐标裁切
  */
 static void axk_home_header(lv_obj_t *s)
@@ -437,9 +438,10 @@ static void axk_home_header(lv_obj_t *s)
     lv_obj_t *wifi_pill;
     lv_obj_t *usb_pill;
 
-    /* 左上角矩形原先就是多余的，按用户要求删除；本函数只留右上 WiFi/USB 胶囊 */
+    /* 左上 aipi 小 logo（用户 SVG 资源 1.svg，57x14 = 与 WiFi 图标同高 14px；放 x12,y9 与 WiFi 图标同顶） */
+    (void)axk_home_pic(s, &axk_home_icon_logo, 12, 9);
 
-    /* WiFi 胶囊 (271,5) 89x24；图标 (279.4,9.8) 18x13.4；文字 x305；数字 x342 */
+    /* WiFi 胶囊 (271,5) 89x24；图标 (279.4,9.8) 18x13.4；文字 x305；状态圆点 x342 */
     wifi_pill = axk_home_box(s, 271, 5, 89, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                              AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
