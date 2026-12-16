@@ -288,3 +288,40 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
 - 按用户截图删除每张卡片编号与名称之间的小方点（`s_dots_abs`/`s_dot_count` 数据及 decor 里的点阵绘制循环）。
 - 其它内容（编号 CHx、名称、读数/000、状态、小条、边框）保持不变。模拟器验证 y78..89、x70..140 区域无亮像素。
 - 实机 `make ota` PASS（55.23s，ok bank=0）。
+
+
+## 2026-12-16（补丁 14）：按 home-preview 评审稿落地 V7 最终 UI（含 WiFi 连接中/连接错误）
+
+以下为 home-preview 评审期间确认的改动，评审通过后一次性同步到产品并烧录：
+
+- 版面：恢复原行高（102/101/103）+ 8px 行间距，行起点 {66,176,285}；提示栏 y=36,h=24；
+  已删除底部蓝条/分隔线与卡片编号点阵；未接入显示灰色 SVG 000 位图。
+- 卡片状态：故障=红圆X「故障」位图，偏高=黄三角!「偏高」位图（直接裁自用户参考图）；
+  偏高时数值/单位用警告黄 #FFB020，异常红 #FF5F61。
+- 卡片详情弹层按《AiPi详情弹层_预览.html》：大数值+状态 chip、湿度/超限说明、更新时间、正常范围、
+  分隔线、设备信息（设备名称/模块厂商/额定电流）、底部动作栏（关闭/查看历史；离线/故障带重新检测）。
+- 异常汇总弹层按《AiPi异常汇总_预览.html》：标题+「N 项异常」+按严重度排序；只列 故障+偏高
+  （未插入/未知不算异常、不计数）；行 = 色条+CHx·名称+tag+原因/更新时间+值/单位+›；点行进入对应卡片详情；
+  底部只有「关闭」。当前演示：CH2 故障 + CH3 偏高 = 2 项异常。
+- WiFi 四态：已连接（蓝）/连接中（灰色呼吸）/连接错误（红 #FF5F61）/未连接（灰）；
+  WiFi 信息弹窗同步显示对应状态文字；新增 axk_wifi_is_connecting() / axk_wifi_has_error() API
+  （s_axk_wifi_error 在连接失败后置位，重新开始尝试/成功后清零）。
+- 字体：补齐全部拉丁字母/ASCII 标点/中文用字（含 @ › °C – 等），font16/18 重新生成；新增图标
+  fault / high / fault_icon / high_icon；`home-preview/v7_review.html` 支持默认未连接、点击卡片、
+  点击提示栏→异常汇总→点行进详情、WiFi 四态切换与 CSS 灰色呼吸。
+- 验证：`make` PASS；`make ota` PASS（19.66s，ok bank=1）；实机复位后串口
+  `[ui] home ports ready=1 ok=1 mask=0x07 over=0x02 health=0x1c warn=0x04`。
+
+
+## 2026-12-16（补丁 15）：开机文字动画落后 logo 300ms；flow_preview 更新为最新 V7
+
+- `app/ui/axk_ui.c`：新增 `AXK_UI_TEXT_DELAY_MS 300U` 与 `axk_ui_text_opa_timeline()`：
+  - logo：0~900 ms 淡入/上移/scale（不变）；2000~2650→217；2650~3300→255 呼吸。
+  - 文字：**300~1200 ms** 淡入 + 上移18→0 + scale 235→256（延迟 300ms）；1200~2000 保持 255；
+    2000~3300 与 logo 同一呼吸段（同步）。三处 translate/scale 动画 delay 改为 300ms。
+  - 整体仍为 3300ms 时间轴，`s_splash_done` 仍挂在 logo 的 opa 时间轴上（总时长不变）。
+- `home-preview/flow_preview.html`：主页层换成最新 V7 截图 `v7_review_latest.png`（默认 WiFi/USB 未连接）；
+  开机动画 copy 最新 axk_ui 时间轴（文字 300ms 后开始）；过渡按当前 `axk_ui_show_home` 的 400ms FADE_IN。
+  保留重播/播放/拖动/模拟自检失败；headless Chrome t=150ms 抓到 logo opacity 0.306、tagline opacity 0
+  （证明文字确实落后）。（此文件仅 home-preview，不在产品仓）
+- 验证：`make` PASS；`make ota` PASS（见下一行）；实机串口启动日志正常。

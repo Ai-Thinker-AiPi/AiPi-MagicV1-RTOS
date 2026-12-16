@@ -33,6 +33,7 @@ static char s_axk_wifi_ssid[MGMR_SSID_LEN + 1U]; /* 本次尝试使用的 SSID *
 static char s_axk_wifi_key[MGMR_KEY_LEN + 1U];
 static volatile bool s_axk_wifi_ip;
 static volatile bool s_axk_wifi_connecting;
+static volatile bool s_axk_wifi_error;   /**< 最近一次连接尝试失败（主页连接错误态） */
 static TaskHandle_t s_axk_wifi_task;
 
 /** @brief WiFi 省电（DTIM）总开关：1=拿到 IP 后自动进入 PS，降功耗/降温 */
@@ -169,6 +170,7 @@ static void axk_wifi_task(void *arg)
         }
 
         if (!online) {
+            s_axk_wifi_error = true;
             AXK_LOGE("[wifi] connect failed, retry in 5 s");
             vTaskDelay(pdMS_TO_TICKS(5000));
         }
@@ -210,6 +212,7 @@ static bool axk_wifi_begin(void)
     }
 
     s_axk_wifi_connecting = true;
+    s_axk_wifi_error = false;
 
     /* 与 SDK demo 的 shell 命令 wifi_sta_connect 完全一致的调用：
      *   wifi_mgmr_sta_connect(&conn_param)，conn_param 全零，
@@ -231,6 +234,7 @@ static bool axk_wifi_begin(void)
         ret = wifi_mgmr_sta_connect(&conn_param);
         if (ret < 0) {
             s_axk_wifi_connecting = false;
+            s_axk_wifi_error = true;
             AXK_LOGE("[wifi] wifi_mgmr_sta_connect FAILED ret=%d", (int)ret);
             return false;
         }
@@ -285,6 +289,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
 
             s_axk_wifi_ip = true;
             s_axk_wifi_connecting = false;
+            s_axk_wifi_error = false;
             (void)wifi_mgmr_sta_rssi_get(&rssi);
             (void)wifi_mgmr_sta_channel_get(&ch);
             AXK_LOGI("[wifi] GOT IP, rssi=%d dBm ch=%u", rssi, (unsigned)ch);
@@ -356,6 +361,16 @@ void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
     if (channel != NULL) {
         (void)wifi_mgmr_sta_channel_get(channel);
     }
+}
+
+bool axk_wifi_is_connecting(void)
+{
+    return s_axk_wifi_connecting;
+}
+
+bool axk_wifi_has_error(void)
+{
+    return s_axk_wifi_error;
 }
 
 int32_t axk_wifi_ps_set(bool on)

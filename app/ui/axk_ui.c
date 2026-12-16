@@ -5,7 +5,8 @@
  * @date    2026-12-15
  *
  * 只包含 logo 与一行中文标语，纯黑背景、白色前景：
- *   0~900 ms    logo 与文字同步淡入 + 上移 18px→0 + 轻微放大 .92→1
+ *   0~900 ms    logo 淡入 + 上移 18px→0 + 轻微放大 .92→1
+ *   300~1200 ms 文字开始（比 logo 落后 300ms）淡入 + 上移 18px→0 + 轻微放大 .92→1
  *   2000~3300 ms logo 与文字同步轻呼吸（opacity 1→.85→1）
  *   >=3300 ms   保持终态（无循环、无后续重绘）
  * 动画全部是 LVGL 对象属性（opa/translate/scale）的补间，不是逐帧图片序列。
@@ -24,6 +25,8 @@
 #define AXK_UI_LOGO_H 72
 #define AXK_UI_LOGO_TOP 165
 #define AXK_UI_TEXT_TOP 265
+/** @brief 文字淡入/上移/缩放开始时间相对 logo 的延迟（ms） */
+#define AXK_UI_TEXT_DELAY_MS 300U
 
 /** @brief 标语字形子集（24px，axk_boot_font.c 生成） */
 extern const lv_font_t axk_boot_font;
@@ -155,6 +158,41 @@ static void axk_ui_logo_opa_timeline(void *var, int32_t ms)
  * @param[in] path     补间曲线
  * @return void
  */
+/**
+ * @brief 文字不透明度时间轴：比 logo 晚 AXK_UI_TEXT_DELAY_MS 开始淡入
+ *
+ * @param[in] var 目标对象
+ * @param[in] ms  已播放毫秒数（由线性 lv_anim 的 0→3300 值直接传入）
+ * @return void
+ */
+static void axk_ui_text_opa_timeline(void *var, int32_t ms)
+{
+    int32_t opa = 255;
+
+    if (ms <= (int32_t)AXK_UI_TEXT_DELAY_MS) {
+        opa = 0;
+    } else if (ms < ((int32_t)AXK_UI_TEXT_DELAY_MS + 900)) {
+        int32_t p = ms - (int32_t)AXK_UI_TEXT_DELAY_MS;
+        int32_t inv = 1000 - ((p * 1000) / 900);
+
+        opa = (int32_t)(255 - ((int64_t)255 * inv * inv) / 1000000);
+    } else if (ms < 2000) {
+        opa = 255;
+    } else if (ms < 2650) {
+        int32_t p = ((ms - 2000) * 1000) / 650;
+        int32_t e = (int32_t)(((int64_t)p * p * (3000 - 2 * p)) / 1000000);
+
+        opa = 255 - (38 * e) / 1000;
+    } else if (ms < 3300) {
+        int32_t p = ((ms - 2650) * 1000) / 650;
+        int32_t e = (int32_t)(((int64_t)p * p * (3000 - 2 * p)) / 1000000);
+
+        opa = 217 + (38 * e) / 1000;
+    }
+
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)opa, 0);
+}
+
 static void axk_ui_anim_run(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to,
                             uint32_t delay_ms, uint32_t dur_ms, lv_anim_path_cb_t path)
 {
@@ -220,10 +258,10 @@ int32_t axk_ui_init(void)
     axk_ui_anim_run(logo, axk_ui_logo_opa_timeline, 0, 3300, 0U, 3300U, lv_anim_path_linear);
     axk_ui_anim_run(logo, axk_ui_set_translate_y, 18, 0, 0U, 900U, lv_anim_path_ease_out);
     axk_ui_anim_run(logo, axk_ui_set_scale, 235, 256, 0U, 900U, lv_anim_path_ease_out);
-    /* 文字与 logo 同一时间轴：0~900 淡入+上移+轻放大；2000~3300 同步呼吸 */
-    axk_ui_anim_run(tagline, axk_ui_logo_opa_timeline, 0, 3300, 0U, 3300U, lv_anim_path_linear);
-    axk_ui_anim_run(tagline, axk_ui_set_translate_y, 18, 0, 0U, 900U, lv_anim_path_ease_out);
-    axk_ui_anim_run(tagline, axk_ui_set_scale, 235, 256, 0U, 900U, lv_anim_path_ease_out);
+    /* 文字：落后 logo 300ms 开始淡入 + 上移 + 轻放大；2000~3300 与 logo 同步呼吸 */
+    axk_ui_anim_run(tagline, axk_ui_text_opa_timeline, 0, 3300, 0U, 3300U, lv_anim_path_linear);
+    axk_ui_anim_run(tagline, axk_ui_set_translate_y, 18, 0, AXK_UI_TEXT_DELAY_MS, 900U, lv_anim_path_ease_out);
+    axk_ui_anim_run(tagline, axk_ui_set_scale, 235, 256, AXK_UI_TEXT_DELAY_MS, 900U, lv_anim_path_ease_out);
 
     {
         lv_anim_t *timeline = lv_anim_get(logo, axk_ui_logo_opa_timeline);

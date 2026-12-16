@@ -31,6 +31,20 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel);
 
 /**
+ * @brief 查询是否正在连接（主页 WiFi 连接中状态用）
+ *
+ * @return bool true=正在进行 STA 连接流程
+ */
+bool axk_wifi_is_connecting(void);
+
+/**
+ * @brief 查询最近一次连接尝试是否失败（主页 WiFi 连接错误状态用）
+ *
+ * @return bool true=连接失败；重新尝试或成功后清零
+ */
+bool axk_wifi_has_error(void);
+
+/**
  * @brief 读取当前尝试/已连接的 SSID（主页 WiFi 信息弹窗用）
  *
  * @param[out] buf 输出缓冲

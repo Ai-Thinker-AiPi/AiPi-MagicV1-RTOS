@@ -62,6 +62,10 @@
 
 - **删除卡片中的点阵（2026-12-16 晚，补丁 13）**：按用户截图删除编号→名称之间的小方点（s_dots_abs/s_dot_count 及 decor 绘制循环）；其它不动；模拟器验证无亮像素；make ota PASS 55.23s。
 
+- **V7 最终 UI 落地（2026-12-16，补丁 14）**：按 home-preview 评审稿同步——卡片详情弹层 / 异常汇总弹层（未插入不算异常，2 项异常）/ WiFi 四态（连接中灰色呼吸、连接错误红）及新 API axk_wifi_is_connecting/axk_wifi_has_error；字体补齐拉丁/标点/中文用字；make ota PASS 19.66s ok bank=1。
+
+- **开机文字动画延迟 300ms + flow_preview 最新 V7（2026-12-16，补丁 15）**：axk_ui.c 新增 AXK_UI_TEXT_DELAY_MS 300 / axk_ui_text_opa_timeline；文字 300~1200ms 淡入，2000~3300ms 与 logo 同步呼吸；home-preview/flow_preview.html 换最新 V7 主页与最新动画（400ms FADE_IN）；make PASS。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐
