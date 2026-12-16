@@ -55,10 +55,11 @@ static void axk_home_card_modal_open(uint32_t idx);
 #define AXK_HOME_DEMO_CONNECTED 1
 
 /* 顶部状态栏：高度向下扩到原提示栏下沿；提示栏与状态栏同区域并后绘（更高优先级）。 */
-#define AXK_HOME_STATUS_X       0
+#define AXK_HOME_STATUS_X       12
 #define AXK_HOME_STATUS_Y       0
-#define AXK_HOME_STATUS_W       460
+#define AXK_HOME_STATUS_W       436
 #define AXK_HOME_STATUS_H       62
+#define AXK_HOME_STATUS_RADIUS  12
 #define AXK_HOME_COLOR_BG      0x050505U
 #define AXK_HOME_COLOR_ACCENT  0x0C81EAU
 #define AXK_HOME_COLOR_TEXT    0xFEFEFEU
@@ -547,7 +548,7 @@ static void axk_home_alert_create(lv_obj_t *s)
 
         /* 提示栏：与状态栏同一位置/大小（整块顶部区域覆盖），后创建 → 显示优先级更高 */
         s_alert_box[k] = axk_home_box(s, AXK_HOME_STATUS_X, AXK_HOME_STATUS_Y,
-                                      AXK_HOME_STATUS_W, AXK_HOME_STATUS_H, 0,
+                                      AXK_HOME_STATUS_W, AXK_HOME_STATUS_H, AXK_HOME_STATUS_RADIUS,
                                       0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(s_alert_box[k], 0x1D2530U, 0U);
@@ -555,10 +556,11 @@ static void axk_home_alert_create(lv_obj_t *s)
         {
             lv_obj_t *icon = axk_home_pic(s_alert_box[k],
                                           (k == 0U) ? &axk_home_icon_fault_icon : &axk_home_icon_high_icon, 0, 0);
-            lv_obj_align(icon, LV_ALIGN_LEFT_MID, 8, 0);
+            lv_image_set_scale(icon, 180U);
+            lv_obj_align(icon, LV_ALIGN_LEFT_MID, 16, 0);
         }
         s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font16, 0, 0);
-        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, (k == 0U) ? 27 : 25, 0);
+        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, (k == 0U) ? 48 : 42, 0);
         s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font16, 0, 0);
         lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -10, 0);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_HIDDEN);
@@ -1178,34 +1180,38 @@ static void axk_home_header(lv_obj_t *s)
     lv_obj_t *wl;
     lv_obj_t *ul;
 
-    /* 状态栏加高到 62 后：logo / 胶囊按行高居中，图标放大（原 1.0 → 约 1.25 倍） */
-    logo = axk_home_pic(s, &axk_home_icon_logo, 15, 24);
-    lv_image_set_scale(logo, 320U);
+    /* 状态栏框：四周留 12px，描边不再被屏幕边缘裁掉 */
+    (void)axk_home_box(s, AXK_HOME_STATUS_X, AXK_HOME_STATUS_Y, AXK_HOME_STATUS_W, AXK_HOME_STATUS_H,
+                       AXK_HOME_STATUS_RADIUS, 0x070808U, LV_OPA_COVER, AXK_HOME_COLOR_LINE,
+                       LV_OPA_COVER, 1);
 
-    /* WiFi 胶囊：105x32（原 89x24），图标 18x13.4 → 约 22.5x16.8 */
-    wifi_pill = axk_home_box(s, 245, 15, 105, 32, 16, AXK_HOME_COLOR_BG, LV_OPA_COVER,
+    /* 状态栏内图标：放大到 1.5x，并向内缩进（logo 视觉左沿留 22px，右侧胶囊离状态栏边 10px） */
+    logo = axk_home_pic(s, &axk_home_icon_logo, 36, 24);
+    lv_image_set_scale(logo, 384U);
+
+    /* WiFi 胶囊 116x38：图标 18x13.4 → 27x20.1，文字右移，内部留白 10px */
+    wifi_pill = axk_home_box(s, 216, 12, 116, 38, 19, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                              AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(wifi_pill, 0x152131U, 0U);
     lv_obj_add_event_cb(wifi_pill, axk_home_wifi_click_cb, LV_EVENT_CLICKED, NULL);
-    icon = axk_home_pic(wifi_pill, &axk_home_icon_wifi, 9, 9);
-    lv_image_set_scale(icon, 320U);
+    icon = axk_home_pic(wifi_pill, &axk_home_icon_wifi, 10, 12);
+    lv_image_set_scale(icon, 384U);
     wl = axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 0, 0);
     lv_obj_set_style_text_letter_space(wl, -1, 0);
-    lv_obj_align(wl, LV_ALIGN_LEFT_MID, 34, 0);
-    /* 状态小圆点：右侧 7px，垂直居中 */
-    s_wifi_dot = axk_home_box(wifi_pill, 86, 10, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
+    lv_obj_align(wl, LV_ALIGN_LEFT_MID, 36, 0);
+    s_wifi_dot = axk_home_box(wifi_pill, 97, 13, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
-    /* USB 胶囊：93x32，图标 10.8x17.7 → 约 13x21.2 */
-    usb_pill = axk_home_box(s, 356, 15, 93, 32, 16, AXK_HOME_COLOR_BG, LV_OPA_COVER,
+    /* USB 胶囊 100x38：图标 10.8x17.7 → 16.2x26.5 */
+    usb_pill = axk_home_box(s, 338, 12, 100, 38, 19, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                             AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
-    icon = axk_home_pic(usb_pill, &axk_home_icon_usb, 10, 6);
-    lv_image_set_scale(icon, 300U);
+    icon = axk_home_pic(usb_pill, &axk_home_icon_usb, 10, 10);
+    lv_image_set_scale(icon, 384U);
     ul = axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 0, 0);
     lv_obj_set_style_text_letter_space(ul, -1, 0);
-    lv_obj_align(ul, LV_ALIGN_LEFT_MID, 29, 0);
-    s_usb_dot = axk_home_box(usb_pill, 74, 10, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
+    lv_obj_align(ul, LV_ALIGN_LEFT_MID, 28, 0);
+    s_usb_dot = axk_home_box(usb_pill, 81, 13, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
                              LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 }
 
