@@ -8,7 +8,7 @@
  *   - 顶栏：左上 16x16 图标框；右上 WiFi / USB 胶囊（各带图标 + 名称 + 蓝色数字）
  *   - 6 张舒展的宽卡片 2 列 x 3 行（213x102 左右）：左上编号、右上名称、大读数（正常态）、
  *     左下状态点+状态字、右下 3 段小条；待机态显示虚线边框 + 6 个预留位方格
- *   - 底部：左侧蓝色短条 + 收窄的 58px 时钟 09:41 + 30px 秒；右侧日期 / 星期
+ *   - 底部：收窄的 58px 时钟 09:41 + 30px 秒；右侧日期 / 星期（底部蓝条+分隔线已按用户要求删除）
  * 全部为 LVGL 原生控件（label/obj），边框/虚线/方格/点阵用 lv_draw_rect 原生绘制。
  * 1s 刷新：RTC 时间/日期/星期、WiFi 状态、DDCP 1.7#8 在位位图 → 正常(蓝)/待机(灰)/未知(黄)。
  */
@@ -501,8 +501,7 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
     base.shadow_width = 0;
     base.outline_width = 0;
 
-    /* 底部分隔细线 (46,379)-(447,379) 与 CH2 卡片下沿的横线 (252,136)（SVG #2a2a2a） */
-    axk_home_draw_rect(layer, &base, 46, 379, 402, 1, 0x2A2A2AU, 0);
+    /* CH2 卡片下沿的横线 (252,164)（SVG #2a2a2a）；底部蓝条与 y=379 分隔线按用户要求删除 */
     axk_home_draw_rect(layer, &base, 252, 164, 168, 1, 0x2A2A2AU, 0);
 
     /* 时钟冒号：SVG 实测上下两点 (84,405)-(91,412) / (84,422)-(91,428)，主题色 */
@@ -614,7 +613,7 @@ static void axk_home_header(lv_obj_t *s)
 }
 
 /**
- * @brief 底部：蓝色短条 + 收窄的 58px 时钟（逐字符槽位对位）+ 30px 秒 + 日期/星期
+ * @brief 底部：收窄的 58px 时钟（逐字符槽位对位）+ 30px 秒 + 日期/星期
  *        槽位中心取自 SVG 实测：0:32.5 9:63.5 :87.5 4:111.5 1:142.5
  */
 static void axk_home_bottom(lv_obj_t *s)
@@ -625,7 +624,6 @@ static void axk_home_bottom(lv_obj_t *s)
     static const int16_t sec_slot[2] = {161, 175};
     uint32_t i;
 
-    (void)axk_home_box(s, 11, 376, 34, 7, 3, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     for (i = 0; i < 4U; i++) {
         s_clock_digit[i] = axk_home_label(s, "0", AXK_HOME_COLOR_ACCENT, &axk_home_clock,
                                          clk_slot[i], 396);
