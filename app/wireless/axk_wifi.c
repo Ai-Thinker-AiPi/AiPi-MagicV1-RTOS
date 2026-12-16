@@ -334,6 +334,16 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
     return 0;
 }
 
+int32_t axk_wifi_get_ssid(char *buf, uint32_t len)
+{
+    if (buf == NULL || len == 0U) {
+        return -1;
+    }
+    (void)strncpy(buf, s_axk_wifi_ssid, len - 1U);
+    buf[len - 1U] = '\0';
+    return 0;
+}
+
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
 {
     if (connected != NULL) {

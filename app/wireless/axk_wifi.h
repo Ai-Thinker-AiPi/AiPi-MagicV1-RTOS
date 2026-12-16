@@ -31,6 +31,15 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel);
 
 /**
+ * @brief 读取当前尝试/已连接的 SSID（主页 WiFi 信息弹窗用）
+ *
+ * @param[out] buf 输出缓冲
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 成功；-1 参数错误
+ */
+int32_t axk_wifi_get_ssid(char *buf, uint32_t len);
+
+/**
  * @brief 开关 WiFi 省电（DTIM 模式）
  *
  * @param[in] on true=进入 PS（按 AP DTIM 周期唤醒），false=退出 PS
