@@ -68,6 +68,8 @@
 
 - **动画末尾等待续呼吸 + 全局按压反馈 + aipi-os beta-v0.0.34（2026-12-16，补丁 16）**：3300ms 后若自检未完成，logo/tagline 无缝续轻呼吸到主页门禁放行；所有可点控件统一 `axk_home_press_feedback`（底色/描边/scale 250），预览页同步 :active；aipi-os 升 tag beta-v0.0.34（ABI v1.5 0xd4e719c8 / DDCP v1.6.2 / working_current NC）。make ota PASS 50.84s ok bank=1；实机 S1–S8 PASS、home 正常、无 assert。
 
+- **异常汇总新增「不再显示」按钮（2026-12-16，补丁 17）**：底部「关闭」+「不再显示」两个 193×48 按钮；点「不再显示」关闭弹窗并隐藏异常/警告提示栏（本次上电有效，重启恢复）；补齐「不再显示」字形并重生成 font16/18；预览 8 张汇总截图与 :active/#alertMute 热区同步；make ota PASS 55.91s ok bank=0。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

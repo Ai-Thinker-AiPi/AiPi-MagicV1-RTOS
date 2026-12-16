@@ -133,6 +133,8 @@ static lv_obj_t *s_alert_box[2];
 static lv_obj_t *s_alert_text[2];
 static lv_obj_t *s_alert_more[2];
 static lv_timer_t *s_refresh_timer;
+/** @brief 异常汇总窗口「不再显示」：本次上电隐藏异常/警告提示栏（重启后恢复） */
+static uint8_t s_alert_muted;
 
 static lv_obj_t *s_clock_digit[4];
 static lv_obj_t *s_sec_digit[2];
@@ -261,6 +263,25 @@ static void axk_home_alert_modal_close(lv_event_t *e)
 }
 
 /**
+ * @brief 点击异常汇总「不再显示」：关闭弹窗并在本次上电隐藏提示栏
+ */
+static void axk_home_alert_dont_show_cb(lv_event_t *e)
+{
+    lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
+
+    s_alert_muted = 1U;
+    if (m != NULL) {
+        lv_obj_delete(m);
+    }
+    if (s_alert_modal == m) {
+        s_alert_modal = NULL;
+    }
+    lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+    AXK_LOGI("[ui] alert summary muted (hide alert bar until reboot)");
+}
+
+/**
  * @brief 点击提示栏：打开设备状态详情弹窗
  */
 static void axk_home_alert_row_click_cb(lv_event_t *e)
@@ -276,13 +297,14 @@ static void axk_home_alert_row_click_cb(lv_event_t *e)
  *
  * 标题 + 「N 项异常」计数 + 副标题；行按 故障(红) → 偏高(黄) → 未插入/未知(灰) 排序；
  * 每行：左侧色条、CHx·名称 + 状态 tag、原因/更新时间、右值 + 单位 + ›；点行进入卡片详情。
- * 底部只有「关闭」按钮。
+ * 底部两个按钮：「关闭」+「不再显示」（本次上电隐藏提示栏，重启恢复）。
  */
 static void axk_home_alert_click_cb(lv_event_t *e)
 {
     lv_obj_t *mask;
     lv_obj_t *panel;
     lv_obj_t *close_btn;
+    lv_obj_t *dont_btn;
     lv_obj_t *badge;
     uint32_t order[6];
     uint32_t n = 0U;
@@ -434,13 +456,21 @@ static void axk_home_alert_click_cb(lv_event_t *e)
         (void)axk_home_label(panel, "当前没有异常或警告", 0x888888U, &axk_home_font16, 18, 54);
     }
 
-    close_btn = axk_home_box(panel, 18, panel_h - 66, 132, 48, 10, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
+    close_btn = axk_home_box(panel, 18, panel_h - 66, 193, 48, 10, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
     lv_obj_add_flag(close_btn, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(close_btn, 0x232D3AU, 0x52637AU);
     lv_obj_add_event_cb(close_btn, axk_home_alert_modal_close, LV_EVENT_CLICKED, mask);
     {
         lv_obj_t *cl = axk_home_label(close_btn, "关闭", 0xE9EDF2U, &axk_home_font16, 0, 0);
         lv_obj_center(cl);
+    }
+    dont_btn = axk_home_box(panel, 220, panel_h - 66, 193, 48, 10, 0x0F1A26, LV_OPA_COVER, 0x2E5A88, LV_OPA_COVER, 1);
+    lv_obj_add_flag(dont_btn, LV_OBJ_FLAG_CLICKABLE);
+    axk_home_press_feedback(dont_btn, 0x18365AU, 0x5AA9FFU);
+    lv_obj_add_event_cb(dont_btn, axk_home_alert_dont_show_cb, LV_EVENT_CLICKED, mask);
+    {
+        lv_obj_t *dl = axk_home_label(dont_btn, "不再显示", 0x5AA9FFU, &axk_home_font16, 0, 0);
+        lv_obj_center(dl);
     }
     AXK_LOGI("[ui] alert summary open n=%u", (unsigned)n);
 }
@@ -456,6 +486,12 @@ static void axk_home_alert_update(void)
     uint32_t ia = 0U;
     uint32_t iw = 0U;
     char buf[96];
+
+    if (s_alert_muted != 0U) {
+        lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
 
     for (i = 0; i < 6U; i++) {
         if (s_card_state[i] == AXK_HOME_PORT_ABNORMAL) {
@@ -1390,6 +1426,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_last_ddcp_ok = -1;
     s_last_mask = -1;
     s_refresh_count = 0U;
+    s_alert_muted = 0U;
 
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s, 460, 460);

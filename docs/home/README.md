@@ -342,3 +342,14 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
   `working_current_nc`，sizeof 仍 98）。全量重编后启动日志 `abi core=0xd4e719c8 local=0xd4e719c8`，S1–S8 PASS。
 - 验证：`make` PASS；`make ota` PASS（50.84s，ok bank=1）；实机 `17:00:16.544` splash →
   `17:00:20.029` main → `17:00:20.761` S1–S8 done → `17:00:20.974` show home；无 assert；WiFi 最终 online。
+
+
+## 2026-12-16（补丁 17）：异常汇总窗口新增「不再显示」按钮
+
+- `app/ui/axk_home_ui.c` 异常汇总底部改为两个等宽 48px 按钮：左「关闭」(193px)，右「不再显示」(193px，蓝色主操作)。
+- 新增 `axk_home_alert_dont_show_cb`：点按后关闭弹窗、置 `s_alert_muted`、立即隐藏 `s_alert_box[0/1]`；
+  之后 `axk_home_alert_update()` 开头会直接隐藏两条提示栏，刷新不会再把提示栏显示回来。
+  `s_alert_muted` 在 `axk_home_ui_create()` 时清零，即本次上电有效、重启/重建主页后恢复。
+- 字库 `SYMS` 补「不再显示」四个字，重新生成 font16/18；`home-preview` 8 张异常汇总弹窗截图已用新模板重生成；
+  `v7_review.html` 增加 `#alertMute` 热区：点后 `state.muted=true` 并用 #mutedMask 盖住提示栏，重置按钮恢复；Headless Chrome 回归通过。
+- 验证：`make` PASS；`make ota` PASS（55.91s，ok bank=0）；实机启动正常。
