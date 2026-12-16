@@ -42,6 +42,8 @@
 
 - **WiFi/USB 状态圆点（2026-12-16 晚，补丁 3）**：顶栏的数字改回设计稿的状态圆点（12×12，位置按 SVG 实测）；连接=主题蓝 #0c81ea、断开=灰 #c0c0bf。USB 用 `axk_usb_cdc_ready()`，WiFi 用 `axk_wifi_get_status()`；每秒刷新并打日志。模拟正常设备预览 `docs/home/ui_v7_emulator.png` 已更新；同步 DDCP 文档到 Power v0.2.6 / DDCP v1.6.0（+ v1.7 working_current 未入制品的备注）；实机 OTA PASS。
 
+- **真机模拟连接态演示（2026-12-16 晚，补丁 4）**：`axk_home_ui.c` 顶部 `#define AXK_HOME_DEMO_CONNECTED 1`，真机固定 CH1–CH3 在位正常（mask 0x07/over 0/health 0x1C），CH4–CH6 未插入；演示用，改 0 后恢复真实 DDCP。实机日志 `home DEMO connected simulation ON`、`home ports ready=1 ok=1 mask=0x07 over=0x00 health=0x1c`；OTA PASS。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

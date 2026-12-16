@@ -36,6 +36,10 @@ extern const lv_image_dsc_t axk_home_icon_wifi;
 extern const lv_image_dsc_t axk_home_icon_usb;
 extern const lv_image_dsc_t axk_home_icon_logo;
 
+/* 演示用开关：1 = 真机强制「模拟连接」态（CH1–CH3 在位且正常；CH4–CH6 未插入；不依赖真实负载）
+ *              0 = 正常按 DDCP 实时数据为准。演示完改回 0 重新烧录即可恢复。 */
+#define AXK_HOME_DEMO_CONNECTED 1
+
 #define AXK_HOME_COLOR_BG      0x050505U
 #define AXK_HOME_COLOR_ACCENT  0x0C81EAU
 #define AXK_HOME_COLOR_TEXT    0xFEFEFEU
@@ -704,6 +708,17 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             }
         }
     }
+#if AXK_HOME_DEMO_CONNECTED
+    /* 真机演示：固定 CH1–CH3 在位且健康（无满轨、无 U13 故障），CH4–CH6 未插入 */
+    ddcp_ok = 1;
+    mask = 0x07;
+    over_mask = 0;
+    health = 0x1C;
+    ready = 1U;
+    if (s_refresh_count == 1U) {
+        AXK_LOGI("[ui] home DEMO connected simulation ON (CH1-CH3 normal)");
+    }
+#endif
     s_last_ddcp_ok = ddcp_ok;
     s_last_mask = mask;
     {

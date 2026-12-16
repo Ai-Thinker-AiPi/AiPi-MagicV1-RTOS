@@ -153,3 +153,14 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   待新制品发布再依赖升级；`docs/link-log.md` 补 R60；`app/link/axk_link_app.h` 注释版本更新。
 - 实机：`make ota` PASS（ok bank=1，41.04s）；串口 `[ui] home usb connected` → `[ui] home wifi connected`，
   `home ports ready=1 ok=1 mask=0x00 over=0x00 health=0x1c`。
+
+
+## 2026-12-16 晚（补丁 4）：真机模拟连接态（演示用）
+
+- `app/ui/axk_home_ui.c` 顶部加演示开关：`#define AXK_HOME_DEMO_CONNECTED 1`
+  - 为 1 时：真机固定 `mask=0x07`（CH1–CH3 在位且正常）、`over=0x00`、`health=0x1c`，不依赖真实负载；
+    页面按正常逻辑渲染：WiFi/USB 蓝点、CH1–CH3 蓝色「正常」+ 大读数、CH4–CH6 灰色「未插入」。
+  - 为 0 时：恢复按 DDCP 实时数据渲染（正式版本）。
+- 实机日志（12:46）：`[ui] home DEMO connected simulation ON (CH1-CH3 normal)`、
+  `[ui] home ports ready=1 ok=1 mask=0x07 over=0x00 health=0x1c`、`[ui] home usb connected`、`[ui] home wifi connected`。
+- `make ota` PASS（ok bank=0，31.32s）。演示完成后把宏改回 0、重新 `make ota` 即可。
