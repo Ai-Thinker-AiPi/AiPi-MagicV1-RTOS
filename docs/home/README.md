@@ -325,3 +325,20 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
   保留重播/播放/拖动/模拟自检失败；headless Chrome t=150ms 抓到 logo opacity 0.306、tagline opacity 0
   （证明文字确实落后）。（此文件仅 home-preview，不在产品仓）
 - 验证：`make` PASS；`make ota` PASS（见下一行）；实机串口启动日志正常。
+
+
+## 2026-12-16（补丁 16）：开机动画末尾等待期续呼吸 + 全局按压反馈 + aipi-os beta-v0.0.34
+
+- **动画末尾静止空档**：实测 3300ms 主时间轴结束时 osboot 自检还没完（main 约 +3.48s、S1–S8 到 +4.0s、首次 show home 约 +4.21s）。
+  `axk_ui_splash_done_cb` 在主时间轴走完后如果 `s_boot_checked == 0`，立即给 logo/tagline 启动无限轻呼吸
+  （255↔217，650ms 往返，ease-in-out），直到 `axk_ui_gate_timer_cb` 放行主页前 `axk_ui_wait_breath_stop()` 停止并恢复 opa=255。
+  主时间轴本身不变；3300ms 之后约 0.9s 的冻住等待变成连续呼吸，自检完成即 400ms 淡入主页。
+- **全局按压反馈**：新增 `axk_home_press_feedback(o, bg, border)`（按下底色+不透明度、描边色、`transform_scale 250` 轻缩），
+  所有可点控件统一调用：六张卡片、提示栏、异常汇总行、异常汇总关闭、WiFi 胶囊、WiFi 弹窗关闭、卡片详情
+  关闭/查看历史/重新检测。整屏 mask 与 panel 是"点空白关闭"的底板，不当作按钮。
+  `home-preview/v7_review.html` 同步加 `.hotspot:active` / `#resetBtn:active` 的按下态。
+- **同步 aipi-os**：`libs/aipi-os` submodule `beta-v0.0.33` → `beta-v0.0.34`
+  （ABI v1.5 `0xd4e719c8`，DDCP v1.6.2，`working_current` 支持 `"NC"`；`axk_ddcp_tool_t` 尾部追加
+  `working_current_nc`，sizeof 仍 98）。全量重编后启动日志 `abi core=0xd4e719c8 local=0xd4e719c8`，S1–S8 PASS。
+- 验证：`make` PASS；`make ota` PASS（50.84s，ok bank=1）；实机 `17:00:16.544` splash →
+  `17:00:20.029` main → `17:00:20.761` S1–S8 done → `17:00:20.974` show home；无 assert；WiFi 最终 online。

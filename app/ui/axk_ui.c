@@ -37,11 +37,23 @@ static uint8_t s_boot_checked;
 static uint8_t s_boot_ok;
 static uint8_t s_home_entered;
 static lv_timer_t *s_gate_timer;
+/** @brief 自检未完成时继续“呼吸”的对象与状态（避免 3300ms 动画结束后画面冻住） */
+static lv_obj_t *s_splash_logo;
+static lv_obj_t *s_splash_tagline;
+static uint8_t s_axk_wait_breathing;
+
+static void axk_ui_set_opa(void *var, int32_t value);
+static void axk_ui_wait_breath_start(void);
+static void axk_ui_wait_breath_stop(void);
 
 static void axk_ui_splash_done_cb(lv_anim_t *a)
 {
     (void)a;
     s_splash_done = 1U;
+    if (s_boot_checked == 0U) {
+        /* 3300ms 主时间轴已走完但 osboot 自检还在跑：直接续上轻呼吸，不要停住等。 */
+        axk_ui_wait_breath_start();
+    }
 }
 
 /**
@@ -61,6 +73,7 @@ static void axk_ui_gate_timer_cb(lv_timer_t *t)
     }
     s_home_entered = 1U;
     if (s_boot_ok == 0U) {
+        axk_ui_wait_breath_stop();
         AXK_LOGE("[ui] boot selftest failed -> stay on splash");
         return;
     }
@@ -68,6 +81,7 @@ static void axk_ui_gate_timer_cb(lv_timer_t *t)
         lv_timer_delete(s_gate_timer);
         s_gate_timer = NULL;
     }
+    axk_ui_wait_breath_stop();
     axk_ui_show_home(AXK_HOME_VARIANT_V4B);
 }
 
@@ -81,6 +95,67 @@ static void axk_ui_gate_timer_cb(lv_timer_t *t)
 static void axk_ui_set_opa(void *var, int32_t value)
 {
     lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
+}
+
+/**
+ * @brief 给单个对象启动无限呼吸（255↔217，650ms 来回），衔接 3300ms 主时间轴
+ *
+ * @param[in] target 目标对象（logo/tagline）
+ * @return void
+ */
+static void axk_ui_wait_breath_one(lv_obj_t *target)
+{
+    lv_anim_t a;
+
+    if (target == NULL) {
+        return;
+    }
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, target);
+    lv_anim_set_exec_cb(&a, axk_ui_set_opa);
+    lv_anim_set_values(&a, 255, 217);
+    lv_anim_set_duration(&a, 650U);
+    lv_anim_set_reverse_duration(&a, 650U);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    (void)lv_anim_start(&a);
+}
+
+/**
+ * @brief 主时间轴结束后若自检没完成，继续轻呼吸直到门禁放行
+ *
+ * @return void
+ * @note 不改变 3300ms 主时间轴；只是消除其后约 0.9s 的静止空档。
+ */
+static void axk_ui_wait_breath_start(void)
+{
+    if ((s_axk_wait_breathing != 0U) || (s_splash_logo == NULL) || (s_splash_tagline == NULL)) {
+        return;
+    }
+    s_axk_wait_breathing = 1U;
+    axk_ui_wait_breath_one(s_splash_logo);
+    axk_ui_wait_breath_one(s_splash_tagline);
+}
+
+/**
+ * @brief 停止等待呼吸并恢复完全不透明，随后才能切主页
+ *
+ * @return void
+ */
+static void axk_ui_wait_breath_stop(void)
+{
+    if (s_axk_wait_breathing == 0U) {
+        return;
+    }
+    if (s_splash_logo != NULL) {
+        (void)lv_anim_delete(s_splash_logo, axk_ui_set_opa);
+        lv_obj_set_style_opa(s_splash_logo, LV_OPA_COVER, 0);
+    }
+    if (s_splash_tagline != NULL) {
+        (void)lv_anim_delete(s_splash_tagline, axk_ui_set_opa);
+        lv_obj_set_style_opa(s_splash_tagline, LV_OPA_COVER, 0);
+    }
+    s_axk_wait_breathing = 0U;
 }
 
 /**
@@ -252,6 +327,8 @@ int32_t axk_ui_init(void)
     lv_obj_set_style_transform_pivot_x(tagline, AXK_UI_SCREEN_W / 2, 0);
     lv_obj_set_style_transform_pivot_y(tagline, lv_obj_get_height(tagline) / 2, 0);
     lv_obj_set_style_transform_scale(tagline, 235, 0);
+    s_splash_logo = logo;
+    s_splash_tagline = tagline;
 
     /* logo：不透明度整段 0~3300 ms（淡入 + 轻呼吸）。同 var+exec 只能有一个动画，
      * 因此是单条时间轴回调；上移/缩放仍按 0~900 ms 各一条动画。 */
@@ -270,6 +347,7 @@ int32_t axk_ui_init(void)
         }
         s_splash_done = 0U;
         s_home_entered = 0U;
+        s_axk_wait_breathing = 0U;
         s_gate_timer = lv_timer_create(axk_ui_gate_timer_cb, 100U, NULL);
     }
     AXK_LOGI("[ui] boot splash started (3300 ms timeline)");

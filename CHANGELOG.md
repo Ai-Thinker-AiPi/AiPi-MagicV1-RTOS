@@ -66,6 +66,8 @@
 
 - **开机文字动画延迟 300ms + flow_preview 最新 V7（2026-12-16，补丁 15）**：axk_ui.c 新增 AXK_UI_TEXT_DELAY_MS 300 / axk_ui_text_opa_timeline；文字 300~1200ms 淡入，2000~3300ms 与 logo 同步呼吸；home-preview/flow_preview.html 换最新 V7 主页与最新动画（400ms FADE_IN）；make PASS。
 
+- **动画末尾等待续呼吸 + 全局按压反馈 + aipi-os beta-v0.0.34（2026-12-16，补丁 16）**：3300ms 后若自检未完成，logo/tagline 无缝续轻呼吸到主页门禁放行；所有可点控件统一 `axk_home_press_feedback`（底色/描边/scale 250），预览页同步 :active；aipi-os 升 tag beta-v0.0.34（ABI v1.5 0xd4e719c8 / DDCP v1.6.2 / working_current NC）。make ota PASS 50.84s ok bank=1；实机 S1–S8 PASS、home 正常、无 assert。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

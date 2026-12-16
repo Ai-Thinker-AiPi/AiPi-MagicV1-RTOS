@@ -206,6 +206,27 @@ static lv_obj_t *axk_home_label(lv_obj_t *parent, const char *text, uint32_t col
     return l;
 }
 
+/**
+ * @brief 可点击控件统一按下反馈：更亮底色/描边 + 轻微缩小
+ *
+ * @param[in] o      可点击控件
+ * @param[in] bg     按下时的底色
+ * @param[in] border 按下时的描边色；0 表示不覆盖原描边
+ * @return void
+ * @note 所有按钮/卡片/行/提示栏统一走这里，保证 global 按压反馈一致。
+ */
+static void axk_home_press_feedback(lv_obj_t *o, uint32_t bg, uint32_t border)
+{
+    lv_obj_set_style_bg_color(o, lv_color_hex(bg), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
+    if (border != 0U) {
+        lv_obj_set_style_border_color(o, lv_color_hex(border), LV_STATE_PRESSED);
+    }
+    lv_obj_set_style_transform_scale(o, 250, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_pivot_x(o, lv_pct(50), 0);
+    lv_obj_set_style_transform_pivot_y(o, lv_pct(50), 0);
+}
+
 static void axk_home_modal_close(lv_event_t *e)
 {
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
@@ -372,7 +393,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
 
         row = axk_home_box(panel, 18, y, 396, 52, 12, rowbg, LV_OPA_COVER, rowborder, LV_OPA_COVER, 1);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(row, lv_color_hex(0x1C2430U), LV_STATE_PRESSED);
+        axk_home_press_feedback(row, 0x1C2430U, 0U);
         lv_obj_add_event_cb(row, axk_home_alert_row_click_cb, LV_EVENT_CLICKED,
                             (void *)(uintptr_t)order[k]);
         (void)axk_home_box(row, 0, 8, 4, 36, 2, accent, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -415,8 +436,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
 
     close_btn = axk_home_box(panel, 18, panel_h - 66, 132, 48, 10, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
     lv_obj_add_flag(close_btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(close_btn, lv_color_hex(0x232D3AU), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(close_btn, lv_color_hex(0x52637AU), LV_STATE_PRESSED);
+    axk_home_press_feedback(close_btn, 0x232D3AU, 0x52637AU);
     lv_obj_add_event_cb(close_btn, axk_home_alert_modal_close, LV_EVENT_CLICKED, mask);
     {
         lv_obj_t *cl = axk_home_label(close_btn, "关闭", 0xE9EDF2U, &axk_home_font16, 0, 0);
@@ -485,7 +505,7 @@ static void axk_home_alert_create(lv_obj_t *s)
 
         s_alert_box[k] = axk_home_box(s, 12, 36, 436, 24, 4, 0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(s_alert_box[k], lv_color_hex(0x1D2530U), LV_STATE_PRESSED);
+        axk_home_press_feedback(s_alert_box[k], 0x1D2530U, 0U);
         lv_obj_add_event_cb(s_alert_box[k], axk_home_alert_click_cb, LV_EVENT_CLICKED, NULL);
         {
             lv_obj_t *icon = axk_home_pic(s_alert_box[k],
@@ -542,7 +562,7 @@ static void axk_home_wifi_modal_open(void)
 
     close_btn = axk_home_box(panel, 292, 12, 50, 28, 8, 0x222222, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(close_btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(close_btn, lv_color_hex(0x3A4656U), LV_STATE_PRESSED);
+    axk_home_press_feedback(close_btn, 0x3A4656U, 0U);
     lv_obj_add_event_cb(close_btn, axk_home_modal_close, LV_EVENT_CLICKED, mask);
     (void)axk_home_label(close_btn, "关闭", 0xD0D0D0, &axk_home_font16, 14, 5);
 
@@ -591,8 +611,8 @@ static void axk_home_card_modal_button(lv_obj_t *panel, int32_t x, int32_t w,
     lv_obj_t *label;
 
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(primary ? 0x18365AU : 0x232D3AU), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(btn, lv_color_hex(primary ? 0x5AA9FFU : 0x52637AU), LV_STATE_PRESSED);
+    axk_home_press_feedback(btn, primary ? 0x18365AU : 0x232D3AU,
+                            primary ? 0x5AA9FFU : 0x52637AU);
     if (close_mask != NULL) {
         lv_obj_add_event_cb(btn, axk_home_card_modal_close, LV_EVENT_CLICKED, close_mask);
     } else {
@@ -935,7 +955,7 @@ static void axk_home_header(lv_obj_t *s)
     wifi_pill = axk_home_box(s, 271, 5, 89, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                              AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(wifi_pill, lv_color_hex(0x152131U), LV_STATE_PRESSED);
+    axk_home_press_feedback(wifi_pill, 0x152131U, 0U);
     lv_obj_add_event_cb(wifi_pill, axk_home_wifi_click_cb, LV_EVENT_CLICKED, NULL);
     (void)axk_home_pic(wifi_pill, &axk_home_icon_wifi, 7, 3);
     {
@@ -1115,8 +1135,7 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
     card = axk_home_box(s, x, y, 213, h, 10, AXK_HOME_COLOR_BG, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(card, axk_home_card_click_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)(idx + 1U));
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x101820), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, LV_STATE_PRESSED);
+    axk_home_press_feedback(card, 0x101820U, 0U);
     s_card[idx] = card;
 
     s_card_accent[idx] = axk_home_box(card, 0, 3, 8, h - 5, 3, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
