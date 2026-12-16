@@ -40,6 +40,8 @@
 #define AXK_ORIENT_SWITCH_RATIO 2
 /** @brief 方向诊断日志周期（毫秒）：定期打印 IMU 方向与当前屏幕旋转方向（调映射用） */
 #define AXK_ORIENT_LOG_MS 500U
+/** @brief 周期性 IMU 方向日志开关（0 = 关掉，代码保留；改 1 即可恢复） */
+#define AXK_ORIENT_IMU_LOG_ENABLE 0
 /** @brief 候选无效哨兵 */
 #define AXK_ORIENT_CAND_NONE 0xFFU
 
@@ -232,7 +234,8 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     s_orient_prev_valid = 1U;
 
     /* 诊断日志：IMU 方向（axk_imu_direction 的 +X/-Y/...）与当前屏幕旋转方向（角度/quarter） */
-    if ((uint32_t)(lv_tick_get() - s_orient_last_log_ms) >= AXK_ORIENT_LOG_MS) {
+    if ((AXK_ORIENT_IMU_LOG_ENABLE != 0) &&
+        ((uint32_t)(lv_tick_get() - s_orient_last_log_ms) >= AXK_ORIENT_LOG_MS)) {
         s_orient_last_log_ms = lv_tick_get();
         AXK_LOGI("[orient] imu x=%d y=%d z=%d dir=%s | screen angle=%u quarter=%u auto=%s",
                  (int)x, (int)y, (int)z, axk_imu_direction(x, y, z),
