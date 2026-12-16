@@ -89,7 +89,8 @@ static void axk_wifi_task(void *arg)
 {
     (void)arg;
 
-    vTaskDelay(pdMS_TO_TICKS(6000)); /* 等 rfparam + mgmr 初始化完成 */
+    /* 无线 SYSINIT 已在 main 之前完成（wifi_mgmr_is_ready 已确认），无需再等 6 s */
+    vTaskDelay(pdMS_TO_TICKS(100));
     AXK_LOGI("[wifi] mgmr state=%d", wifi_mgmr_state_get());
 
     if ((s_axk_wifi_ssid_24g[0] == '\0') && (s_axk_wifi_ssid_5g[0] == '\0')) {

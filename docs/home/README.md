@@ -203,3 +203,28 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   放置仍为 (12,9)。模拟器实测亮色 bbox `(12,9)-(69,22)`，58×14。
 - `axk_home_icons.c` 的 `axk_home_icon_logo` 已换成白色填充版位图（58×14）；其余图标/UI 未动。
 - 实机 `make ota` PASS（ok bank=1，42.07s）；串口 DEMO 连接态正常（mask=0x07，`home usb connected` 等）。
+
+
+## 2026-12-16 晚（补丁 8）：上电 → 开机动画 < 1 s（显示提前，WiFi 后移）
+
+原顺序：SDK 的 wireless SYSINIT（rfparam/modem/WiFi，日志 0.37→2.94 s）在 main 之前同步执行，
+main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
+
+改动（`app/main.c`、`app/wireless/axk_wifi.c`）：
+
+- `app/main.c` 新增早显示 SYSINIT：`SYSINIT(axk_display_first, SI_SUB_EVENTS, SI_ORDER_LAST, ...)`，
+  在 `SI_SUB_WIRELESS` 之前创建显示任务并等它完成（`s_axk_display_started/done`）。WiFi/无线 SYSINIT
+  随后才继续；`run_os_boot_task` 里不再重复创建显示任务（已有 started 标志时跳过）。
+- 显示任务内部重排（把非首帧项后移）：LCD → LVGL init → **axk_ui_init（splash）** → backlight →
+  lvgl_task_start → rtc_probe/imu_probe/orient_start → touch_init → 其余 DDCP/Diag/LED。
+  原顺序里 touch init 约 311 ms，现在在 splash 之后。加 `[boot-t]` 毫秒时间戳日志。
+- `axk_wifi.c`：原 `vTaskDelay(6000)`（等 rfparam+mgmr）改为 100 ms——无线 SYSINIT 已保证
+  mgmr ready 后才进 main。
+- 实测（RTS 复位释放 → `[ui] boot splash started`）：
+  - 改前：3.695 / 3.687 / 3.700 s，平均 3.69 s
+  - 改后：**0.825 s**（13:56:20.389→13:56:21.214）、**0.811 s**（13:58:29.196→13:58:30.007）
+  - 分段（bflb_mtimer_get_time_ms，相对显示任务起点 38 ms）：lcd +442 → lvgl +447 → ui +451 →
+    backlight +452 → lvgl task +469 → rtc+imu +594 → touch +1004 ms。
+  - WiFi 连接完成：13:58:29.196→13:58:41.909 = 12.71 s（改前 ~18.8 s）；splash 于 0.81 s 开始，
+    WiFi 的 SYSINIT（~2.8 s）在动画期间继续跑。
+- `make ota` PASS（ok bank=1，34.66 s）。

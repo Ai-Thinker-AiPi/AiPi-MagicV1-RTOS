@@ -50,6 +50,8 @@
 
 - **aipi logo 改白色填充版（2026-12-16 晚，补丁 7）**：`资源 3.svg`（fill:#fff, viewBox 772.77×185.25）按高 14 渲染成 58×14 白色填充位图，bbox (12,9)-(69,22)，替换描边版；无其他 UI 改动；实机 OTA PASS（42.07s, ok bank=1）。
 
+- **开机首帧 <1s（2026-12-16 晚，补丁 8）**：main.c 新增 SI_SUB_EVENTS/LAST 的早显示 SYSINIT （在无线 SYSINIT 前跑显示初始化并等完成）；显示任务重排：LCD→LVGL→splash→backlight→lvgl task→rtc/imu/touch；axk_wifi 的 6000ms 初始等待改 100ms。实测 RTS 释放→splash 3.695s→0.825/0.811s；WiFi 连接 18.8s→12.7s；加 [boot-t] 毫秒日志；make ota PASS（34.66s, ok bank=1）。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

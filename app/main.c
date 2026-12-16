@@ -27,6 +27,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "sysinit.h"
 
 #include "axk/common/axk_abi.h"
 #include "ddcp/axk_ddcp_app.h"
@@ -59,6 +60,10 @@ int32_t axk_ch9438_cli_start(void);
 #define AXK_BOARD_NAME "AiPi-MagicV1 (BL618DG)"
 
 static volatile uint32_t s_axk_timer_hits;
+
+/** @brief 提前显示初始化（早于无线 SYSINIT）的状态：已启动 / 已完成 */
+static volatile uint8_t s_axk_display_started;
+static volatile uint8_t s_axk_display_done;
 
 extern int axk_osal_selftest_run(void);
 
@@ -166,24 +171,54 @@ static void axk_display_init_task(void *arg)
 
     (void)arg;
 
+    uint32_t t_boot = bflb_mtimer_get_time_ms();
+    AXK_LOGI("[boot-t] display task start %u", (unsigned)t_boot);
+
     lcd_ret = axk_lcd_display_init();
+    AXK_LOGI("[boot-t] lcd done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
     AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
 
     if (lcd_ret != 0) {
         AXK_LOGE("[lcd] init failed, display disabled");
+        s_axk_display_done = 1U;
         vTaskDelete(NULL);
         return;
     }
 
-    /* 面板上电完成后再探测 I2C1 上的外设（RTC/IMU 的供电与上拉来自开关 3V3） */
-    (void)axk_rtc_probe();
-    (void)axk_imu_probe();
-
-    /* === UI 关键路径（优先）：最先出画面，其它运行时/外设初始化排在后面 === */
+    /* === UI 关键路径（优先）：先 LCD → LVGL → 开机动画；触摸/RTC/IMU 挪到首帧之后 === */
     if (axk_lcd_lvgl_init() != 0) {
         AXK_LOGE("[lvgl] port init failed");
+        s_axk_display_done = 1U;
         vTaskDelete(NULL);
         return;
+    }
+    AXK_LOGI("[boot-t] lvgl init done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+
+    if (axk_ui_init() != 0) {
+        AXK_LOGE("[ui] init failed");
+        s_axk_display_done = 1U;
+        vTaskDelete(NULL);
+        return;
+    }
+    AXK_LOGI("[boot-t] ui init done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+
+    /* 亮度定时器要在 LVGL 初始化之后创建（依赖 lv_timer）；先点亮背光 */
+    (void)axk_backlight_start();
+    AXK_LOGI("[boot-t] backlight done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+
+    if (axk_lcd_lvgl_task_start() != 0) {
+        AXK_LOGE("[lvgl] task start failed");
+    }
+    AXK_LOGI("[boot-t] lvgl task start +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+
+    /* 首帧渲染已开始（开机动画）：以下都不再阻塞开机动画（触摸 init 实测约 300 ms） */
+    (void)axk_rtc_probe();
+    (void)axk_imu_probe();
+    AXK_LOGI("[boot-t] rtc+imu done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+
+    /* 屏幕方向自适应：SC7A20 重力方向 → 90° 步进旋转（rot 命令可启停/手动设置） */
+    if (axk_orient_start() != 0) {
+        AXK_LOGW("[orient] auto-rotate start failed");
     }
 
     /* 触摸：TP_VDD 由面板 FPC 供电，必须在上电之后初始化 */
@@ -195,24 +230,7 @@ static void axk_display_init_task(void *arg)
             (void)axk_touch_lvgl_init();
         }
     }
-
-    /* 亮度定时器要在 LVGL 初始化之后创建（依赖 lv_timer） */
-    (void)axk_backlight_start();
-
-    if (axk_ui_init() != 0) {
-        AXK_LOGE("[ui] init failed");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    /* 屏幕方向自适应：SC7A20 重力方向 → 90° 步进旋转（rot 命令可启停/手动设置） */
-    if (axk_orient_start() != 0) {
-        AXK_LOGW("[orient] auto-rotate start failed");
-    }
-
-    if (axk_lcd_lvgl_task_start() != 0) {
-        AXK_LOGE("[lvgl] task start failed");
-    }
+    AXK_LOGI("[boot-t] touch done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
 
     /* === UI 已开始渲染：其余运行时/外设初始化（不再阻塞首帧） === */
 
@@ -242,8 +260,39 @@ static void axk_display_init_task(void *arg)
     }
 
     AXK_LOGI("[init] display chain ready (stack=%u B)", (unsigned)AXK_DISPLAY_INIT_STACK_BYTES);
+    s_axk_display_done = 1U;
     vTaskDelete(NULL);
 }
+
+
+/**
+ * @brief 上电后尽早启动显示初始化（早于 WiFi/无线 SYSINIT）
+ *
+ * @param[in] arg 未使用
+ * @return void
+ * @note 在 SYSINIT 的 EVENTS 阶段末（SI_SUB_WIRELESS 之前）运行：创建显示任务并等它完成
+ *       （此时开机动画已经开始）。之后 SDK 的 WiFi 后端才在同一个 SYSINIT 任务里初始化，
+ *       不再挡在开机动画之前。WiFi 在另一个核上跑，不和显示渲染抢同一个 CPU 核。
+ */
+static void axk_display_early_sysinit(const void *arg)
+{
+    (void)arg;
+
+    if (s_axk_display_started == 0U) {
+        s_axk_display_started = 1U;
+        if (xTaskCreate(axk_display_init_task, "axk_disp",
+                        AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
+                        AXK_DISPLAY_INIT_PRIO, NULL) != pdPASS) {
+            AXK_LOGE("[init] display init task create failed (early sysinit)");
+            return;
+        }
+    }
+
+    while (s_axk_display_done == 0U) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+SYSINIT(axk_display_first, SI_SUB_EVENTS, SI_ORDER_LAST, axk_display_early_sysinit, NULL);
 
 /**
  * @brief OS 启动任务：验证调度器与 OSAL 四条主路径
@@ -265,9 +314,12 @@ static int32_t run_os_boot_task(void *arg)
 
     /* UI 优先：先创建显示初始化任务（优先级 29 > osboot 的 10）。xTaskCreate 后立即抢占 osboot，
      * 让屏幕尽早出画面；显示任务结束（vTaskDelete）后 osboot 继续 aipi-os 自检与其它外设初始化/自检。 */
-    if (xTaskCreate(axk_display_init_task, "axk_disp", AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
-                    AXK_DISPLAY_INIT_PRIO, NULL) != pdPASS) {
-        AXK_LOGE("[init] display init task create failed");
+    if (s_axk_display_started == 0U) {
+        if (xTaskCreate(axk_display_init_task, "axk_disp",
+                        AXK_DISPLAY_INIT_STACK_BYTES / sizeof(StackType_t), NULL,
+                        AXK_DISPLAY_INIT_PRIO, NULL) != pdPASS) {
+            AXK_LOGE("[init] display init task create failed");
+        }
     }
 
     /* aipi-os 启动自检（ABI + 内置 VM 小程序）移到 UI 任务之后：先出画面，再验 OS。 */
