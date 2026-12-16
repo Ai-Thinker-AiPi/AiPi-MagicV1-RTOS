@@ -252,3 +252,13 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
   ddcp_boot_task 监督等待改 sem_take(1000ms) + s_ready==0 兜底，并排空旧信号。
 - 验证：SDL 模拟图 `ui_v7_emulator.png`（含 000/警告/异常/两条提示栏）；`make ota` PASS（35.44s ok bank=0）；
   实机串口确认 over=0x02 warn=0x04 日志。DDCP 重握手逻辑已编译，需按文档 7 条做拔插回归。
+
+
+## 2026-12-16 晚（补丁 10）：提示栏同时只显示一项 + aipi-os 升 beta-v0.0.33（DDCP v1.7.0）
+
+- 提示栏改为**单条**：有异常时只显示红色异常条（`... 查看>`），把黄色警告条隐藏；无异常且有警告时才在
+  同一位置(y=34)显示黄色警告条；正常时两条都隐藏。不再两条堆叠遮挡下面元素（详情弹窗仍列出全部异常/警告）。
+- `libs/aipi-os` beta-v0.0.32 → **beta-v0.0.33**（tag beta-v0.0.33 commit 4c526aa，DDCP v1.7.0，
+  ABI tag v1.4 / ddcp=v1.7.0）；preflight：制品与 SDK/工具链/ABI 一致（tag=beta-v0.0.33 commit=4c526aa）。
+- 实机 `make ota` PASS（ok bank=1，35.69s）；重置后串口 `home ports ready=1 ok=1 mask=0x07 over=0x02 health=0x1c warn=0x04` 正常。
+- 模拟图更新 `ui_v7_emulator.png`：仅一条红色异常提示栏「1 项异常· CH2 雷达异常 查看>」。

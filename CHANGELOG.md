@@ -54,6 +54,8 @@
 
 - **警告态 + 提示栏 + 000 占位 + 文字动画 + DDCP 立即重握手（2026-12-16 晚，补丁 9）**：未接入改 SVG 原型灰色 000 位图（删 3×2 误读方格），逐卡 bbox 与 SVG 一致；新增 WARNING 黄色 #FFC107；DEMO: CH2 雷达异常(over 0x02)、CH3 红外警告(warn 0x04)，串口 mask=0x07 over=0x02 warn=0x04；顶部可点击红/黄提示栏（1 项异常· CH2 雷达异常 查看> / 1 项警告· CH3 红外警告 查看>）+ 详情弹窗；tagline 动画与 logo 同一时间轴（0~900 淡入/位移/scale，2000~3300 呼吸）；DDCP 按 rehandshake-product-change 文档加 s_handshake_wake 信号量，链路失败一次即 s_ready=0 并立即重握手；make ota PASS 35.44s
 
+- **提示栏单条显示 + aipi-os beta-v0.0.33（2026-12-16 晚，补丁 10）**：异常条优先，存在异常时隐藏警告条；无异常且仅警告时在 y=34 显示黄色条；正常两条隐藏。libs/aipi-os 0.0.32→0.0.33（DDCP v1.7.0 / ABI v1.4）；preflight pass；make ota PASS 35.69s；串口 mask=0x07 over=0x02 warn=0x04 正常。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

@@ -304,20 +304,23 @@ static void axk_home_alert_update(void)
         }
     }
 
+    /* 提示栏同一时间只显示一条：异常优先，无异常时才显示警告（避免堆叠遮挡下面的元素） */
     if (na > 0U) {
         (void)snprintf(buf, sizeof(buf), "%u 项异常· CH%u %s异常", (unsigned)na, (unsigned)(ia + 1U),
                        s_port_name[ia]);
         lv_label_set_text(s_alert_text[0], buf);
         lv_obj_remove_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+        return;
     }
+
+    lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
     if (nw > 0U) {
         (void)snprintf(buf, sizeof(buf), "%u 项警告· CH%u %s警告", (unsigned)nw, (unsigned)(iw + 1U),
                        s_port_name[iw]);
         lv_label_set_text(s_alert_text[1], buf);
+        lv_obj_set_y(s_alert_box[1], 34);
         lv_obj_remove_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_y(s_alert_box[1], (na > 0U) ? 63 : 34);
     } else {
         lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
     }
