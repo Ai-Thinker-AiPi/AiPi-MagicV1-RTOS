@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MagicV1 开机动画 → 主页 过渡预览 · 460×460</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #141414; }
+  body { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 0 28px;
+         font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; color: #ddd; }
+  body.clean { background: #000; display: block; padding: 0; }
+  .stage { position: relative; width: 460px; height: 460px; background: #000; overflow: hidden; flex: none; }
+  .splash, .home { position: absolute; left: 0; top: 0; width: 460px; height: 460px; }
+  .splash { background: #000; }
+  .logo { position: absolute; left: 80px; top: 165px; width: 300px; height: 72px; opacity: 0; will-change: transform, opacity; }
+  .tagline { position: absolute; left: 0; top: 265px; width: 460px; text-align: center; color: #fff;
+             font-size: 24px; font-weight: 500; letter-spacing: 2px; line-height: 30px; opacity: 0; will-change: transform, opacity; }
+  .home { opacity: 0; }
+  .wifi { position: absolute; left: 18px; top: 12px; width: 22px; height: 22px; }
+  .wifi svg { display: block; width: 22px; height: 22px; }
+  .clock { position: absolute; left: 0; top: 68px; width: 460px; text-align: center; color: #fff;
+           font-size: 96px; font-weight: 300; letter-spacing: 2px; line-height: 104px; }
+  .date { position: absolute; left: 0; top: 178px; width: 460px; text-align: center; color: #9b9b9b;
+          font-size: 18px; letter-spacing: 1px; }
+  .sect { position: absolute; left: 18px; top: 232px; font-size: 16px; color: #c9c9c9; letter-spacing: 1px; }
+  .count { position: absolute; right: 18px; top: 232px; font-size: 16px; color: #8a8a8a; }
+  .grid { position: absolute; left: 16px; top: 262px; width: 428px; display: flex; flex-wrap: wrap; gap: 10px; }
+  .card { width: 136px; height: 84px; box-sizing: border-box; border-radius: 12px; background: #0e0e0e;
+          border: 1px solid #2b2b2b; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+  .ch { font-size: 15px; color: #9a9a9a; letter-spacing: 1px; }
+  .st { display: flex; align-items: center; gap: 8px; font-size: 18px; color: #eaeaea; }
+  .st .dot { width: 8px; height: 8px; border-radius: 50%; background: #37e08a; }
+  .st.on { color: #37e08a; }
+  .st.off { color: #6c6c6c; }
+  .st.off .dot { background: #3a3a3a; }
+  .ctrl { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+  .ctrl input[type=range] { width: 300px; }
+  .ctrl button { background: #333; color: #eee; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  .ctrl label { font-size: 12px; }
+  body.clean .ctrl { display: none; }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="splash" id="splash">
+      <img class="logo" id="logo" src="icon.svg" alt="logo">
+      <div class="tagline" id="tagline">让AI创造不止于软件</div>
+    </div>
+    <div class="home" id="home">
+      <div class="wifi" id="wifi-icon"></div>
+      <div class="clock" id="clock">08:55</div>
+      <div class="date" id="date">2026-12-16 星期三</div>
+      <div class="sect">接口接入</div>
+      <div class="count" id="count">3 / 6 已接入</div>
+      <div class="grid" id="grid"></div>
+    </div>
+  </div>
+  <div class="ctrl">
+    <button id="replay">重播</button>
+    <button id="playbtn">播放</button>
+    <input type="range" id="seek" min="0" max="4000" value="0" step="10">
+    <span id="tlabel">0 ms</span>
+    <label><input type="checkbox" id="failchk"> 模拟自检失败</label>
+  </div>
+<script>
+/* 时间轴：0–3300 开机动画；3300–3600 已播完、等待自检通过（门禁）；3600–4000 过渡到主页。 */
+const T_ANIM = 3300, T_GATE = 3600, T_END = 4000;
+const logo = document.getElementById('logo'), tagline = document.getElementById('tagline');
+const splash = document.getElementById('splash'), home = document.getElementById('home');
+const seek = document.getElementById('seek'), tlabel = document.getElementById('tlabel');
+const WIFI_ON_SVG = '<svg viewBox="0 0 24 24" fill="none"><path d="M2.6 8.8a14 14 0 0 1 18.8 0" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M6 12.4a8.8 8.8 0 0 1 12 0" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M9.4 16a4 4 0 0 1 5.2 0" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.3" fill="#fff"/></svg>';
+const WIFI_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none"><path d="M2.6 8.8a14 14 0 0 1 18.8 0" stroke="#555" stroke-width="2" stroke-linecap="round"/><path d="M6 12.4a8.8 8.8 0 0 1 12 0" stroke="#555" stroke-width="2" stroke-linecap="round"/><path d="M9.4 16a4 4 0 0 1 5.2 0" stroke="#555" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.3" fill="#555"/><line x1="3.5" y1="3.5" x2="20.5" y2="20.5" stroke="#555" stroke-width="2" stroke-linecap="round"/></svg>';
+const plugState = [1,0,1,0,0,1];
+function buildHome() {
+  document.getElementById('wifi-icon').innerHTML = WIFI_ON_SVG;
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  for (let i = 0; i < 6; i++) {
+    const v = plugState[i];
+    const cls = v === 1 ? 'on' : 'off';
+    const txt = v === 1 ? '已接入' : '未接入';
+    grid.innerHTML += `<div class="card"><div class="ch">CH${i+1}</div><div class="st ${cls}"><span class="dot"></span>${txt}</div></div>`;
+  }
+  document.getElementById('count').textContent = '3 / 6 已接入';
+}
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function easeOut(p) { return 1 - (1 - p) * (1 - p); }
+function smooth(p) { return p * p * (3 - 2 * p); }
+function render(t) {
+  t = clamp(t, 0, T_END);
+  /* ---- splash（与产品 axk_ui.c / 开机设计一致） ---- */
+  let opa = 255, y = 0, sc = 1;
+  if (t < 900) {
+    const e = easeOut(t / 900);
+    opa = 255 * e; y = 18 * (1 - e); sc = 0.92 + 0.08 * e;
+  }
+  if (t >= 2000 && t < 2650) { opa = 255 - 38 * smooth((t - 2000) / 650); }
+  else if (t >= 2650 && t < 3300) { opa = 217 + 38 * smooth((t - 2650) / 650); }
+  if (t >= 3300) opa = 255;
+  logo.style.opacity = (opa / 255).toFixed(3);
+  logo.style.transform = `translateY(${y}px) scale(${sc})`;
+  let topa = 0, ty = 12;
+  if (t >= 1000) {
+    const e = easeOut(clamp((t - 1000) / 800, 0, 1));
+    topa = 255 * e; ty = 12 * (1 - e);
+  }
+  tagline.style.opacity = (topa / 255).toFixed(3);
+  tagline.style.transform = `translateY(${ty}px)`;
+  /* ---- 过渡：splash 淡出并上移 16px；主页淡入并从下方 12px 升上来 ---- */
+  const fail = document.getElementById('failchk').checked;
+  let tr = 0;
+  if (!fail && t >= T_GATE) tr = smooth(clamp((t - T_GATE) / (T_END - T_GATE), 0, 1));
+  splash.style.opacity = String(1 - tr);
+  splash.style.transform = `translateY(${(-16 * tr).toFixed(1)}px)`;
+  home.style.opacity = String(tr);
+  home.style.transform = `translateY(${(12 * (1 - tr)).toFixed(1)}px)`;
+  seek.value = t; tlabel.textContent = Math.round(t) + ' ms';
+  window.__lastT = t;
+}
+let playing = false, t0 = 0;
+function play() {
+  playing = true; document.getElementById('playbtn').textContent = '暂停';
+  let base = +seek.value;
+  if (base >= T_END) base = 0;
+  t0 = performance.now() - base;
+  const step = (now) => {
+    if (!playing) return;
+    let t = now - t0;
+    if (t >= T_END) { t = T_END; playing = false; document.getElementById('playbtn').textContent = '播放'; }
+    render(t);
+    if (playing) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function pause() { playing = false; document.getElementById('playbtn').textContent = '播放'; }
+buildHome();
+const q = new URLSearchParams(location.search);
+if (q.has('clean')) document.body.classList.add('clean');
+if (q.has('fail')) document.getElementById('failchk').checked = true;
+if (q.has('t')) { pause(); render(parseFloat(q.get('t'))); }
+else { render(0); }
+document.getElementById('seek').addEventListener('input', (e) => { pause(); render(+e.target.value); });
+document.getElementById('replay').onclick = () => { pause(); render(0); play(); };
+document.getElementById('playbtn').onclick = () => { if (playing) pause(); else play(); };
+document.getElementById('failchk').onchange = () => render(+seek.value);
+</script>
+</body>
+</html>

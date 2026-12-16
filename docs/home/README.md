@@ -31,3 +31,12 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
 3. **过渡**：门禁通过后 400ms 淡入淡出（splash 淡出 → 主页淡入，`lv_screen_load_anim`，可加 12px 上滑），
    完成后的 500ms 内启动主页 1s 刷新定时器。
 4. 主页进入时读一次 RTC/WiFi/在位位图；之后只更新变化的文本/状态点，避免整屏重绘。
+
+
+## 开机动画 → 主页 过渡预览（flow_preview.html）
+
+- `flow_preview.html` 把 开机动画(3300ms) → 等待自检(3300~3600ms) → 过渡(3600~4000ms) → 主页 整条链路做成可预览的 HTML：
+  底部有重播/播放暂停/0–4000ms 拖动条，以及「模拟自检失败」（勾选后永远停在开机画面，不进入主页）。
+- 过渡：400ms smoothstep —— splash 淡出并上移 16px；主页淡入并从下方 12px 升上来。
+- 关键帧：`flow_1500ms.png`（动画中段）、`flow_3800ms.png`（过渡中段）、`flow_4000ms.png`（主页，与 preview_normal.png 逐像素一致）。
+- 预览：`/mnt/d/Users/Seahi/Desktop/home-preview/flow_preview.html`
