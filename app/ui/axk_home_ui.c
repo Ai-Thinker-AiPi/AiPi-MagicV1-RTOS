@@ -76,8 +76,9 @@ static const char *const s_port_unit[6] = {
 };
 
 static const int16_t s_card_x[2] = {11, 236};
-static const int16_t s_card_y[3] = {34, 145, 254};
-static const int16_t s_card_h[3] = {102, 101, 103};
+/* 网格整体下移（顶部状态栏 0..29、提示栏 36..59，留呼吸）；行高微缩以不碰底部时间区 */
+static const int16_t s_card_y[3] = {66, 168, 269};
+static const int16_t s_card_h[3] = {98, 97, 99};
 /* 逐卡位置（相对卡片，460 空间实测）：大读数、单位、状态点/状态字、右下 3 段小条 */
 static const int16_t s_value_rel_x[6] = {57, 66, 63, 0, 0, 0};
 static const int16_t s_value_rel_y[6] = {35, 35, 32, 0, 0, 0};
@@ -103,12 +104,12 @@ static const uint8_t s_bar_w[6][3] = {
 };
 /* 编号→名称点阵：逐卡实测 bbox（460 绝对坐标）。各卡个数不同：CH3 为 6 个，其余 5 个 */
 static const uint16_t s_dots_abs[6][6][4] = {
-    {{73, 50, 5, 4}, {85, 50, 4, 4}, {97, 50, 4, 4}, {108, 50, 4, 4}, {120, 50, 5, 5}, {0, 0, 0, 0}},
-    {{307, 50, 5, 4}, {320, 50, 4, 4}, {332, 50, 4, 4}, {343, 50, 5, 5}, {354, 50, 5, 4}, {0, 0, 0, 0}},
-    {{77, 160, 4, 4}, {90, 160, 4, 4}, {101, 160, 4, 4}, {112, 160, 4, 4}, {122, 160, 5, 4}, {132, 160, 4, 4}},
-    {{302, 160, 4, 4}, {314, 160, 4, 4}, {325, 160, 4, 4}, {336, 160, 4, 4}, {346, 160, 4, 4}, {0, 0, 0, 0}},
-    {{77, 270, 4, 4}, {89, 270, 4, 4}, {101, 270, 3, 4}, {111, 270, 5, 4}, {125, 270, 4, 4}, {0, 0, 0, 0}},
-    {{302, 270, 4, 4}, {314, 270, 4, 4}, {325, 270, 4, 4}, {337, 270, 3, 4}, {348, 270, 4, 4}, {0, 0, 0, 0}}
+    {{73, 82, 5, 4}, {85, 82, 4, 4}, {97, 82, 4, 4}, {108, 82, 4, 4}, {120, 82, 5, 5}, {0, 0, 0, 0}},
+    {{307, 82, 5, 4}, {320, 82, 4, 4}, {332, 82, 4, 4}, {343, 82, 5, 5}, {354, 82, 5, 4}, {0, 0, 0, 0}},
+    {{77, 183, 4, 4}, {90, 183, 4, 4}, {101, 183, 4, 4}, {112, 183, 4, 4}, {122, 183, 5, 4}, {132, 183, 4, 4}},
+    {{302, 183, 4, 4}, {314, 183, 4, 4}, {325, 183, 4, 4}, {336, 183, 4, 4}, {346, 183, 4, 4}, {0, 0, 0, 0}},
+    {{77, 285, 4, 4}, {89, 285, 4, 4}, {101, 285, 3, 4}, {111, 285, 5, 4}, {125, 285, 4, 4}, {0, 0, 0, 0}},
+    {{302, 285, 4, 4}, {314, 285, 4, 4}, {325, 285, 4, 4}, {337, 285, 3, 4}, {348, 285, 4, 4}, {0, 0, 0, 0}}
 };
 static const uint8_t s_dot_count[6] = {5, 5, 6, 5, 5, 5};
 
@@ -319,7 +320,7 @@ static void axk_home_alert_update(void)
         (void)snprintf(buf, sizeof(buf), "%u 项警告· CH%u %s警告", (unsigned)nw, (unsigned)(iw + 1U),
                        s_port_name[iw]);
         lv_label_set_text(s_alert_text[1], buf);
-        lv_obj_set_y(s_alert_box[1], 34);
+        lv_obj_set_y(s_alert_box[1], 36);
         lv_obj_remove_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
@@ -336,7 +337,7 @@ static void axk_home_alert_create(lv_obj_t *s)
     for (k = 0U; k < 2U; k++) {
         uint32_t color = (k == 0U) ? AXK_HOME_COLOR_DANGER : AXK_HOME_COLOR_WARN;
 
-        s_alert_box[k] = axk_home_box(s, 12, 34, 436, 26, 4, 0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
+        s_alert_box[k] = axk_home_box(s, 12, 36, 436, 24, 4, 0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(s_alert_box[k], axk_home_alert_click_cb, LV_EVENT_CLICKED, NULL);
         s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font16, 8, 4);
@@ -502,7 +503,7 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
 
     /* 底部分隔细线 (46,379)-(447,379) 与 CH2 卡片下沿的横线 (252,136)（SVG #2a2a2a） */
     axk_home_draw_rect(layer, &base, 46, 379, 402, 1, 0x2A2A2AU, 0);
-    axk_home_draw_rect(layer, &base, 252, 136, 168, 1, 0x2A2A2AU, 0);
+    axk_home_draw_rect(layer, &base, 252, 164, 168, 1, 0x2A2A2AU, 0);
 
     /* 时钟冒号：SVG 实测上下两点 (84,405)-(91,412) / (84,422)-(91,428)，主题色 */
     axk_home_draw_rect(layer, &base, 84, 405, 8, 8, AXK_HOME_COLOR_ACCENT, 2);
