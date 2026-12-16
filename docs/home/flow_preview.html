@@ -57,6 +57,8 @@
   .ctrl button { background: #333; color: #eee; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
   .ctrl label { font-size: 12px; }
   body.clean .ctrl { display: none; }
+  .hud-cover { position: absolute; left: 0; top: 42px; width: 460px; height: 180px; background: #000; }
+  .hud-v4a { position: absolute; left: 0; top: 0; width: 460px; height: 460px; clip-path: inset(42px 0 238px 0); }
 </style>
 </head>
 <body>
@@ -67,6 +69,9 @@
     </div>
     <div class="home" id="home">
       <img src="design_v4b_blue.svg" alt="MagicV1 主页 V4B 胶囊柔化仪表" width="460" height="460">
+      <!-- 时间框改用 V4A（温和圆角 HUD）SVG 的这一段；先黑底盖住 V4B 原时间框 -->
+      <div class="hud-cover"></div>
+      <img class="hud-v4a" src="design_v4a_blue.svg" alt="V4A 时间框" width="460" height="460">
       <button class="hit" data-kind="wifi" title="WiFi 信息" style="left:294px;top:4px;width:80px;height:28px"></button>
       <button class="hit" data-kind="card" data-card="1" style="left:13px;top:247px;width:137px;height:83px"></button>
       <button class="hit" data-kind="card" data-card="2" style="left:162px;top:247px;width:137px;height:83px"></button>
