@@ -41,7 +41,6 @@
 #include "axk_orient.h"
 #include "axk_ui.h"
 #include "axk_touch_cst820.h"
-#include "axk_touch_cal.h"
 #include "axk_ch9438.h"
 #include "axk_wifi.h"
 #include "axk_power_test.h"
@@ -228,9 +227,7 @@ static void axk_display_init_task(void *arg)
 
         AXK_LOGI("[touch] init %s (ret=%d)", (touch_ret == 0) ? "ok" : "FAIL", (int)touch_ret);
         if (touch_ret == 0) {
-            if (axk_touch_lvgl_init() == 0) {
-                (void)axk_touch_cal_init();
-            }
+            (void)axk_touch_lvgl_init();
         }
     }
     AXK_LOGI("[boot-t] touch done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
@@ -429,8 +426,6 @@ static int32_t run_os_boot_task(void *arg)
     /* M5/M6：掉电保存（param/state）+ 调试控制台 / 日志转储（aipi-os v0.0.28） */
     if (axk_app_service_init() != AXK_OK) {
         AXK_LOGW("[svc] init failed");
-    } else {
-        (void)axk_touch_cal_load();
     }
 
     /* TC-CORE 真机测试胶水：core 命令 + T1 100 ms 任务 + axk_link 运行文件入口 */

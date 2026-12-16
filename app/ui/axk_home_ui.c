@@ -1469,19 +1469,6 @@ static void axk_home_update_time(const axk_rtc_time_t *tm)
 /**
  * @brief 1 s 主页数据刷新（LVGL 定时器上下文）：RTC、WiFi、DDCP 在位位图 → 只更新变化项
  */
-void axk_home_ui_set_refresh_paused(uint8_t paused)
-{
-    if (s_refresh_timer != NULL) {
-        if (paused != 0U) {
-            lv_timer_pause(s_refresh_timer);
-            AXK_LOGI("[ui] home refresh paused");
-        } else {
-            lv_timer_resume(s_refresh_timer);
-            AXK_LOGI("[ui] home refresh resumed");
-        }
-    }
-}
-
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
