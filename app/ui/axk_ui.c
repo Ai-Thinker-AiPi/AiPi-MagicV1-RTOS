@@ -5,9 +5,8 @@
  * @date    2026-12-15
  *
  * 只包含 logo 与一行中文标语，纯黑背景、白色前景：
- *   0~900 ms    logo 淡入 + 上移 18px→0 + 轻微放大 .92→1
- *   1000~1800 ms 文字淡入 + 上移 12px→0
- *   2000~3300 ms logo 轻呼吸（opacity 1→.85→1）
+ *   0~900 ms    logo 与文字同步淡入 + 上移 18px→0 + 轻微放大 .92→1
+ *   2000~3300 ms logo 与文字同步轻呼吸（opacity 1→.85→1）
  *   >=3300 ms   保持终态（无循环、无后续重绘）
  * 动画全部是 LVGL 对象属性（opa/translate/scale）的补间，不是逐帧图片序列。
  */
@@ -211,16 +210,20 @@ int32_t axk_ui_init(void)
     lv_obj_set_width(tagline, AXK_UI_SCREEN_W);
     lv_obj_align(tagline, LV_ALIGN_TOP_MID, 0, AXK_UI_TEXT_TOP);
     lv_obj_set_style_opa(tagline, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_translate_y(tagline, 12, 0);
+    lv_obj_set_style_translate_y(tagline, 18, 0);
+    lv_obj_set_style_transform_pivot_x(tagline, AXK_UI_SCREEN_W / 2, 0);
+    lv_obj_set_style_transform_pivot_y(tagline, lv_obj_get_height(tagline) / 2, 0);
+    lv_obj_set_style_transform_scale(tagline, 235, 0);
 
     /* logo：不透明度整段 0~3300 ms（淡入 + 轻呼吸）。同 var+exec 只能有一个动画，
      * 因此是单条时间轴回调；上移/缩放仍按 0~900 ms 各一条动画。 */
     axk_ui_anim_run(logo, axk_ui_logo_opa_timeline, 0, 3300, 0U, 3300U, lv_anim_path_linear);
     axk_ui_anim_run(logo, axk_ui_set_translate_y, 18, 0, 0U, 900U, lv_anim_path_ease_out);
     axk_ui_anim_run(logo, axk_ui_set_scale, 235, 256, 0U, 900U, lv_anim_path_ease_out);
-    /* 文字：淡入 + 上移（1000~1800 ms） */
-    axk_ui_anim_run(tagline, axk_ui_set_opa, 0, 255, 1000U, 800U, lv_anim_path_ease_out);
-    axk_ui_anim_run(tagline, axk_ui_set_translate_y, 12, 0, 1000U, 800U, lv_anim_path_ease_out);
+    /* 文字与 logo 同一时间轴：0~900 淡入+上移+轻放大；2000~3300 同步呼吸 */
+    axk_ui_anim_run(tagline, axk_ui_logo_opa_timeline, 0, 3300, 0U, 3300U, lv_anim_path_linear);
+    axk_ui_anim_run(tagline, axk_ui_set_translate_y, 18, 0, 0U, 900U, lv_anim_path_ease_out);
+    axk_ui_anim_run(tagline, axk_ui_set_scale, 235, 256, 0U, 900U, lv_anim_path_ease_out);
 
     {
         lv_anim_t *timeline = lv_anim_get(logo, axk_ui_logo_opa_timeline);

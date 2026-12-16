@@ -52,6 +52,8 @@
 
 - **开机首帧 <1s（2026-12-16 晚，补丁 8）**：main.c 新增 SI_SUB_EVENTS/LAST 的早显示 SYSINIT （在无线 SYSINIT 前跑显示初始化并等完成）；显示任务重排：LCD→LVGL→splash→backlight→lvgl task→rtc/imu/touch；axk_wifi 的 6000ms 初始等待改 100ms。实测 RTS 释放→splash 3.695s→0.825/0.811s；WiFi 连接 18.8s→12.7s；加 [boot-t] 毫秒日志；make ota PASS（34.66s, ok bank=1）。
 
+- **警告态 + 提示栏 + 000 占位 + 文字动画 + DDCP 立即重握手（2026-12-16 晚，补丁 9）**：未接入改 SVG 原型灰色 000 位图（删 3×2 误读方格），逐卡 bbox 与 SVG 一致；新增 WARNING 黄色 #FFC107；DEMO: CH2 雷达异常(over 0x02)、CH3 红外警告(warn 0x04)，串口 mask=0x07 over=0x02 warn=0x04；顶部可点击红/黄提示栏（1 项异常· CH2 雷达异常 查看> / 1 项警告· CH3 红外警告 查看>）+ 详情弹窗；tagline 动画与 logo 同一时间轴（0~900 淡入/位移/scale，2000~3300 呼吸）；DDCP 按 rehandshake-product-change 文档加 s_handshake_wake 信号量，链路失败一次即 s_ready=0 并立即重握手；make ota PASS 35.44s
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

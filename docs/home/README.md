@@ -228,3 +228,27 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
   - WiFi 连接完成：13:58:29.196→13:58:41.909 = 12.71 s（改前 ~18.8 s）；splash 于 0.81 s 开始，
     WiFi 的 SYSINIT（~2.8 s）在动画期间继续跑。
 - `make ota` PASS（ok bank=1，34.66 s）。
+
+
+## 2026-12-16 晚（补丁 9）：警告态 / 提示栏 / 000 占位 / 文字动画 / DDCP 立即重握手
+
+- **未接入显示对齐 SVG**：删除之前误读的 3×2 小方格；改用 SVG 原型的灰色 7 段式「000」
+  位图（`axk_home_icon_zero` 75×33，crop 自规格渲染 301..375,177..209）。实测三张待机卡的三个 0
+  bbox 与 target 完全一致；仅 STANDBY 显示，其它状态隐藏。
+- **新增警告态**：`AXK_HOME_PORT_WARNING`，黄色 `#FFC107` 主题（边框/左条/圆点/状态字/小条）；
+  正常/警告显示读数，异常/待机隐藏读数；异常用红框 `#FF4D4F`。
+- **DEMO**：CH1 正常；CH2 雷达 异常（over_mask 0x02）；CH3 红外 警告（warn_mask 0x04）；CH4–6 未插入。
+  串口：`home ports ready=1 ok=1 mask=0x07 over=0x02 health=0x1c warn=0x04`。
+- **状态栏下方提示栏**（`alert_update`, 2 个可点击条）：
+  - 红框红字：`1 项异常· CH2 雷达异常` + 右侧 `查看>`；黄框黄字：`1 项警告· CH3 红外警告` + `查看>`。
+  - 正常时隐藏；点击任一提示栏 → 弹出「设备状态详情」，列出各异常/警告通道，点空白/关闭退出。
+  - 字体补充 项警告查看详情没有或· 等字形（font16/18 再生成）；新增 icon：zero(75x33)、logo 仍 58x14。
+- **开机文字动画与 logo 一致**：`axk_ui.c` 的 tagline 改用与 logo 相同的 0~3300ms 不透明时间轴
+  （0~900 淡入、2000~3300 呼吸）、translate 18→0 / 900ms、scale 235→256 / 900ms；同帧开始与呼吸。
+- **DDCP 会话失联立即重握手**（按 AiPi-OS `docs/ddcp-rehandshake-product-change.md`）：
+  `axk_ddcp_app.c` 新增 `s_handshake_wake` 二值信号量；`axk_ddcp_app_call` 按
+  `axk_ddcp_transport_last_reason` 分类：TIMEOUT/DROPPED/SEND_FAIL → s_ready=0 + sem_give（一次就触发）；
+  PEER_ERROR/NO_VALUE/BUSY/NOT_READY 不重握手；删 s_fail_streak 与 3 次阈值；
+  ddcp_boot_task 监督等待改 sem_take(1000ms) + s_ready==0 兜底，并排空旧信号。
+- 验证：SDL 模拟图 `ui_v7_emulator.png`（含 000/警告/异常/两条提示栏）；`make ota` PASS（35.44s ok bank=0）；
+  实机串口确认 over=0x02 warn=0x04 日志。DDCP 重握手逻辑已编译，需按文档 7 条做拔插回归。

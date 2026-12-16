@@ -40,8 +40,8 @@ static axk_cap_reg_t s_reg;
 /** @brief 握手完成标志 */
 static volatile uint8_t s_ready;
 
-/** @brief 连续调用失败计数（达到阈值即重建会话） */
-static volatile uint32_t s_fail_streak;
+/** @brief 会话失联 → 唤醒握手任务（0/1 二值信号量） */
+static axk_sem_t s_handshake_wake;
 
 /** @brief 累计接收字节（诊断用） */
 static volatile uint32_t s_rx_bytes;
@@ -185,6 +185,10 @@ static int32_t ddcp_boot_task(void *arg)
                      (unsigned)s_reg.desc[i].cap_id, s_reg.desc[i].name);
         }
 
+        /* 握手成功：把上一轮遗留的唤醒信号排空，避免误醒一次又握手 */
+        while (g_axk_osal->sem_take(&s_handshake_wake, 0U) == AXK_OK) {
+        }
+
         /* 演示一次，验证整条链路 */
         if ((s_cap_count > 0U) &&
             (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
@@ -192,14 +196,17 @@ static int32_t ddcp_boot_task(void *arg)
                      (unsigned)s_reg.desc[0].cap_id, (int)out);
         }
 
-        /* 监督：插件复位/掉线后需要重新握手（否则会话永久失效） */
+        /* 监督：插件复位/掉线后需要重新握手（否则会话永久失效）。
+         * 调用层判到链路失败会 sem_give → 立即醒；1 s 超时只作兜底检查。 */
         for (;;) {
-            g_axk_osal->task_delay(3000U);
+            if (g_axk_osal->sem_take(&s_handshake_wake, 1000U) == AXK_OK) {
+                break;
+            }
             if (s_ready == 0U) {
-                AXK_LOGW("[ddcp] session lost, re-handshake");
                 break;
             }
         }
+        AXK_LOGW("[ddcp] session lost, re-handshake");
     }
 
     return AXK_OK;                      /* 不可达 */
@@ -214,6 +221,9 @@ static int32_t ddcp_boot_task(void *arg)
 int32_t axk_ddcp_app_start(void)
 {
     if (g_axk_osal->queue_create(&s_evt_queue, DDCP_EVT_QUEUE_DEPTH, (uint32_t)sizeof(ddcp_event_msg_t)) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (g_axk_osal->sem_create(&s_handshake_wake, 0U, 1U) != AXK_OK) {
         return AXK_ERROR;
     }
     if (axk_ddcp_transport_init(&s_tp, ddcp_tx, NULL, ddcp_on_event, NULL) != AXK_OK) {
@@ -283,28 +293,32 @@ uint8_t axk_ddcp_app_has_cap(uint8_t plugin_id, uint8_t cap_id)
 int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out)
 {
     int32_t ret;
+    axk_ddcp_reason_t why;
 
-    if ((s_ready == 0U) || (out == NULL)) {
+    if ((s_ready == 0U) || (out == NULL) ||
+        (axk_cap_lookup_id(&s_reg, plugin_id, cap_id) == NULL)) {
         return AXK_ERROR;
     }
 
     ret = axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
-
-    /* 连续失败（典型原因：插件侧复位/掉线）→ 标记会话失效，由握手任务重建。
-     * 计数会被多个任务（shell 命令 / 周期任务）改，必须临界区保护。 */
-    taskENTER_CRITICAL();
     if (ret == AXK_OK) {
-        s_fail_streak = 0U;
-    } else if (s_fail_streak < 3U) {
-        s_fail_streak++;
-        if (s_fail_streak >= 3U) {
-            s_fail_streak = 0U;
-            s_ready = 0U;
-        }
-    } else {
-        /* 已到阈值，等握手任务重建 */
+        return AXK_OK;
     }
-    taskEXIT_CRITICAL();
+
+    /* 链路类失败（transport 已同 id 重发一次 / 单次 100 ms 超时）→ 一次就标记会话失效并
+     * 立即唤醒握手任务重握手；PEER_ERROR / NO_VALUE / BUSY / NOT_READY 说明会话还在，不重握手。 */
+    why = axk_ddcp_transport_last_reason(&s_tp);
+    if ((why == AXK_DDCP_REASON_TIMEOUT) || (why == AXK_DDCP_REASON_DROPPED) ||
+        (why == AXK_DDCP_REASON_SEND_FAIL)) {
+        taskENTER_CRITICAL();
+        if (s_ready != 0U) {
+            s_ready = 0U;
+            taskEXIT_CRITICAL();
+            (void)g_axk_osal->sem_give(&s_handshake_wake);
+        } else {
+            taskEXIT_CRITICAL();
+        }
+    }
     return ret;
 }
 
