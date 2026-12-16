@@ -24,10 +24,10 @@ extern const lv_font_t axk_home_font16;
 extern const lv_font_t axk_home_clock;
 
 #define AXK_HOME_COLOR_BG      0x000000U
-#define AXK_HOME_COLOR_GREEN   0x1FED92U
+#define AXK_HOME_COLOR_GREEN   0x1FF096U
 #define AXK_HOME_COLOR_TEXT    0xFFFFFFU
-#define AXK_HOME_COLOR_DIM     0x8A8A8AU
-#define AXK_HOME_COLOR_LINE    0x3A3A3AU
+#define AXK_HOME_COLOR_DIM     0x9F9E9EU
+#define AXK_HOME_COLOR_LINE    0x3D3C3CU
 #define AXK_HOME_COLOR_CARD    0x0B0B0BU
 
 static const char *const s_ch_names[6] = {
