@@ -63,3 +63,4 @@
 | R57 | M5/M6 | 首轮评审整改 + 复测：写入计数验证 no-op、C1 两区修复、C3 冷启动、F 帧级校验 | **PASS** | — | A–E 25 项检查全过（含 flash writes/erases 增量 0）；F1/F2 帧校验 id=0x6000 total_len 64/18 blocks=1 seq_ok eot=1；设备 link stats xfer_ok=2 tx_bytes=82 tx_err=0 |
 | R58 | M5/M6 | 上板测试报告归档到 AiPi-OS-Lib | — | — | `docs/board-test-m5-m6-report.md`（AiPi-OS-Lib 提交 7e5bd69），含 A1–F2 23 条实测、D1/m6/link stats 原始输出、内核反馈（on_block 不交付元数据块）与限制 |
 | R59 | DDCP | DDCP v1.5.2 主机自检 + Power↔Core 上板联调 | **PASS** | — | Power 仓 `tools/ddcp_selftest/run.sh` ALL PASS、host_tests 19/19；Core `pwr` 实测：ready 8 caps（1.1–1.8）、demo 1.1→1、mask=0x01、read ch1 0 mA、raw 1.7.9→1、未知工具/越界 mask=64 被拒；报告 `AiPi-OS-Lib docs/ddcp-link-test-report.md`（af92fb0） |
+| R60 | DDCP | aiPi-os v0.0.31→v0.0.32（ddcp v1.5.2→v1.6.0, ABI v1.3）+ 主页消费 | **PASS** | — | Power v0.2.6 tools/list 3 页翻页；实机 `[ddcp] ready: 8 caps`；主页 `home ports ready=1 ok=1 mask=0x00 over=0x00 health=0x1c`；新增 `axk_ddcp_app_has_cap()`；preflight 54/54 |

@@ -1,7 +1,25 @@
-# Power 板 ↔ Core 板：DDCP 接口约定（固件 Power v0.2.4）
+# Power 板 ↔ Core 板：DDCP 接口约定（固件 Power v0.2.6 / 协议 DDCP v1.6.0）
 
-> 更新：2026-12-14。以 Power 仓 `docs/ddcp-integration.md` 为运行契约；本文给 Core 侧接线/驱动要点。
-> 适用：AiPi-MagicV1 Power 板（CH32V203G6U6）↔ Core 板 BL618DG。协议 DDCP v1.5.2。
+> 更新：2026-12-16 晚。以 Power 仓 `docs/ddcp-integration.md` 为运行契约；本文给 Core 侧接线/驱动要点。
+> 适用：AiPi-MagicV1 Power 板（CH32V203G6U6）↔ Core 板 BL618DG。协议 DDCP v1.6.0（AiPi-OS-Lib beta-v0.0.32 内置）。
+
+## 0. v1.6 更新要点（2026-12-16，Core 侧已消费）
+
+- Power v0.2.6 的 `tools/list` 工具项带 v1.6 可选元数据 `kind/unit/min/max/desc`；
+  `serverInfo.name="power"`、`version="0.2.6"`（`initialize.result.serverInfo` 已解析）。
+- 8 条工具（433/433/303 B）自动分 3 页：首请求无 cursor，响应带 `result.nextCursor`（3 → 6 → 无）。
+  主控必须翻页收齐。v1.6 客户端 `axk_ddcp_transport_handshake()` 内部已循环翻页；旧 v1.5.2 客户端
+  只看到第一页 3 条（power.ch1..ch3）→ 1.7 不存在 → 未知 + 3 次失败后会话重建循环。
+- 产品已把 `libs/aipi-os` beta-v0.0.31 (ddcp v1.5.2) → **beta-v0.0.32 (ddcp v1.6.0, ABI v1.3)**。
+  实机日志：`tools/list cursor "3"/"6"` → `[ddcp] ready: 8 caps`（power.ch1..6 / power.read / power.mask）。
+- 新增 `axk_ddcp_app_has_cap(plugin,cap)`：主页调用 1.7 前先查能力存在，避免误计失败。
+- v1.6 仅增加 tools/list 元数据与分页，不改变 1.7 的 value 索引/错误码/物理层。
+
+> **2026-12-16 晚（更新）**：Power 仓 `third_party/ddcp` 已升 **v1.7.0**（新增可选 `working_current`
+> 工作电流元数据，mA，0..65535，has 标志区分未知；详见其 CHANGELOG）。该版本**尚未**打进
+> AiPi-OS-Lib 制品（最新发布仍 beta-v0.0.32，ddcp_tag=v1.6.0）；产品侧等新制品发布后再升级依赖。
+> 当前产品以 v1.6.0 契约为准。
+
 > ⚠️ 本文件旧的 4 条 `power.*` 能力约定（1.1=status/1.2=set_ch/1.3=read_adc/1.4=err_clear）已废弃；
 >    实际固件为下面 8 条 `1.x` 能力。旧 `firmware/power/power_plugin.c` 仅保留作 loopback 历史参考，不得上板/接入真实链路。
 

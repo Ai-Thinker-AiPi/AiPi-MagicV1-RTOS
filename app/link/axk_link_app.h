@@ -4,7 +4,7 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-14
  *
- * 职责：把 axk_link（制品 v0.0.28，ddcp v1.5.2）接成产品侧的上位机通道。
+ * 职责：把 axk_link（制品 v0.0.32，ddcp v1.6.0）接成产品侧的上位机通道。
  * 后端：板内回环（M1，selftest 用）与 USB-CDC（AXK_CHAN_HOST，M2b 起）。
  * 所有收发都经 g_axk_port 平台契约，app 不直接碰 board/bflb。
  */

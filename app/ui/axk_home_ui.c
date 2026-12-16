@@ -24,6 +24,7 @@
 #include "axk_rtc.h"
 #include "axk_wifi.h"
 #include "axk_ddcp_app.h"
+#include "aipi_os_usb_cdc.h"
 
 extern const lv_font_t axk_home_font16;
 extern const lv_font_t axk_home_font18;
@@ -92,8 +93,8 @@ static lv_obj_t *s_clock_digit[4];
 static lv_obj_t *s_sec_digit[2];
 static lv_obj_t *s_date_label;
 static lv_obj_t *s_week_label;
-static lv_obj_t *s_wifi_count;
-static lv_obj_t *s_usb_count;
+static lv_obj_t *s_wifi_dot;
+static lv_obj_t *s_usb_dot;
 
 static lv_obj_t *s_card[6];
 static lv_obj_t *s_card_accent[6];
@@ -112,6 +113,7 @@ static int32_t s_last_day = -1;
 static int32_t s_last_month = -1;
 static int32_t s_last_wday = -1;
 static int32_t s_last_wifi = -1;
+static int32_t s_last_usb = -1;
 static int32_t s_last_ddcp_ok = -1;
 static int32_t s_last_mask = -1;
 static uint32_t s_refresh_count;
@@ -420,14 +422,18 @@ static void axk_home_header(lv_obj_t *s)
     lv_obj_add_event_cb(wifi_pill, axk_home_wifi_click_cb, LV_EVENT_CLICKED, NULL);
     (void)axk_home_pic(wifi_pill, &axk_home_icon_wifi, 7, 3);
     (void)axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 33, 2);
-    s_wifi_count = axk_home_label(wifi_pill, "0", AXK_HOME_COLOR_ACCENT, &axk_home_font16, 71, 2);
+    /* 状态小圆点：SVG 实测 (341.8,10.8) 11.7x11.7（相对胶囊 71,6）；连接=主题色，断开=灰 */
+    s_wifi_dot = axk_home_box(wifi_pill, 70, 5, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
+                              LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     /* USB 胶囊 (367,5) 82x24；图标 (377,7.4) 10.8x17.7；文字 x398；数字 x432 */
     usb_pill = axk_home_box(s, 367, 5, 82, 24, 12, AXK_HOME_COLOR_BG, LV_OPA_COVER,
                             AXK_HOME_COLOR_LINE, LV_OPA_COVER, 1);
     (void)axk_home_pic(usb_pill, &axk_home_icon_usb, 9, 1);
     (void)axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 29, 2);
-    s_usb_count = axk_home_label(usb_pill, "0", AXK_HOME_COLOR_ACCENT, &axk_home_font16, 65, 2);
+    /* 状态小圆点：SVG 实测 (432.5,10.8) 11.3x11.6（相对胶囊 65,6） */
+    s_usb_dot = axk_home_box(usb_pill, 64, 5, 12, 12, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT,
+                             LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 }
 
 /**
@@ -644,6 +650,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
     bool connected = false;
+    bool usb_ready = false;
     int rssi = 0;
     uint8_t channel = 0;
     uint32_t caps = 0;
@@ -663,9 +670,17 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
     axk_wifi_get_status(&connected, &rssi, &channel);
     if ((int32_t)connected != s_last_wifi) {
-        lv_label_set_text(s_wifi_count, connected ? "1" : "0");
+        lv_obj_set_style_bg_color(s_wifi_dot,
+                                  lv_color_hex(connected ? AXK_HOME_COLOR_ACCENT : AXK_HOME_COLOR_GRAY), 0);
         s_last_wifi = (int32_t)connected;
         AXK_LOGI("[ui] home wifi %s", connected ? "connected" : "offline");
+    }
+    usb_ready = axk_usb_cdc_ready();
+    if ((int32_t)usb_ready != s_last_usb) {
+        lv_obj_set_style_bg_color(s_usb_dot,
+                                  lv_color_hex(usb_ready ? AXK_HOME_COLOR_ACCENT : AXK_HOME_COLOR_GRAY), 0);
+        s_last_usb = (int32_t)usb_ready;
+        AXK_LOGI("[ui] home usb %s", usb_ready ? "connected" : "offline");
     }
 
     (void)axk_ddcp_app_status(&caps, &ready, NULL);
@@ -753,6 +768,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_last_month = -1;
     s_last_wday = -1;
     s_last_wifi = -1;
+    s_last_usb = -1;
     s_last_ddcp_ok = -1;
     s_last_mask = -1;
     s_refresh_count = 0U;

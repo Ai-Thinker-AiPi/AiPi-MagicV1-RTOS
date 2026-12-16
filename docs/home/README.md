@@ -136,3 +136,20 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   `[ui] home ports ready=1 ok=1 mask=0x00 over=0x00 health=0x1c`、`[ui] home wifi connected`。
   当前在位位图 0x00（无负载）→ 6 路显示「未插入」灰色。
 - 剩余差异：字符字形仍为近似字体（Bahnschrift Light / Noto Sans SC），与 SVG 原字形有形状差（尺寸/位置已对齐）。
+
+
+## 2026-12-16 晚（补丁 3）：WiFi / USB 状态圆点
+
+- 之前把顶栏 WiFi/USB 旁的数字位置误当数字渲染；SVG 里它是状态圆点：
+  WiFi Circle (341.8,10.8) 11.7x11.7、USB Ellipse (432.5,10.8) 11.3x11.6。
+- 已替换为 12×12 圆形对象（胶囊内相对 70,5 / 64,5；实测 bbox 342..353,11..22 与 432..443,11..22，与 SVG 一致）：
+  **连接 = 主题蓝 #0c81ea，断开 = 灰 #c0c0bf**。
+  - WiFi 状态来自 `axk_wifi_get_status()` 的 connected；
+  - USB 状态来自 `axk_usb_cdc_ready()`（主机完成枚举/配置）。
+- 1 s 刷新；变化时打日志 `[ui] home wifi connected/offline`、`[ui] home usb connected/offline`。
+- 模拟预览 `ui_v7_emulator.png` 更新为正常设备：WiFi+USB 连接（蓝点）、CH1–3 正常（蓝）、CH4–6 未插入（灰）。
+- DDCP 文档同步：`docs/power-board-ddcp.md` 升到 Power v0.2.6 / DDCP v1.6.0（分页 + 元数据），
+  标注 Power 仓 third_party/ddcp 已升 v1.7.0（working_current 元数据）但 AiPi-OS-Lib 最新仍 beta-v0.0.32（ddcp v1.6.0），
+  待新制品发布再依赖升级；`docs/link-log.md` 补 R60；`app/link/axk_link_app.h` 注释版本更新。
+- 实机：`make ota` PASS（ok bank=1，41.04s）；串口 `[ui] home usb connected` → `[ui] home wifi connected`，
+  `home ports ready=1 ok=1 mask=0x00 over=0x00 health=0x1c`。
