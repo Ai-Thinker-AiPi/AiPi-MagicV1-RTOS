@@ -354,17 +354,20 @@ int32_t axk_ui_init(void)
     return 0;
 }
 
+/** @brief 开机动画 → 主页切屏动画时长（ms） */
+#define AXK_UI_HOME_TRANSITION_MS 350U
+
 /**
- * @brief 从开机画面进入主页：无过渡动画，直接切换（非沉浸过渡）
+ * @brief 从开机画面进入主页：从下往上切屏（LVGL MOVE_TOP，350ms）
  *
- * @note 用户反馈 400ms 全屏 FADE_IN 不够丝滑；改为自检完成、等待呼吸停止后
- *       立即 lv_screen_load_anim(..., NONE, 0, 0, true) 直切主页（time=0/delay=0
- *       在 LVGL 内部走 immediate load 分支，并自动删除旧 splash）。
+ * @note 用户反馈 FADE_IN 不丝滑、直切又几乎没有过渡；最终采用切屏动画：
+ *       MOVE_TOP 让主页从屏幕下方滑入、splash 同步向上滑出，350ms 后自动删旧 splash。
  */
 void axk_ui_show_home(uint8_t variant)
 {
     lv_obj_t *home = axk_home_ui_create(NULL, variant);
 
-    lv_screen_load_anim(home, LV_SCREEN_LOAD_ANIM_NONE, 0U, 0U, true);
-    AXK_LOGI("[ui] show home variant=%u (direct switch)", (unsigned)variant);
+    lv_screen_load_anim(home, LV_SCREEN_LOAD_ANIM_MOVE_TOP, AXK_UI_HOME_TRANSITION_MS, 0U, true);
+    AXK_LOGI("[ui] show home variant=%u (slide-up %u ms)", (unsigned)variant,
+             (unsigned)AXK_UI_HOME_TRANSITION_MS);
 }

@@ -72,6 +72,8 @@
 
 - **开机动画→主页改为非沉浸直切（2026-12-16，补丁 18）**：移除 400ms 全屏 FADE_IN，`axk_ui_show_home()` 用 `LV_SCREEN_LOAD_ANIM_NONE, 0ms, auto_del=true` 直接切主页；gate 轮询 100→20ms；wait-breath 仍在 3300ms→自检完成期间续呼吸。flow_preview 同步 T_READY=4300 直切；make ota PASS 50.09s ok bank=1。
 
+- **主页过渡改为 LVGL 切屏动画（2026-12-16，补丁 19）**：`axk_ui_show_home()` 改用 `LV_SCREEN_LOAD_ANIM_MOVE_TOP` 350ms（主页从下往上滑入、splash 同步上移）；flow_preview 同步 T_READY=4300/T_SLIDE=350/T_END=4650；make ota PASS 35.91s ok bank=0。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

@@ -367,3 +367,15 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
   Headless Chrome 验证 3300/3950/4300ms 状态。
 - 验证：`make` PASS；`make ota` PASS（50.09s，ok bank=1）；实机日志含
   `[ui] show home variant=1 (direct switch)`，启动正常。
+
+
+## 2026-12-16（补丁 19）：开机动画→主页改为 LVGL 自带切屏动画（MOVE_TOP，从下往上 350ms）
+
+- 用户反馈直切“几乎没有过渡”；改用 LVGL 自带 `lv_screen_load_anim()`：
+  `LV_SCREEN_LOAD_ANIM_MOVE_TOP`，`AXK_UI_HOME_TRANSITION_MS=350U`，auto_del=true。
+  第 0→350ms 主页 y 由 460→0 从下方滑入，splash 同步 y 0→-460 向上滑出；结束后删除旧 splash。
+- 保留 wait-breath：自检完成即停呼吸，构建主页后启动切屏动画。
+- `flow_preview.html` 同步：`T_READY=4300`，`T_SLIDE=350`，`T_END=4650`；线性 translateY 460→0 / 0→-460；
+  Headless 验证 4300/4475/4650ms 三帧：splash y=0/-230/-460、home y=460/230/0。
+- 验证：`make` PASS；`make ota` PASS（35.91s，ok bank=0）；实机日志
+  `[ui] show home variant=1 (slide-up 350 ms)`。
