@@ -26,7 +26,7 @@
 #include "axk_ddcp_app.h"
 
 extern const lv_font_t axk_home_font16;
-extern const lv_font_t axk_home_font12;
+extern const lv_font_t axk_home_font18;
 extern const lv_font_t axk_home_clock;
 extern const lv_font_t axk_home_sec48;
 
@@ -306,8 +306,8 @@ static const char *const s_port_name[6] = {
     "温湿度", "雷达", "红外", "预留位", "预留位", "预留位"
 };
 
-/* 卡片内文字/进度条相对位置（460 空间实测） */
-static const int16_t s_card_title_x[6] = {91, 102, 103, 92, 90, 91};
+/* 卡片内文字/进度条相对位置（460 空间实测；名称 16px，右对齐 → x=137-10-字宽） */
+static const int16_t s_card_title_x[6] = {79, 95, 95, 79, 79, 79};
 static const uint16_t s_gauge_pm[6] = {682, 790, 462, 0, 0, 0}; /* 正常态进度条千分比 */
 
 static const int16_t s_card_x[3] = {13, 162, 310};
@@ -610,21 +610,21 @@ static void axk_home_header(lv_obj_t *s)
 
     (void)axk_home_box(s, 14, 10, 16, 16, 4, AXK_HOME_COLOR_BG, LV_OPA_TRANSP,
                        AXK_HOME_COLOR_TEXT, LV_OPA_COVER, 1);
-    (void)axk_home_label(s, "主控面板", AXK_HOME_COLOR_DIM, &axk_home_font12, 39, 11);
+    (void)axk_home_label(s, "主控面板", AXK_HOME_COLOR_DIM, &axk_home_font16, 39, 8);
 
     wifi_pill = axk_home_box(s, 294, 5, 75, 26, 13, AXK_HOME_COLOR_BG, LV_OPA_TRANSP,
                              0x3D3C3C, LV_OPA_COVER, 1);
     lv_obj_add_flag(wifi_pill, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(wifi_pill, axk_home_wifi_click_cb, LV_EVENT_CLICKED, NULL);
-    l = axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font16, 7, 2);
-    lv_obj_set_style_text_letter_space(l, 4, 0);
+    l = axk_home_label(wifi_pill, "WiFi", AXK_HOME_COLOR_TEXT, &axk_home_font18, 6, 0);
+    lv_obj_set_style_text_letter_space(l, 2, 0);
     s_wifi_dot = axk_home_box(wifi_pill, 59, 8, 9, 9, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_BLUE,
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     usb_pill = axk_home_box(s, 378, 5, 71, 26, 13, AXK_HOME_COLOR_BG, LV_OPA_TRANSP,
                             0x3D3C3C, LV_OPA_COVER, 1);
-    l = axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font16, 6, 2);
-    lv_obj_set_style_text_letter_space(l, 4, 0);
+    l = axk_home_label(usb_pill, "USB", AXK_HOME_COLOR_TEXT, &axk_home_font18, 5, 0);
+    lv_obj_set_style_text_letter_space(l, 2, 0);
     (void)axk_home_box(usb_pill, 55, 8, 9, 9, LV_RADIUS_CIRCLE, AXK_HOME_COLOR_BLUE,
                        LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 }
@@ -638,8 +638,8 @@ static void axk_home_hud(lv_obj_t *s)
     lv_obj_set_style_text_letter_space(s_clock_label, 3, 0);
     s_sec_label = axk_home_label(s, ":26", AXK_HOME_COLOR_SEC, &axk_home_sec48, 342, 132);
     lv_obj_set_style_text_letter_space(s_sec_label, 3, 0);
-    s_date_label = axk_home_label(s, "12月16日", AXK_HOME_COLOR_DIM, &axk_home_font12, 182, 182);
-    s_week_label = axk_home_label(s, "星期三", AXK_HOME_COLOR_DIM, &axk_home_font12, 249, 182);
+    s_date_label = axk_home_label(s, "12月16日", AXK_HOME_COLOR_DIM, &axk_home_font16, 182, 179);
+    s_week_label = axk_home_label(s, "星期三", AXK_HOME_COLOR_DIM, &axk_home_font16, 255, 179);
 }
 
 /**
@@ -722,13 +722,13 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
                                       AXK_HOME_COLOR_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     (void)snprintf(num, sizeof(num), "%02u", (unsigned)(idx + 1U));
-    (void)axk_home_label(card, num, AXK_HOME_COLOR_DIM, &axk_home_font12, 19, 9);
-    (void)axk_home_label(card, s_port_name[idx], AXK_HOME_COLOR_TEXT, &axk_home_font12,
-                         s_card_title_x[idx], 9);
+    (void)axk_home_label(card, num, AXK_HOME_COLOR_DIM, &axk_home_font16, 19, 7);
+    (void)axk_home_label(card, s_port_name[idx], AXK_HOME_COLOR_TEXT, &axk_home_font16,
+                         s_card_title_x[idx], 7);
 
     s_card_dot[idx] = axk_home_box(card, 19, s_card_dot_y[row], 14, 14, LV_RADIUS_CIRCLE,
                                    AXK_HOME_COLOR_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 2);
-    s_card_status[idx] = axk_home_label(card, "未知", AXK_HOME_COLOR_UNKNOWN, &axk_home_font12,
+    s_card_status[idx] = axk_home_label(card, "未知", AXK_HOME_COLOR_UNKNOWN, &axk_home_font16,
                                         39, s_card_status_y[row]);
 
     track = axk_home_box(card, 20, s_card_bar_y[row], 107, s_card_bar_h[row],

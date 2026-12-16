@@ -33,6 +33,8 @@
 - 修复（可诊断性）：`axk_ota.py` 不再丢弃设备输出，`no READY` / `no SEND` 会带上 `AXKOTA:ERR-*` 摘录
 - 构建：`make flash` / `make ota` / `make attitude` **统一使用 SDK 那套参数** `COMX`/`BAUDRATE`（不再另起 ota 专用变量）；根 `Makefile` 在 `include project.build` 之前补 `COMX ?= /dev/ttyUSB0`（SDK 缺省的 `COM5` 是 Windows 习惯，WSL 下打不开）、`BAUDRATE ?= 1500000`
 
+- **主页字号调整（2026-12-16 晚，用户反馈）**：除时间显示外字号偏小 → 主控面板/日期星期/卡片编号/名称/状态 12→16px（名称右对齐、x=79/95），WiFi/USB 16→18px；新增 `axk_home_font18.c`，删除不再使用的 `axk_home_font12.c`；时钟 124px / 秒 48px 不变。字体子集重生成（font16 补 未知/年/-/-）。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

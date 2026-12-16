@@ -56,7 +56,7 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
 - `app/ui/axk_home_ui.c` 重写为 460 空间实测版面（全部 lv_obj / lv_label + lv_draw_rect 装饰，无整屏图片）：
   - 顶栏：16×16 图标框 + 「主控面板」；WiFi 胶囊 (294,5) 75×26（可点开信息弹窗）、USB 胶囊 (378,5) 71×26，状态点 9×9。
   - 时间框（V4A）：四周刻度尺（114 个刻度矩形，蓝 #1184F2=主刻度 / 深灰 #494948=短刻度）+ 四角标记（弧线逐行实测）；
-    时钟 124px（Bahnschrift Light，近白 #F4F4F4）、秒 48px（#838383）、日期/星期 12px；
+    时钟 124px（Bahnschrift Light，近白 #F4F4F4）、秒 48px（#838383）、日期/星期 16px；
     左下 21 根柱状装饰 + 竖分隔线。
   - 分隔线 y=229（#2C2C2C）+ 左侧蓝色短条 (11,227) 26×6。
   - 6 路卡片：2×3（x=13/162/310，宽 137；y=244/340，高 85/87，圆角 14，#0B0B0B）；
@@ -67,9 +67,12 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   - WiFi：`axk_wifi_get_status()` → 胶囊内状态点蓝/灰；弹窗打开时读 SSID/信号/信道。
   - 6 路：`axk_ddcp_app_status()` + `axk_ddcp_app_call(1,7,8)`（读数取 bit0..5）
     → 正常（蓝，#1E9BF0）/待机（灰，#7E7E7E，空心环）/未知（黄 #B08A2E，DDCP 未就绪或读失败）。
-- 字体：`axk_home_font12.c`（Noto Sans SC Medium 12px 子集，新增 未知/年/- 等字符）、
-  `axk_home_font16.c`（保留给 WiFi 弹窗）、`axk_home_clock.c`（Bahnschrift Light 124px）、`axk_home_sec48.c`（48px）。
+- 字体（2026-12-16 晚按用户反馈「除时间显示外字体太小」放大后）：
+  `axk_home_font16.c`（Noto Sans SC Medium 16px 子集：主控面板/日期星期/卡片编号/名称/状态，含弹窗用字）、
+  `axk_home_font18.c`（18px：WiFi/USB 胶囊文字）、`axk_home_clock.c`（Bahnschrift Light 124px）、`axk_home_sec48.c`（48px）。
   字形由 fontTools 实例化 bahnschrift.ttf 的 wght=300（Light）后用 lv_font_conv 生成。
+  字体放大调整：主控面板/日期星期/卡片编号/名称/状态 12→**16px**（名称右对齐重定位：3 字 x=79、2 字 x=95），
+  WiFi/USB 16→**18px**；`axk_home_font12.c` 不再使用已删除；时间显示（124px 时钟 + 48px 秒）保持不变。
 - FPS 监控：`lvgl9_conf_user.h` 的 `LV_USE_PERF_MONITOR_POS` 改为 `LV_ALIGN_BOTTOM_RIGHT`。
 - 验证：SDL 模拟器截图 `ui_v4b_composite_emulator.png`（合成稿 vs 实跑，像素差异主要来自时钟字形）；
   实机 `make ota` PASS 30.84 s bank=1。串口日志：`[ui] home built (V4B blue + V4A HUD)` →
