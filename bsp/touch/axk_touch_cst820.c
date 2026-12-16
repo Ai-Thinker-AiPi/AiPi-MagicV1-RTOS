@@ -27,6 +27,15 @@
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
 
+/** @brief touch 日志开关：0=关掉（代码保留，改 1 恢复） */
+#define AXK_TOUCH_LOG_ENABLE 0
+#if AXK_TOUCH_LOG_ENABLE
+#define AXK_TOUCH_LOG(...) AXK_LOGI(__VA_ARGS__)
+#else
+#define AXK_TOUCH_LOG(...) ((void)0)
+#endif
+
+
 /** @brief 是否启用候选上报映射（1=按候选布局解析坐标，0=仅读原始字节） */
 #define AXK_TOUCH_CST820_USE_CANDIDATE_MAP 1
 
@@ -147,12 +156,12 @@ void axk_touch_scan_bus(void)
         msg.buffer = &dummy;
         msg.length = 1U;
         if (bflb_i2c_transfer(s_axk_touch_i2c, &msg, 1) == 0) {
-            AXK_LOGI("[touch] i2c1 found 0x%02x", (unsigned)addr);
+            AXK_TOUCH_LOG("[touch] i2c1 found 0x%02x", (unsigned)addr);
             found++;
         }
     }
 
-    AXK_LOGI("[touch] i2c1 scan done, %u device(s)", (unsigned)found);
+    AXK_TOUCH_LOG("[touch] i2c1 scan done, %u device(s)", (unsigned)found);
 
     /* 再扫一遍 i2c0（排除触摸挂在另一条总线） */
     {
@@ -166,11 +175,11 @@ void axk_touch_scan_bus(void)
                 msg.buffer = &dummy;
                 msg.length = 1U;
                 if (bflb_i2c_transfer(i2c0, &msg, 1) == 0) {
-                    AXK_LOGI("[touch] i2c0 found 0x%02x", (unsigned)addr);
+                    AXK_TOUCH_LOG("[touch] i2c0 found 0x%02x", (unsigned)addr);
                     n0++;
                 }
             }
-            AXK_LOGI("[touch] i2c0 scan done, %u device(s)", (unsigned)n0);
+            AXK_TOUCH_LOG("[touch] i2c0 scan done, %u device(s)", (unsigned)n0);
         }
     }
 }
@@ -199,7 +208,7 @@ int32_t axk_touch_init(void)
         bflb_mtimer_delay_ms(AXK_TOUCH_RST_LOW_MS);
         axk_touch_pin_write(true);
         bflb_mtimer_delay_ms(AXK_TOUCH_RST_WAIT_MS);
-        AXK_LOGI("[touch] TP_RST(IO%u) -> %d", (unsigned)AXK_TOUCH_PIN_RST,
+        AXK_TOUCH_LOG("[touch] TP_RST(IO%u) -> %d", (unsigned)AXK_TOUCH_PIN_RST,
                  (int)bflb_gpio_read(s_axk_touch_gpio, AXK_TOUCH_PIN_RST));
     }
 
@@ -215,11 +224,11 @@ int32_t axk_touch_init(void)
             m[0].addr = 0x19U; m[0].flags = I2C_M_WRITE; m[0].buffer = &reg; m[0].length = 1U;
             m[1].addr = 0x19U; m[1].flags = I2C_M_READ;  m[1].buffer = &id;  m[1].length = 1U;
             if (bflb_i2c_transfer(s_axk_touch_i2c, m, 2) == 0) {
-                AXK_LOGI("[touch] dev 0x19 WHO_AM_I=0x%02x %s", (unsigned)id,
+                AXK_TOUCH_LOG("[touch] dev 0x19 WHO_AM_I=0x%02x %s", (unsigned)id,
                          (id == 0x11U) ? "(SC7A20 加速度计)" : "(未知)");
             }
             if (s_axk_touch_gpio != NULL) {
-                AXK_LOGI("[touch] TP_INT(IO%u)=%d  TP_RST(IO%u)=%d", (unsigned)AXK_TOUCH_PIN_INT,
+                AXK_TOUCH_LOG("[touch] TP_INT(IO%u)=%d  TP_RST(IO%u)=%d", (unsigned)AXK_TOUCH_PIN_INT,
                          (int)bflb_gpio_read(s_axk_touch_gpio, AXK_TOUCH_PIN_INT), (unsigned)AXK_TOUCH_PIN_RST,
                          (int)bflb_gpio_read(s_axk_touch_gpio, AXK_TOUCH_PIN_RST));
             }
@@ -227,7 +236,7 @@ int32_t axk_touch_init(void)
         return -2;
     }
 
-    AXK_LOGI("[touch] cst820 ack, reg0=0x%02x", (unsigned)probe);
+    AXK_TOUCH_LOG("[touch] cst820 ack, reg0=0x%02x", (unsigned)probe);
 
     return 0;
 }
@@ -321,7 +330,7 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
         if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 100U) {
             s_last_log_ms = bflb_mtimer_get_time_ms();
-            AXK_LOGI("[touch] (%u,%u) points=%u", (unsigned)p.x, (unsigned)p.y, (unsigned)p.points);
+            AXK_TOUCH_LOG("[touch] (%u,%u) points=%u", (unsigned)p.x, (unsigned)p.y, (unsigned)p.points);
         }
     } else {
         s_axk_touch_pressed = false;
@@ -349,7 +358,7 @@ int32_t axk_touch_lvgl_init(void)
         }
     }
 
-    AXK_LOGI("[touch] lvgl indev registered");
+    AXK_TOUCH_LOG("[touch] lvgl indev registered");
     return 0;
 }
 
