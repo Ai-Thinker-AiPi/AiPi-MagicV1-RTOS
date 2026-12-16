@@ -38,6 +38,17 @@ int32_t axk_ddcp_app_start(void);
 int32_t axk_ddcp_app_status(uint32_t *cap_count, uint8_t *ready, uint32_t *rx_bytes);
 
 /**
+ * @brief 查询已登记能力里是否包含指定 (plugin_id, cap_id)
+ *
+ * @param[in] plugin_id 插件编号
+ * @param[in] cap_id    能力编号
+ * @return    1 存在（且会话 ready）；0 未就绪/不存在
+ * @note      供调用方在发起能力调用前做能力存在性检查，避免对不存在的 cap 反复调用
+ *             触发传输层的连续失败计数而误判会话失效。
+ */
+uint8_t axk_ddcp_app_has_cap(uint8_t plugin_id, uint8_t cap_id);
+
+/**
  * @brief 读链路计数（供诊断模块自检）
  *
  * @param[out] timeout 超时次数，可为空

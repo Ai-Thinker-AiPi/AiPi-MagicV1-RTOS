@@ -257,6 +257,21 @@ int32_t axk_ddcp_app_status(uint32_t *cap_count, uint8_t *ready, uint32_t *rx_by
 }
 
 /**
+ * @brief 查询已登记能力里是否包含指定 (plugin_id, cap_id)
+ *
+ * @param[in] plugin_id 插件编号
+ * @param[in] cap_id    能力编号
+ * @return    1 存在（且会话 ready）；0 未就绪/不存在
+ */
+uint8_t axk_ddcp_app_has_cap(uint8_t plugin_id, uint8_t cap_id)
+{
+    if (s_ready == 0U) {
+        return 0U;
+    }
+    return (axk_cap_lookup_id(&s_reg, plugin_id, cap_id) != NULL) ? 1U : 0U;
+}
+
+/**
  * @brief 调用一个能力（走能力层分派）
  *
  * @param[in]  plugin_id 插件编号

@@ -35,6 +35,9 @@
 
 - **主页字号调整（2026-12-16 晚，用户反馈）**：除时间显示外字号偏小 → 主控面板/日期星期/卡片编号/名称/状态 12→16px（名称右对齐、x=79/95），WiFi/USB 16→18px；新增 `axk_home_font18.c`，删除不再使用的 `axk_home_font12.c`；时钟 124px / 秒 48px 不变。字体子集重生成（font16 补 未知/年/-/-）。
 
+- **主页改版 V7（2026-12-16 晚）**：按用户提供的 460触屏主页V7-时钟收窄卡片舒展 SVG（青绿→蓝）用 LVGL 原生控件重建：6 张舒展卡片 2 列×3 行（213×102）、左上图标 + WiFi/USB 胶囊、底部 58px 窄时钟 + 30px 秒 + 日期星期；正常/待机/未知三态；新增 font18(重生成)/sec30/value50/unit24 字体，删除 sec48。设计源/蓝版/参考渲染/实跑截图：`docs/home/design_v7_*.svg`、`design_v7_blue_460.png`、`ui_v7_emulator.png`。验证：SDL 模拟器 + 实机 make ota PASS。
+- **依赖升级 aipi-os beta-v0.0.31 → beta-v0.0.32（DDCP v1.6.0, ABI v1.3）**：Power 板 v0.2.6 的 tools/list 元数据分页需要 v1.6 客户端翻页，旧 v1.5.2 仅见第一页 3 条（power.ch1..ch3）→ 1.7 不存在 → 未知 + 会话重建循环；升级后实机翻 3 页收到 8 caps，`home ports ok=1 mask=0x00`。新增 `axk_ddcp_app_has_cap()`，调用前先查能力避免误计失败。preflight 54/54 通过（tag=beta-v0.0.32 commit=fbd5ef4）。
+
 ### 已知边界
 
 - `app/*` 均为空目录占位（`.gitkeep`），从 V1a 起逐个补齐

@@ -79,3 +79,34 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
   `[ui] home refresh started: 10:51:22 wifi=0 ddcp_ok=1 mask=0x00` →
   `[ui] home wifi connected`（WiFi 重连后状态点刷新）；触摸回调 `[ui] home card click CHn state=1` 正常。
   （2026-12-16 实机在位位图 0x00 → 6 路显示「待机」，接上负载后应按在位位图变成「正常」。）
+
+
+## 2026-12-16 晚：切换到 V7「时钟收窄 · 卡片舒展」（绿色 → 蓝色）
+
+- 设计源：`design_v7_source.svg`（用户提供 V7 SVG，绿色 #0cea9a 系）；色相 +50° →
+  `design_v7_blue.svg`（主色 #0cea9a→**#0c81ea**；#097850→#094478、#1e8d65→#1e598d、#41af88→#417aaf；灰色不变）。
+  460 渲染参考：`design_v7_blue_460.png`。
+- `app/ui/axk_home_ui.c` 改为 V7 版面（全部 lv_obj / lv_label + lv_draw_rect，无整屏贴图）：
+  - 顶部：左上 16×16 图标框；右上 WiFi 胶囊 (271,5) 89×24、USB 胶囊 (367,5) 82×24，
+    内含 LV_SYMBOL_WIFI / LV_SYMBOL_USB 图标（Montserrat 24）+ 白色文字 + 蓝色数字（WiFi 连接 1 / 离线 0）。
+  - 6 张舒展卡片 2 列 × 3 行：x=11 / 236，宽 213；y=34 / 145 / 254，高 102 / 101 / 103（01/02 顶行、03/04 中行、05/06 底行）。
+  - 正常：2px #1b1a1a 实线框 + 左侧 8×97 蓝条 + 18px 白色名称/编号 + 50px 大读数 + 24px 单位
+    + 16px 状态点与蓝色「正常」+ 右下 3 段 22×8 蓝条。
+  - 待机：2px #302f2f 虚线框 + 3×2 的 19×15 预留位方格 + #757475 名称 + 空心灰点 + #c0c0bf「待机」+ 暗小条。
+  - 未知（DDCP 未就绪 / 无 1.7 / 读失败）：黄色 #B08A2E；只有正常态才显示示例读数。
+  - 底部：蓝色短条 (11,376) 34×7；收窄时钟 58px Bahnschrift Light 蓝色「09:41」；30px 白秒「26」；
+    右下 18px #a8a7a7 日期 / 星期。
+- 字体：font16（状态/页内数字）、font18（名称、编号、日期、星期）、clock (58px)、sec30 (30px)、
+  value50 (50px 数字+小数点)、unit24 (24px °C/m)。
+- 数据刷新：RTC 1 s（星期按 Y/M/D 计算，不用 BM8563 周寄存器）；`axk_wifi_get_status()` → WiFi 数字 1/0；
+  DDCP 1.7#8 在位位图 → 正常/待机/未知。示例读数（25.6 / 0.42 / 0.97）为设计稿占位，本机暂无对应传感器驱动。
+- **依赖升级**：`libs/aipi-os` beta-v0.0.31 (DDCP v1.5.2) → **beta-v0.0.32 (DDCP v1.6.0 / ABI v1.3)**。
+  Power 板 v0.2.6 的 tools/list 带 v1.6 元数据分页（3 页 × 3 条）：旧客户端只看到第一页 3 条
+  （power.ch1..ch3）→ 1.7 不存在 → 未知，并每 3 次失败触发会话重建。升级后实机 `tools/list cursor=3/6`
+  → `[ddcp] ready: 8 caps`（power.ch1..6 / power.read / power.mask）→ `[ui] home ports ok=1 mask=0x00`。
+  另增 `axk_ddcp_app_has_cap(plugin,cap)`：UI 调用 1.7 前先查能力是否存在，不存在就不调用，避免误触发失败计数。
+- 验证：SDL 模拟器截图 `ui_v7_emulator.png`（vs `design_v7_460` 渲染：mean abs 11.14，diff>30 13.3%，
+  余差主要来自字体字形：时钟/大数字用近似 Bahnschrift Light，名称/状态用 Noto Sans SC）；
+  实机 `make ota` 自动重试后 PASS（ok bank=1）；串口 `[ui] home built (V7 narrow clock / stretched cards, blue)`、
+  `[ui] home ports ready=1 ok=1 mask=0x00`（在板位图 0 → 6 路显示待机）、`[ui] home wifi connected`。
+  preflight：manifest 54/54、sdk v2.3.40、ABI 0x5 通过（tag=beta-v0.0.32 commit=fbd5ef4）。
