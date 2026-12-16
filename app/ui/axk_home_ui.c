@@ -102,17 +102,6 @@ static const uint8_t s_bar_w[6][3] = {
     {22, 23, 23}, {23, 22, 23}, {22, 23, 23},
     {22, 22, 23}, {22, 23, 23}, {22, 22, 23}
 };
-/* 编号→名称点阵：逐卡实测 bbox（460 绝对坐标）。各卡个数不同：CH3 为 6 个，其余 5 个 */
-static const uint16_t s_dots_abs[6][6][4] = {
-    {{73, 82, 5, 4}, {85, 82, 4, 4}, {97, 82, 4, 4}, {108, 82, 4, 4}, {120, 82, 5, 5}, {0, 0, 0, 0}},
-    {{307, 82, 5, 4}, {320, 82, 4, 4}, {332, 82, 4, 4}, {343, 82, 5, 5}, {354, 82, 5, 4}, {0, 0, 0, 0}},
-    {{77, 183, 4, 4}, {90, 183, 4, 4}, {101, 183, 4, 4}, {112, 183, 4, 4}, {122, 183, 5, 4}, {132, 183, 4, 4}},
-    {{302, 183, 4, 4}, {314, 183, 4, 4}, {325, 183, 4, 4}, {336, 183, 4, 4}, {346, 183, 4, 4}, {0, 0, 0, 0}},
-    {{77, 285, 4, 4}, {89, 285, 4, 4}, {101, 285, 3, 4}, {111, 285, 5, 4}, {125, 285, 4, 4}, {0, 0, 0, 0}},
-    {{302, 285, 4, 4}, {314, 285, 4, 4}, {325, 285, 4, 4}, {337, 285, 3, 4}, {348, 285, 4, 4}, {0, 0, 0, 0}}
-};
-static const uint8_t s_dot_count[6] = {5, 5, 6, 5, 5, 5};
-
 static lv_obj_t *s_home_screen;
 static lv_obj_t *s_decor;
 static lv_obj_t *s_wifi_modal;
@@ -514,10 +503,6 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
         int32_t cx = s_card_x[col];
         int32_t cy = s_card_y[row];
         int32_t ch = s_card_h[row];
-        int32_t x;
-        uint32_t leader = ((s_card_state[i] == AXK_HOME_PORT_NORMAL) || (s_card_state[i] == AXK_HOME_PORT_ABNORMAL) ||
-                            (s_card_state[i] == AXK_HOME_PORT_WARNING))
-                              ? AXK_HOME_COLOR_DIM : AXK_HOME_COLOR_DIM2;
 
         if (s_card_state[i] == AXK_HOME_PORT_NORMAL) {
             axk_home_draw_frame(layer, cx, cy, 213, ch, 10, AXK_HOME_COLOR_LINE, 2);
@@ -529,13 +514,6 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
             axk_home_draw_dashed_frame(layer, &base, cx, cy, 213, ch,
                                        (s_card_state[i] == AXK_HOME_PORT_STANDBY) ? AXK_HOME_COLOR_TILE
                                                                                    : AXK_HOME_COLOR_UNKNOWN);
-        }
-
-        /* 编号 → 名称之间的点阵：逐卡按 SVG 实测 bbox（CH3 六个点，其余五个点） */
-        for (x = 0; x < (int32_t)s_dot_count[i]; x++) {
-            axk_home_draw_rect(layer, &base,
-                               (int32_t)s_dots_abs[i][x][0], (int32_t)s_dots_abs[i][x][1],
-                               (int32_t)s_dots_abs[i][x][2], (int32_t)s_dots_abs[i][x][3], leader, 1);
         }
     }
 }
