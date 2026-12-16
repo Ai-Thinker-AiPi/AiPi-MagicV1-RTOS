@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MagicV1 主页设计 · 460×460</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #141414; }
+  body { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 24px 0 30px;
+         font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif; color: #ddd; }
+  body.clean { background: #000; display: block; padding: 0; }
+  .stage { position: relative; width: 460px; height: 460px; background: #000; overflow: hidden; flex: none; }
+  .wifi { position: absolute; left: 18px; top: 16px; height: 28px; display: flex; align-items: center;
+          gap: 8px; font-size: 18px; color: #fff; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #37e08a; }
+  .wifi .rssi { font-size: 14px; color: #8a8a8a; }
+  .clock { position: absolute; left: 0; top: 68px; width: 460px; text-align: center;
+           color: #fff; font-size: 96px; font-weight: 300; letter-spacing: 2px; line-height: 104px; }
+  .date { position: absolute; left: 0; top: 178px; width: 460px; text-align: center;
+          color: #9b9b9b; font-size: 18px; letter-spacing: 1px; }
+  .sect { position: absolute; left: 18px; top: 232px; font-size: 16px; color: #c9c9c9; letter-spacing: 1px; }
+  .count { position: absolute; right: 18px; top: 232px; font-size: 16px; color: #8a8a8a; }
+  .grid { position: absolute; left: 16px; top: 262px; width: 428px; display: flex; flex-wrap: wrap; gap: 10px; }
+  .card { width: 136px; height: 84px; box-sizing: border-box; border-radius: 12px; background: #0e0e0e;
+          border: 1px solid #2b2b2b; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+  .ch { font-size: 15px; color: #9a9a9a; letter-spacing: 1px; }
+  .st { display: flex; align-items: center; gap: 8px; font-size: 18px; color: #eaeaea; }
+  .st .dot { width: 8px; height: 8px; }
+  .st.on { color: #37e08a; }
+  .st.off { color: #6c6c6c; }
+  .st.off .dot { background: #3a3a3a; }
+  .st.unknown { color: #b08a2e; }
+  .st.unknown .dot { background: #b08a2e; }
+  .ctrl { display: flex; gap: 8px; font-size: 13px; }
+  .ctrl button { background: #333; color: #eee; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  body.clean .ctrl { display: none; }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="wifi"><span class="dot"></span><span id="wifi-text">WiFi 已连接</span><span class="rssi" id="wifi-rssi">-32 dBm</span></div>
+    <div class="clock" id="clock">08:55</div>
+    <div class="date" id="date">2026-12-16 星期三</div>
+    <div class="sect">接口接入</div>
+    <div class="count" id="count">3 / 6 已接入</div>
+    <div class="grid" id="grid"></div>
+  </div>
+  <div class="ctrl">
+    <button onclick="setState('normal')">正常（WiFi已连接 3/6）</button>
+    <button onclick="setState('offline')">WiFi 未连接 / 0/6</button>
+    <button onclick="setState('unknown')">DDCP 未知</button>
+  </div>
+<script>
+const plugState = [1,0,1,0,0,1];
+function render() {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  for (let i = 0; i < 6; i++) {
+    const v = plugState[i];
+    const cls = v === 1 ? 'on' : (v === 0 ? 'off' : 'unknown');
+    const txt = v === 1 ? '已接入' : (v === 0 ? '未接入' : '未知');
+    grid.innerHTML += `<div class="card"><div class="ch">CH${i+1}</div><div class="st ${cls}"><span class="dot"></span>${txt}</div></div>`;
+  }
+  const n = plugState.filter(x => x === 1).length;
+  document.getElementById('count').textContent = `${n} / 6 已接入`;
+  const wifi = document.getElementById('wifi-text'), rssi = document.getElementById('wifi-rssi');
+  if (wifiState === 1) { wifi.textContent = 'WiFi 已连接'; rssi.textContent = '-32 dBm'; rssi.style.display = 'inline'; }
+  else if (wifiState === 0) { wifi.textContent = 'WiFi 未连接'; rssi.style.display = 'none'; }
+  document.querySelector('.wifi .dot').style.background = wifiState === 1 ? '#37e08a' : '#3a3a3a';
+}
+let wifiState = 1;
+function setState(s) {
+  if (s === 'normal') { wifiState = 1; plugState.splice(0,6,1,0,1,0,0,1); }
+  else if (s === 'offline') { wifiState = 0; plugState.splice(0,6,0,0,0,0,0,0); }
+  else { wifiState = 1; plugState.splice(0,6,null,null,null,null,null,null); }
+  render();
+}
+const q = new URLSearchParams(location.search);
+if (q.has('clean')) document.body.classList.add('clean');
+if (q.has('state')) setState(q.get('state')); else render();
+</script>
+</body>
+</html>
