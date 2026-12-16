@@ -40,3 +40,10 @@ HTML 设计源：`index.html`（可打开预览；底部按钮切换三种示例
 - 过渡：400ms smoothstep —— splash 淡出并上移 16px；主页淡入并从下方 12px 升上来。
 - 关键帧：`flow_1500ms.png`（动画中段）、`flow_3800ms.png`（过渡中段）、`flow_4000ms.png`（主页，与 preview_normal.png 逐像素一致）。
 - 预览：`/mnt/d/Users/Seahi/Desktop/home-preview/flow_preview.html`
+
+
+## V4A / V4B 实现后的 LVGL 模拟器预览
+
+- `ui_v4a_emulator.png`：app/ui/axk_home_ui.c 的 V4A 版在 LVGL SDL 模拟器实跑截图（460×460）
+- `ui_v4b_emulator.png`：V4B 版实跑截图
+- 两版都用 LVGL 原生控件构建（label / obj / box / font），不是整屏图片。
