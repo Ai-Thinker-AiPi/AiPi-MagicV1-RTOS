@@ -33,6 +33,25 @@
   .st.on { color: #37e08a; }
   .st.off { color: #6c6c6c; }
   .st.off .dot { background: #3a3a3a; }
+
+  .hit { position: absolute; background: transparent; border: 1px solid transparent; border-radius: 14px;
+         cursor: pointer; padding: 0; z-index: 5; }
+  .hit:hover { border-color: rgba(31,240,150,.55); }
+  .hit:active { background: rgba(31,240,150,.12); }
+  .wifi-mask { display: none; position: absolute; left: 0; top: 0; width: 460px; height: 460px;
+               background: rgba(0,0,0,.66); align-items: center; justify-content: center; z-index: 20; }
+  .wifi-mask.show { display: flex; }
+  .wifi-panel { position: relative; width: 360px; min-height: 276px; box-sizing: border-box; background: #111;
+                border: 1px solid #3a3a3a; border-radius: 18px; padding: 20px; color: #fff; }
+  .wifi-title { font-size: 16px; color: #fff; margin-bottom: 12px; }
+  .wifi-close { position: absolute; right: 14px; top: 14px; background: #222; color: #d0d0d0; border: 0;
+                border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+  .wifi-row { display: flex; font-size: 14px; line-height: 26px; color: #eee; }
+  .wifi-row span { width: 64px; color: #8a8a8a; }
+  .wifi-hint { margin-top: 12px; color: #555; font-size: 12px; }
+  .toast { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); background: rgba(20,60,45,.95);
+           border: 1px solid #1ff096; color: #d8ffe9; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+           opacity: 0; transition: opacity .18s; pointer-events: none; z-index: 30; white-space: nowrap; }
   .ctrl { display: flex; align-items: center; gap: 10px; font-size: 13px; }
   .ctrl input[type=range] { width: 300px; }
   .ctrl button { background: #333; color: #eee; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
@@ -48,7 +67,26 @@
     </div>
     <div class="home" id="home">
       <img src="design_v4b_source.svg" alt="MagicV1 主页 V4B 胶囊柔化仪表" width="460" height="460">
+      <button class="hit" data-kind="wifi" title="WiFi 信息" style="left:294px;top:4px;width:80px;height:28px"></button>
+      <button class="hit" data-kind="card" data-card="1" style="left:13px;top:247px;width:137px;height:83px"></button>
+      <button class="hit" data-kind="card" data-card="2" style="left:162px;top:247px;width:137px;height:83px"></button>
+      <button class="hit" data-kind="card" data-card="3" style="left:312px;top:247px;width:137px;height:83px"></button>
+      <button class="hit" data-kind="card" data-card="4" style="left:13px;top:340px;width:137px;height:87px"></button>
+      <button class="hit" data-kind="card" data-card="5" style="left:162px;top:340px;width:137px;height:87px"></button>
+      <button class="hit" data-kind="card" data-card="6" style="left:312px;top:340px;width:137px;height:87px"></button>
     </div>
+    <div class="wifi-mask" id="wifiMask">
+      <div class="wifi-panel" id="wifiPanel">
+        <div class="wifi-title">WiFi 信息</div>
+        <button class="wifi-close" id="wifiClose">关闭</button>
+        <div class="wifi-row"><span>SSID</span><b>FAE@Seahi</b></div>
+        <div class="wifi-row"><span>状态</span><b style="color:#1ff096">已连接</b></div>
+        <div class="wifi-row"><span>信号</span><b>-32 dBm</b></div>
+        <div class="wifi-row"><span>信道</span><b>6</b></div>
+        <div class="wifi-hint">点击空白处关闭</div>
+      </div>
+    </div>
+    <div class="toast" id="toast"></div>
   </div>
   <div class="ctrl">
     <button id="replay">重播</button>
@@ -100,6 +138,7 @@ function render(t) {
   splash.style.transform = `translateY(${(-16 * tr).toFixed(1)}px)`;
   home.style.opacity = String(tr);
   home.style.transform = `translateY(${(12 * (1 - tr)).toFixed(1)}px)`;
+  home.style.pointerEvents = tr > 0.5 ? 'auto' : 'none';
   seek.value = t; tlabel.textContent = Math.round(t) + ' ms';
   window.__lastT = t;
 }
@@ -119,6 +158,28 @@ function play() {
   requestAnimationFrame(step);
 }
 function pause() { playing = false; document.getElementById('playbtn').textContent = '播放'; }
+const wifiMask = document.getElementById('wifiMask');
+let toastTimer = 0;
+function closeWifiModal() { wifiMask.classList.remove('show'); }
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.style.opacity = '1';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.opacity = '0'; }, 1400);
+}
+document.querySelectorAll('.hit[data-kind="wifi"]').forEach((b) => {
+  b.addEventListener('click', () => { wifiMask.classList.add('show'); });
+});
+document.querySelectorAll('.hit[data-kind="card"]').forEach((b) => {
+  const names = ['温湿度','雷达','红外','预留位','预留位','预留位'];
+  b.addEventListener('click', () => { showToast('已点击 CH' + b.dataset.card + ' ' + names[+b.dataset.card - 1]); });
+});
+wifiMask.addEventListener('click', (e) => { if (e.target === wifiMask) closeWifiModal(); });
+document.getElementById('wifiClose').addEventListener('click', closeWifiModal);
+document.getElementById('wifiPanel').addEventListener('click', (e) => e.stopPropagation());
+document.getElementById('replay').addEventListener('click', closeWifiModal);
+document.getElementById('seek').addEventListener('input', closeWifiModal);
+
 buildHome();
 const q = new URLSearchParams(location.search);
 if (q.has('clean')) document.body.classList.add('clean');
