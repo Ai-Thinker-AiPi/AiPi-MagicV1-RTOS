@@ -167,8 +167,13 @@ static uint32_t s_prev_ins_mask;
 /** @brief 设备接入提示文本与失效刷新计数（提示栏短暂显示） */
 static char s_ins_hint_text[48];
 static uint32_t s_ins_hint_until;
+/** @brief 已插入但还在等握手/插件信息的通道位图 + 截止 tick */
+static uint32_t s_ins_pending_mask;
+static uint32_t s_ins_pending_until;
 /** @brief 设备接入提示持续 4 个 1s 刷新周期 */
 #define AXK_HOME_INS_HINT_TICKS 4U
+/** @brief 插入后等待插件信息的截止 tick 数（超时放弃提示） */
+#define AXK_HOME_INS_PENDING_TICKS 15U
 
 /**
  * @brief 把电流 mA 格式化为十进制整数文本（与遥测原始单位一致，保留毫安分辨率）
@@ -1764,31 +1769,15 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         uint32_t new_bits = ins_now & (~s_prev_ins_mask) & 0x3FU;
 
         s_prev_ins_mask = ins_now;
+        s_ins_pending_mask &= ins_now;    /* 掉了的通道不再等提示 */
         if (new_bits != 0U) {
-            uint32_t new_cnt = 0U;
-            uint32_t first = 0U;
-            uint32_t n;
-
-            for (n = 0U; n < 6U; n++) {
-                if (((new_bits >> n) & 1U) != 0U) {
-                    if (new_cnt == 0U) {
-                        first = n;
-                    }
-                    new_cnt++;
-                }
-            }
-            if (new_cnt == 1U) {
-                (void)snprintf(s_ins_hint_text, sizeof(s_ins_hint_text), "CH%u · %s已接入",
-                               (unsigned)(first + 1U), s_port_name[first]);
-            } else {
-                (void)snprintf(s_ins_hint_text, sizeof(s_ins_hint_text),
-                               "%u 个设备已接入 · CH%u %s", (unsigned)new_cnt,
-                               (unsigned)(first + 1U), s_port_name[first]);
-            }
-            s_ins_hint_until = s_refresh_count + AXK_HOME_INS_HINT_TICKS;
+            /* 先挂起：等握手成功拿到插件名（manifest.title）后再提示，不显示“负载已接入” */
+            s_ins_pending_mask |= new_bits;
+            s_ins_pending_until = s_refresh_count + AXK_HOME_INS_PENDING_TICKS;
+            s_ins_hint_until = 0U;
+            s_ins_hint_text[0] = '\0';
             axk_backlight_wake();
-            AXK_LOGI("[ui] device inserted: mask=0x%02x text=%s", (unsigned)new_bits,
-                     s_ins_hint_text);
+            AXK_LOGI("[ui] device inserted: mask=0x%02x (wait plugin info)", (unsigned)new_bits);
             (void)axk_ch_ddcp_start();   /* 新设备接入：触发一次握手扫描 */
             diff = 1U;
         }
@@ -1896,6 +1885,37 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                 }
             }
         }
+        if (s_ins_pending_mask != 0U) {
+            uint32_t n;
+
+            for (n = 0U; n < 6U; n++) {
+                const axk_ch_slot_t *ps = NULL;
+                const char *pt = NULL;
+
+                if (((s_ins_pending_mask >> n) & 1U) == 0U) {
+                    continue;
+                }
+                ps = axk_ch_ddcp_slot((uint8_t)n);
+                if ((ps == NULL) || (ps->state != AXK_CH_DDCP_SLOT_READY)) {
+                    continue;
+                }
+                pt = (ps->manifest.title[0] != '\0') ? ps->manifest.title
+                        : ((ps->name[0] != '\0') ? ps->name : "插件");
+                (void)snprintf(s_ins_hint_text, sizeof(s_ins_hint_text), "CH%u · %s已接入",
+                               (unsigned)(n + 1U), pt);
+                s_ins_hint_until = s_refresh_count + AXK_HOME_INS_HINT_TICKS;
+                s_ins_pending_mask &= (uint32_t)~(1U << n);
+                AXK_LOGI("[ui] device ready: CH%u %s -> hint=%s", (unsigned)(n + 1U), pt,
+                         s_ins_hint_text);
+                diff = 1U;
+                break;
+            }
+            if ((s_ins_pending_mask != 0U) && (s_refresh_count >= s_ins_pending_until)) {
+                AXK_LOGI("[ui] device insert: no plugin info, drop hint mask=0x%02x",
+                         (unsigned)s_ins_pending_mask);
+                s_ins_pending_mask = 0U;
+            }
+        }
         if (diff != 0U) {
             lv_obj_invalidate(s_decor);
             axk_home_alert_update();
@@ -1967,6 +1987,8 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_prev_ins_mask = 0U;
     s_ins_hint_until = 0U;
     s_ins_hint_text[0] = '\0';
+    s_ins_pending_mask = 0U;
+    s_ins_pending_until = 0U;
     for (uint32_t vi = 0U; vi < 6U; vi++) {
         s_card_value_text[vi][0] = '\0';
         s_card_dual_text[vi][0] = '\0';
