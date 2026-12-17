@@ -1,5 +1,10 @@
-# 8 MiB Flash: preserve the original first 4 MiB layout and place FW1
-# at 4 MiB. FW0 and FW1 are both 2 MiB; mfg is no longer aliased to FW1.
+# 8 MiB Flash, dual-bank OTA with enlarged FW banks.
+#   0x000000..0x010000  Boot2 + 分区表（0xE000/0xF000 两份）
+#   0x010000..0x300000  FW bank0 (0x2F0000 = 3,080,192 B)
+#   0x310000..0x600000  FW bank1 (0x2F0000)
+#   0x600000..0x609000  应用自管元信息（分区表外）：OTA meta / state / param / slot
+#   0x609000..0x7F9000  mfg / media / PSM / KEY / DATA / factory（从旧 0x210000..0x400000 整体后移）
+#   （0x300000..0x310000 与 0x7F9000..0x800000 为对齐余量，未分配）
 [pt_table]
 #partition table is 4K in size
 address0 = 0xE000
@@ -27,9 +32,9 @@ type = 0
 name = "FW"
 device = 0
 address0 = 0x10000
-size0 = 0x200000
-address1 = 0x400000
-size1 = 0x200000
+size0 = 0x2F0000
+address1 = 0x310000
+size1 = 0x2F0000
 # compressed image must set len,normal image can left it to 0
 len = 0
 # If header is 1, it will add the header.
@@ -41,7 +46,7 @@ security= 1
 type = 10
 name = "mfg"
 device = 0
-address0 = 0x210000
+address0 = 0x609000
 size0 = 0x168000
 address1 = 0
 size1 = 0
@@ -56,7 +61,7 @@ security= 1
 type = 2
 name = "media"
 device = 0
-address0 = 0x378000
+address0 = 0x771000
 size0 = 0x71000
 address1 = 0
 size1 = 0
@@ -71,7 +76,7 @@ security= 0
 type = 3
 name = "PSM"
 device = 0
-address0 = 0x3E9000
+address0 = 0x7E2000
 size0 = 0x8000
 address1 = 0
 size1 = 0
@@ -86,7 +91,7 @@ security= 0
 type = 4
 name = "KEY"
 device = 0
-address0 = 0x3F1000
+address0 = 0x7EA000
 size0 = 0x2000
 address1 = 0
 size1 = 0
@@ -101,7 +106,7 @@ security= 0
 type = 5
 name = "DATA"
 device = 0
-address0 = 0x3F3000
+address0 = 0x7EC000
 size0 = 0x5000
 address1 = 0
 size1 = 0
@@ -116,7 +121,7 @@ security = 0
 type = 6
 name = "factory"
 device = 0
-address0 = 0x3F8000
+address0 = 0x7F1000
 size0 = 0x8000
 address1 = 0
 size1 = 0

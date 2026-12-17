@@ -116,11 +116,19 @@ make CHIP=bl618dg BOARD=board/magicv1 PYTHON=python3
 | 分区 | 起始 | 大小 |
 |---|---|---|
 | Boot2 | 0x0 | 0xE000 |
-| FW (bank0) | 0x10000 | 2 MiB |
-| mfg | 0x210000 | 1.4 MiB |
-| media | 0x378000 | 452 KiB |
-| **FW (bank1)** | **0x400000** | **2 MiB** |
-| PSM / KEY / DATA / factory | 0x3E9000 起 | 见 toml |
+| **FW (bank0)** | **0x10000** | **0x2F0000（3.08 MB）** |
+| **FW (bank1)** | **0x310000** | **0x2F0000（3.08 MB）** |
+| （分区表外）OTA meta / state / param / slot | 0x600000 | 0x9000（36 KB，应用自管，不动） |
+| mfg | 0x609000 | 0x168000 |
+| media | 0x771000 | 0x71000 |
+| PSM | 0x7E2000 | 0x8000 |
+| KEY / DATA / factory | 0x7EA000 / 0x7EC000 / 0x7F1000 | 0x2000 / 0x5000 / 0x8000 |
+
+> 2026-12-17：此前 FW 两个 bank 各 2 MiB（0x200000），8 MiB 里 0x600000 之后有 OTA meta/state/param/slot
+> （0x9000）以及约 2 MB 未分配。本次把 FW 两个 bank 各扩到 **0x2F0000**：bank0 0x10000..0x300000、
+> bank1 0x310000..0x600000；mfg..factory 整体搬到 0x609000 之后；OTA meta 区（0x600000 起）地址不变。
+> 还有 0x300000..0x310000（64 KB）与 0x7F9000..0x800000（28 KB）对齐余量。
+> **切分区表要 `make flash`（写 0xE000/0xF000 分区表），之后 `make ota` 才能按新大小落到另一个 bank。**
 
 切换分区表必须用 `make flash`（ISP，写 0xE000/0xF000 的分区表），之后 `make ota` 才会落到另一个 bank。
 实测：`make flash COMX=/dev/ttyACM0` → `Verification succeeded`；随后 `make ota COMX=/dev/ttyACM0` → PASS 并成功切 bank 启动。
