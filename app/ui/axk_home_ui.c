@@ -994,9 +994,13 @@ static void axk_home_card_modal_refresh_cb(lv_event_t *e)
     }
     /* 真正重读：触发一轮 DDCP 扫描（握手 + manifest + tools/call）；
      * 扫完 slot->seq 变化后由 1s 刷新回调重建弹层 */
-    s_card_modal_wait = 1U;
-    axk_ch_ddcp_request_poll();
-    AXK_LOGI("[ui] card modal refresh requested");
+    {
+        uintptr_t ridx = (uintptr_t)lv_event_get_user_data(e);
+
+        s_card_modal_wait = 1U;
+        axk_ch_ddcp_request_poll();
+        AXK_LOGI("[ui] card modal CH%u refresh requested", (unsigned)ridx);
+    }
 }
 
 /**

@@ -323,6 +323,10 @@ static void axk_ch_ddcp_poll_values(uint8_t manual)
         uint8_t ok_any = 0U;
 
         if ((slot->state != AXK_CH_DDCP_SLOT_READY) || (slot->manifest.field_cnt == 0U)) {
+            if (manual != 0U) {
+                AXK_LOGI("[chddcp] ch%u manual poll: skip state=%u fields=%u", (unsigned)(ch + 1U),
+                         (unsigned)slot->state, (unsigned)slot->manifest.field_cnt);
+            }
             continue;
         }
         if (port >= AXK_CH9438_PORTS) {
