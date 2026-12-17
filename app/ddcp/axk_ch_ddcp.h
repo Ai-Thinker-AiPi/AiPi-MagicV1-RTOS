@@ -9,8 +9,39 @@
 
 #include <stdint.h>
 
+#include "axk/comm/axk_ddcp.h"
+
 /** @brief 走 DDCP 的逻辑通道数（CH1~CH6；串口号用 axk_ch9438_channel_port() 换算） */
 #define AXK_CH_DDCP_NUM 6U
+
+/** @brief 通道槽位状态：0 = 未接入/未 READY，1 = 已 READY（有插件） */
+#define AXK_CH_DDCP_SLOT_EMPTY 0U
+#define AXK_CH_DDCP_SLOT_READY 1U
+
+/**
+ * @brief 每通道槽位快照：实际插入插件的信息（UI 只读这个，不直接打 DDCP）
+ *
+ * @note state == AXK_CH_DDCP_SLOT_READY 时 name / manifest / value 有效；
+ *       manifest.field_cnt == 0 表示插件没声明 manifest（generic 兜底）。
+ *       value[i] 只对 summary 字段尝试读取；value_valid 的 bit i 表示读到。
+ */
+typedef struct {
+    uint8_t state;                                   /**< AXK_CH_DDCP_SLOT_* */
+    uint32_t seq;                                    /**< 更新序号（每次状态/值变化 +1） */
+    char name[25];                                   /**< serverInfo.name（卡面右上角显示） */
+    char version[25];                                /**< serverInfo.version */
+    axk_ddcp_manifest_t manifest;                    /**< manifest/get 结果（无 manifest → field_cnt=0） */
+    int16_t value[AXK_DDCP_MANIFEST_FIELDS_MAX];     /**< 每个 field 的原始值 */
+    uint8_t value_valid;                             /**< bit i = value[i] 有效 */
+} axk_ch_slot_t;
+
+/**
+ * @brief 取某通道的槽位快照（只读）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）
+ * @return const axk_ch_slot_t * 槽位指针；ch 越界返回 NULL
+ */
+const axk_ch_slot_t *axk_ch_ddcp_slot(uint8_t ch);
 
 /**
  * @brief 启动一轮 CH1~CH6 DDCP 握手扫描（已在跑则忽略；跑完可再次调用）

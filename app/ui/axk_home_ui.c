@@ -18,6 +18,7 @@
 #include "axk_home_ui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -28,6 +29,7 @@
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
 #include "axk_ddcp_app.h"
+#include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
 
 /* WiFi 连接中/连接错误查询（axk_wifi.c 提供 axk_wifi_is_connecting / axk_wifi_has_error） */
@@ -1640,6 +1642,67 @@ static void axk_home_update_time(const axk_rtc_time_t *tm)
 }
 
 /**
+ * @brief 取 manifest 中第一个上卡面的 summary 字段下标
+ *
+ * @param[in] slot 槽位快照
+ * @return int32_t 字段下标；没有 summary 字段返回 -1
+ */
+static int32_t axk_home_plugin_summary_field(const axk_ch_slot_t *slot)
+{
+    uint32_t i;
+
+    if (slot == NULL) {
+        return -1;
+    }
+    for (i = 0U; i < slot->manifest.field_cnt; i++) {
+        const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[i];
+
+        if (((f->has_summary != 0U) ? f->summary : 1U) != 0U) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * @brief 把槽位字段值格式化（raw × scale，按 suggested_display_precision 小数位）
+ *
+ * @param[in]  slot 槽位快照
+ * @param[in]  fi   字段下标
+ * @param[out] out  输出文本
+ * @param[in]  n    缓冲大小
+ * @return void
+ */
+static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n)
+{
+    const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
+    double scale = 1.0;
+    int prec;
+
+    if (f->scale[0] != '\0') {
+        scale = strtod(f->scale, NULL);
+        if (scale == 0.0) {
+            scale = 1.0;
+        }
+    }
+    prec = (f->has_precision != 0U) ? (int)f->precision : ((scale != 1.0) ? 1 : 0);
+    if (prec > 6) {
+        prec = 6;
+    }
+    (void)snprintf(out, n, "%.*f", prec, (double)slot->value[fi] * scale);
+}
+
+/**
+ * @brief 文本有变化时才写 label
+ */
+static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0) {
+        lv_label_set_text(label, text);
+    }
+}
+
+/**
  * @brief 1 s 主页数据刷新（LVGL 定时器上下文）：RTC、WiFi、DDCP 在位位图 → 只更新变化项
  */
 static void axk_home_refresh_cb(lv_timer_t *t)
@@ -1749,36 +1812,50 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         }
 
         for (i = 0; i < 6U; i++) {
-            uint8_t state;
+            const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
+            uint8_t ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+            uint8_t state = (ready != 0U) ? (uint8_t)AXK_HOME_PORT_NORMAL : (uint8_t)AXK_HOME_PORT_STANDBY;
+            const char *nm = (ready != 0U) ? slot->name : "N/C";
+            const char *unit = "";
+            char vb[16];
+            uint8_t name_changed;
+            uint8_t value_changed;
 
-            if (ddcp_ok == 0) {
-                state = AXK_HOME_PORT_UNKNOWN;
-            } else if (((mask >> i) & 1) == 0) {
-                state = AXK_HOME_PORT_STANDBY;
-            } else if ((((over_mask >> i) & 1) != 0) || ((health & 0x20) != 0)) {
-                state = AXK_HOME_PORT_ABNORMAL;
-            } else if (((warn_mask >> i) & 1) != 0) {
-                state = AXK_HOME_PORT_WARNING;
-            } else {
-                state = AXK_HOME_PORT_NORMAL;
+            /* 卡面名称：未插入/未 READY → N/C；READY → 实际插件名 serverInfo.name */
+            if ((ready != 0U) && (nm[0] == '\0')) {
+                nm = "?";
+            }
+            name_changed = (strcmp(lv_label_get_text(s_card_name[i]), nm) != 0) ? 1U : 0U;
+            if (name_changed != 0U) {
+                lv_label_set_text(s_card_name[i], nm);
             }
             if (state != s_card_state[i]) {
                 axk_home_card_apply(i, state);
                 diff = 1U;
             }
-            /* 读数：真实 3 s 均值（整 mA）；该通道无有效采样时显示 -- */
-            {
-                char vb[12];
 
-                if ((ddcp_ok != 0) && (((tel.avg_valid >> i) & 1U) != 0U)) {
-                    axk_home_fmt_ma(tel.avg_ma[i], vb, sizeof(vb));
+            /* 读数：manifest 第一个 summary 字段的 value（raw × scale）+ unit_of_measurement */
+            vb[0] = '\0';
+            if (ready != 0U) {
+                int32_t fi = axk_home_plugin_summary_field(slot);
+
+                if ((fi >= 0) && ((slot->value_valid >> (uint32_t)fi) & 1U) != 0U) {
+                    axk_home_plugin_fmt_value(slot, (uint32_t)fi, vb, sizeof(vb));
+                    unit = slot->manifest.fields[fi].unit_of_measurement;
                 } else {
                     (void)snprintf(vb, sizeof(vb), "--");
                 }
-                if (strcmp(vb, s_card_value_text[i]) != 0) {
-                    (void)snprintf(s_card_value_text[i], sizeof(s_card_value_text[i]), "%s", vb);
-                    lv_label_set_text(s_card_value[i], vb);
-                }
+            } else {
+                (void)snprintf(vb, sizeof(vb), "--");
+            }
+            value_changed = (strcmp(vb, s_card_value_text[i]) != 0) ? 1U : 0U;
+            if (value_changed != 0U) {
+                (void)snprintf(s_card_value_text[i], sizeof(s_card_value_text[i]), "%s", vb);
+                lv_label_set_text(s_card_value[i], vb);
+            }
+            axk_home_label_set_if_changed(s_card_unit[i], unit);
+            if ((name_changed != 0U) || (value_changed != 0U)) {
+                AXK_LOGI("[ui] ch%u card=%s value=%s%s", (unsigned)(i + 1U), nm, vb, unit);
             }
         }
         if (diff != 0U) {

@@ -42,6 +42,19 @@ static volatile uint8_t s_running;
 static volatile uint8_t s_active_port = AXK_CH_DDCP_NONE;
 /** @brief 各 CH9438 串口累计收到字节数（诊断，按 UART 口索引 0..7） */
 static volatile uint32_t s_rx_bytes[AXK_CH9438_PORTS];
+/** @brief 每通道槽位快照（UI 的唯一数据源）：插件名 + manifest + 字段值 */
+static axk_ch_slot_t s_slots[AXK_CH_DDCP_NUM];
+
+/**
+ * @brief 取某通道的槽位快照（只读）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）
+ * @return const axk_ch_slot_t * 槽位指针；ch 越界返回 NULL
+ */
+const axk_ch_slot_t *axk_ch_ddcp_slot(uint8_t ch)
+{
+    return (ch < AXK_CH_DDCP_NUM) ? &s_slots[ch] : NULL;
+}
 
 /**
  * @brief 六路共用的 DDCP 发送回调：把一行发往当前活跃的 CH9438 UART
@@ -105,6 +118,7 @@ static void axk_ch_ddcp_task(void *arg)
         uint32_t dropped = 0U;
         const char *sname = NULL;
         const char *sver = NULL;
+        int16_t out16 = 0;
         int32_t ret;
 
         if (port >= AXK_CH9438_PORTS) {
@@ -122,7 +136,13 @@ static void axk_ch_ddcp_task(void *arg)
                      (unsigned)(ch + 1U), (int)ret,
                      (int)axk_ddcp_transport_last_reason(&s_tp),
                      (int)axk_ddcp_transport_error_code(&s_tp), (unsigned)s_rx_bytes[port]);
+            s_slots[ch].state = AXK_CH_DDCP_SLOT_EMPTY;
+            s_slots[ch].seq++;
         } else {
+            axk_ch_slot_t *slot = &s_slots[ch];
+            uint8_t plugin_id = (s_reg.cnt > 0U) ? s_reg.desc[0].plugin_id : 0U;
+            uint32_t fi;
+
             (void)axk_ddcp_transport_server_info(&s_tp, &sname, &sver);
             AXK_LOGI("[chddcp] ch%u READY caps=%u dropped=%u", (unsigned)(ch + 1U),
                      (unsigned)cap_count, (unsigned)dropped);
@@ -133,6 +153,39 @@ static void axk_ch_ddcp_task(void *arg)
                          (unsigned)s_reg.desc[i].plugin_id, (unsigned)s_reg.desc[i].cap_id,
                          s_reg.desc[i].name);
             }
+
+            /* 槽位快照：插件名 + manifest + summary 字段值（UI 卡片的唯一数据源） */
+            (void)memset(slot, 0, sizeof(*slot));
+            (void)snprintf(slot->name, sizeof(slot->name), "%s", (sname != NULL) ? sname : "");
+            (void)snprintf(slot->version, sizeof(slot->version), "%s", (sver != NULL) ? sver : "");
+            ret = axk_ddcp_transport_manifest_get(&s_tp, &slot->manifest, AXK_CH_DDCP_TIMEOUT_MS);
+            if (ret == AXK_OK) {
+                AXK_LOGI("[chddcp] ch%u manifest card=%s title=%s fields=%u", (unsigned)(ch + 1U),
+                         slot->manifest.card, slot->manifest.title,
+                         (unsigned)slot->manifest.field_cnt);
+                for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
+                    axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
+
+                    if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
+                        continue;
+                    }
+                    if (plugin_id == 0U) {
+                        continue;
+                    }
+                    if (axk_ddcp_transport_call(&s_tp, plugin_id, f->cap, f->arg, &out16,
+                                                AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
+                        slot->value[fi] = out16;
+                        slot->value_valid |= (uint8_t)(1U << fi);
+                    }
+                }
+                AXK_LOGI("[chddcp] ch%u manifest value mask=0x%02x", (unsigned)(ch + 1U),
+                         (unsigned)slot->value_valid);
+            } else {
+                slot->manifest.field_cnt = 0U;
+                AXK_LOGI("[chddcp] ch%u no manifest (ret=%d) -> generic", (unsigned)(ch + 1U), (int)ret);
+            }
+            slot->state = AXK_CH_DDCP_SLOT_READY;
+            slot->seq++;
         }
         s_active_port = AXK_CH_DDCP_NONE;
         vTaskDelay(pdMS_TO_TICKS(100));
