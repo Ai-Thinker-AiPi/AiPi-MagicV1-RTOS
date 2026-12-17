@@ -94,6 +94,14 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
 void axk_ch_ddcp_request_poll(void);
 
 /**
+ * @brief 手动触发指定通道的一次 tools/call 值轮询（只刷这一路，不动其它通道）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）；越界忽略
+ * @return void
+ */
+void axk_ch_ddcp_request_poll_ch(uint8_t ch);
+
+/**
  * @brief Power 板的插入/拔出事件（在 Power DDCP 接收任务里调用，必须非阻塞）
  *
  * @param[in] ch       逻辑通道 0..5（0=CH1）

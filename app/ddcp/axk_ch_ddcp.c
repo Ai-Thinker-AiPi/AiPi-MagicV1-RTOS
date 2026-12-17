@@ -267,7 +267,7 @@ static void axk_ch_ddcp_task(void *arg)
 }
 
 /** @brief 手动要求立刻做一次值轮询 */
-static volatile uint8_t s_poll_force;
+static volatile uint8_t s_poll_force_mask;
 /** @brief Power 事件置的待探测位（插入时置位，poll 任务处理） */
 static volatile uint8_t s_power_probe_mask;
 
@@ -304,24 +304,33 @@ void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted)
  */
 void axk_ch_ddcp_request_poll(void)
 {
-    s_poll_force = 1U;
-    AXK_LOGI("[chddcp] request_poll (manual)");
+    s_poll_force_mask = 0x3FU;
+    AXK_LOGI("[chddcp] request_poll (manual, all)");
+}
+
+void axk_ch_ddcp_request_poll_ch(uint8_t ch)
+{
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return;
+    }
+    s_poll_force_mask |= (uint8_t)(1U << ch);
+    AXK_LOGI("[chddcp] request_poll (manual) CH%u", (unsigned)(ch + 1U));
 }
 
 /**
  * @brief 对已 READY 的通道只发 tools/call（不重新握手），刷新 summary 字段值
  */
-static void axk_ch_ddcp_poll_values(uint8_t manual)
+static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
 {
-    if (manual != 0U) {
-        AXK_LOGI("[chddcp] manual poll: %s", "start");
-    }
     for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
         axk_ch_slot_t *slot = &s_slots[ch];
         uint8_t port = axk_ch9438_channel_port(ch);
         uint8_t valid = 0U;
         uint8_t ok_any = 0U;
 
+        if ((chmask & (uint8_t)(1U << ch)) == 0U) {
+            continue;                        /* 手动刷新只处理被点的通道 */
+        }
         if ((slot->state != AXK_CH_DDCP_SLOT_READY) || (slot->manifest.field_cnt == 0U)) {
             if (manual != 0U) {
                 AXK_LOGI("[chddcp] ch%u manual poll: skip state=%u fields=%u", (unsigned)(ch + 1U),
@@ -400,19 +409,19 @@ static void axk_ch_ddcp_poll_task(void *arg)
             continue;
         }
         {
-            uint8_t manual = s_poll_force;
-            uint32_t now2;
+            uint8_t fmask = s_poll_force_mask;
+            uint8_t manual = (fmask != 0U) ? 1U : 0U;
 
             now = bflb_mtimer_get_time_ms();
             if ((manual == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {
                 continue;
             }
-            s_poll_force = 0U;
-            last = now;
             if (manual != 0U) {
-                AXK_LOGI("[chddcp] manual poll: dispatch");
+                s_poll_force_mask = 0U;
+                AXK_LOGI("[chddcp] manual poll: dispatch mask=0x%02x", (unsigned)fmask);
             }
-            axk_ch_ddcp_poll_values(manual);
+            last = now;
+            axk_ch_ddcp_poll_values(manual, (manual != 0U) ? fmask : (uint8_t)0x3FU);
         }
     }
 }

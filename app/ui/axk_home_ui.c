@@ -998,7 +998,7 @@ static void axk_home_card_modal_refresh_cb(lv_event_t *e)
         uintptr_t ridx = (uintptr_t)lv_event_get_user_data(e);
 
         s_card_modal_wait = 1U;
-        axk_ch_ddcp_request_poll();
+        axk_ch_ddcp_request_poll_ch((uint8_t)(ridx - 1U));   /* 只刷当前通道 */
         AXK_LOGI("[ui] card modal CH%u refresh requested", (unsigned)ridx);
     }
 }
