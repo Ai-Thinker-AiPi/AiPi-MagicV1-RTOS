@@ -986,12 +986,14 @@ static void axk_home_card_modal_open(uint32_t idx)
     max_ok = ((tel.max_valid >> idx) & 1U) != 0U;
     min_ok = ((tel.min_valid >> idx) & 1U) != 0U;
 
-    if (avg_ok) {
+    if (avg_ok && (state != AXK_HOME_PORT_STANDBY)) {
         axk_home_fmt_ma(tel.avg_ma[idx], value_text, sizeof(value_text));
     } else {
         (void)snprintf(value_text, sizeof(value_text), "--");
     }
-    if (inst_ok) {
+    if (state == AXK_HOME_PORT_STANDBY) {
+        (void)snprintf(sub_left, sizeof(sub_left), "未检测到负载");
+    } else if (inst_ok) {
         (void)snprintf(sub_left, sizeof(sub_left), "瞬时 %d mA", (int)tel.inst_ma[idx]);
     } else {
         (void)snprintf(sub_left, sizeof(sub_left), "瞬时 --");
@@ -1042,6 +1044,7 @@ static void axk_home_card_modal_open(uint32_t idx)
         chip_bg = 0x12151AU;
         value_color = 0x6D7580U;
         (void)snprintf(note, sizeof(note), "未检测到负载（接入阈值 7 mA）");
+        sub_right = "—";
     } else {
         value_color = 0x6D7580U;
     }
@@ -1081,9 +1084,11 @@ static void axk_home_card_modal_open(uint32_t idx)
     (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), s_port_name[idx]);
     (void)axk_home_label(panel, titlebuf, 0xFFFFFFU, &axk_home_font18, 18, 12);
 
-    /* hero：3 s 平均电流（mA）+ 单位 + 状态 chip */
-    (void)axk_home_label(panel, value_text, value_color, &axk_home_value50, 18, 40);
-    if (avg_ok) {
+    /* hero：3 s 平均电流（mA）+ 单位 + 状态 chip；未插入不显示任何读数 */
+    if (state != AXK_HOME_PORT_STANDBY) {
+        (void)axk_home_label(panel, value_text, value_color, &axk_home_value50, 18, 40);
+    }
+    if (avg_ok && (state != AXK_HOME_PORT_STANDBY)) {
         int32_t unit_x = 18 + ((int32_t)s_unit_rel_x[idx] - (int32_t)s_value_rel_x[idx]);
 
         (void)axk_home_label(panel, AXK_HOME_PORT_UNIT,
@@ -1430,9 +1435,17 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
             lv_obj_set_style_text_color(s_card_unit[idx], lv_color_hex(valuecolor), 0);
         }
     }
-    lv_obj_remove_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
-    if (s_card_unit[idx] != NULL) {
-        lv_obj_remove_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
+    /* 未插入的端口不显示任何读数（大数值与单位都隐藏）；其它状态显示（无效时文本为 --） */
+    if (state == AXK_HOME_PORT_STANDBY) {
+        lv_obj_add_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
+        if (s_card_unit[idx] != NULL) {
+            lv_obj_add_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        lv_obj_remove_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
+        if (s_card_unit[idx] != NULL) {
+            lv_obj_remove_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
     if (state == AXK_HOME_PORT_STANDBY) {
