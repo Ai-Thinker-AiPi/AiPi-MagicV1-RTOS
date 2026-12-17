@@ -1081,18 +1081,17 @@ static void axk_home_card_modal_open(uint32_t idx)
     (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), title_text);
     (void)axk_home_label(panel, titlebuf, 0xFFFFFFU, &axk_home_font18, 18, 12);
 
-    /* hero：主值（大读数原样式）+ 状态 chip */
-    (void)snprintf(vbuf, sizeof(vbuf), "--");
+    /* hero：主值（大读数原样式）+ 状态 chip；无有效值则什么都不显示 */
+    vbuf[0] = '\0';
     ubuf[0] = '\0';
-    if ((ready != 0U) && (f0 != NULL)) {
-        if (((slot->value_valid >> (uint32_t)(f0 - slot->manifest.fields)) & 1U) != 0U) {
-            axk_home_plugin_fmt_value(slot, (uint32_t)(f0 - slot->manifest.fields), vbuf, sizeof(vbuf));
-        }
+    if ((ready != 0U) && (f0 != NULL) &&
+        (((slot->value_valid >> (uint32_t)(f0 - slot->manifest.fields)) & 1U) != 0U)) {
+        axk_home_plugin_fmt_value(slot, (uint32_t)(f0 - slot->manifest.fields), vbuf, sizeof(vbuf));
         (void)snprintf(ubuf, sizeof(ubuf), "%s", f0->unit_of_measurement);
-    }
-    (void)axk_home_label(panel, vbuf, (ready != 0U) ? 0xFFFFFFU : 0x6D7580U, &axk_home_value50, 18, 40);
-    if (ubuf[0] != '\0') {
-        (void)axk_home_label(panel, ubuf, 0xC6CCD4U, &axk_home_unit24, 121, 58);
+        (void)axk_home_label(panel, vbuf, 0xFFFFFFU, &axk_home_value50, 18, 40);
+        if (ubuf[0] != '\0') {
+            (void)axk_home_label(panel, ubuf, 0xC6CCD4U, &axk_home_unit24, 121, 58);
+        }
     }
 
     chip_color = (ready != 0U) ? 0x3F9BFFU : 0x9AA2ADU;
@@ -1109,21 +1108,23 @@ static void axk_home_card_modal_open(uint32_t idx)
     /* hero-sub：次参数字段（如 湿度 42.5 %RH）+ 更新时间（右） */
     sub1[0] = '\0';
     if ((ready != 0U) && (f1 != NULL)) {
-        char tv[24];
-        const char *nm = (f1->name[0] != '\0') ? f1->name : f1->key;
-
-        (void)snprintf(tv, sizeof(tv), "--");
+        /* 次参数无有效值 → 不显示（不写 “有人 --”） */
         if (((slot->value_valid >> (uint32_t)(f1 - slot->manifest.fields)) & 1U) != 0U) {
+            char tv[24];
+            const char *nm = (f1->name[0] != '\0') ? f1->name : f1->key;
+
             axk_home_plugin_fmt_value(slot, (uint32_t)(f1 - slot->manifest.fields), tv, sizeof(tv));
+            (void)snprintf(sub1, sizeof(sub1), "%s %s%s%s", nm, tv,
+                           (f1->unit_of_measurement[0] != '\0') ? " " : "", f1->unit_of_measurement);
         }
-        (void)snprintf(sub1, sizeof(sub1), "%s %s%s%s", nm, tv,
-                       (f1->unit_of_measurement[0] != '\0') ? " " : "", f1->unit_of_measurement);
     } else if (ready != 0U) {
         (void)snprintf(sub1, sizeof(sub1), "%s", slot->name);
     } else {
         (void)snprintf(sub1, sizeof(sub1), "未接入插件");
     }
-    (void)axk_home_label(panel, sub1, 0xD7DCE3U, &axk_home_font16, 18, 104);
+    if (sub1[0] != '\0') {
+        (void)axk_home_label(panel, sub1, 0xD7DCE3U, &axk_home_font16, 18, 104);
+    }
 
     agebuf[0] = '\0';
     if (ready != 0U) {
@@ -1852,16 +1853,20 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             logval[0] = '\0';
             {
                 int32_t fi = ((ready != 0U) && (sfc >= 1U)) ? (int32_t)sf[0] : -1;
+                uint8_t prim_ok = ((fi >= 0) &&
+                                   (((slot->value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 1U : 0U;
 
-                if (ready != 0U) {
-                    lv_obj_remove_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_remove_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
-                }
-                if ((fi >= 0) && ((slot->value_valid >> (uint32_t)fi) & 1U) != 0U) {
+                if (prim_ok != 0U) {
                     axk_home_plugin_fmt_value(slot, (uint32_t)fi, vb, sizeof(vb));
                     unit = slot->manifest.fields[fi].unit_of_measurement;
+                    lv_obj_remove_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_remove_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
                 } else {
-                    (void)snprintf(vb, sizeof(vb), "--");
+                    /* 没有有效值 → 什么都不显示（不显示 -- 占位） */
+                    vb[0] = '\0';
+                    unit = "";
+                    lv_obj_add_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_add_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
                 }
                 value_changed = (strcmp(vb, s_card_value_text[i]) != 0) ? 1U : 0U;
                 if (value_changed != 0U) {
@@ -1872,17 +1877,15 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                 (void)snprintf(logval, sizeof(logval), "%s%s", vb, unit);
 
                 /* 次参数：卡片右下角（原三段横杆的位置），不占主读数位 */
-                if ((ready != 0U) && (sfc >= 2U)) {
+                if ((ready != 0U) && (sfc >= 2U) &&
+                    (((slot->value_valid >> (uint32_t)sf[1]) & 1U) != 0U)) {
                     const axk_ddcp_manifest_field_t *f2 = &slot->manifest.fields[sf[1]];
                     char sv[16];
                     char stext[48];
                     const char *su = "";
 
-                    (void)snprintf(sv, sizeof(sv), "--");
-                    if (((slot->value_valid >> (uint32_t)sf[1]) & 1U) != 0U) {
-                        axk_home_plugin_fmt_value(slot, sf[1], sv, sizeof(sv));
-                        su = f2->unit_of_measurement;
-                    }
+                    axk_home_plugin_fmt_value(slot, sf[1], sv, sizeof(sv));
+                    su = f2->unit_of_measurement;
                     (void)snprintf(stext, sizeof(stext), "%s %s%s%s", f2->key, sv,
                                    (su[0] != '\0') ? " " : "", su);
                     axk_home_label_set_if_changed(s_card_sec[i], stext);
