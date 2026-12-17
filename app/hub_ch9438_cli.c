@@ -189,7 +189,7 @@ static void axk_ch9438_lp_task(void *arg)
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | irqtest | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | irqtest | sleep | recover | lp | alllp | auto");
         return 0;
     }
 
@@ -211,11 +211,12 @@ static int cmd_ch9438(int argc, char **argv)
             return 0;
         }
         div = ((uint32_t)st.dlm << 8) | (uint32_t)st.dll;
+        /* 手册 §7.1：16 位 (DLM:DLL) 高 12 位整数 + 低 4 位小数 → baud = 192M / 16 位值 */
         AXK_LOGI("ch9438 uart%u: LCR=0x%02x IER=0x%02x MCR=0x%02x LSR=0x%02x IIR=0x%02x "
-                 "DLL/DLM=%u (div=%u, baud≈%u) fifo rx=%u tx=%u",
+                 "DLL/DLM=0x%02x/0x%02x (raw=%u, baud≈%u) fifo rx=%u tx=%u",
                  (unsigned)port, (unsigned)st.lcr, (unsigned)st.ier, (unsigned)st.mcr,
-                 (unsigned)st.lsr, (unsigned)st.iir, (unsigned)div, (unsigned)div,
-                 (div != 0U) ? (unsigned)(192000000U / (16U * div)) : 0U,
+                 (unsigned)st.lsr, (unsigned)st.iir, (unsigned)st.dll, (unsigned)st.dlm,
+                 (unsigned)div, (div != 0U) ? (unsigned)(192000000U / div) : 0U,
                  (unsigned)st.rx_fifo, (unsigned)st.tx_fifo);
         AXK_LOGI("ch9438 uart%u: lsr%s%s%s%s%s%s", (unsigned)port,
                  ((st.lsr & 0x01U) != 0U) ? " DR(可读)" : "",
@@ -224,6 +225,25 @@ static int cmd_ch9438(int argc, char **argv)
                  ((st.lsr & 0x08U) != 0U) ? " FE(帧错)" : "",
                  ((st.lsr & 0x10U) != 0U) ? " BI(break)" : "",
                  ((st.lsr & 0x60U) == 0x60U) ? " THRE+TEMT(发送空闲)" : "");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "baud") == 0 && argc >= 4) {
+        uint32_t port = 0U;
+        uint32_t rate = (uint32_t)atoi(argv[3]);
+
+        if (strcmp(argv[2], "1") == 0) {
+            port = 1U;
+        } else if (strcmp(argv[2], "0") != 0) {
+            AXK_LOGW("ch9438 baud <0|1> <rate>");
+            return 0;
+        }
+        if (rate < 3600U || rate > 12000000U) {
+            AXK_LOGW("ch9438 baud: rate out of range (3600..12000000)");
+            return 0;
+        }
+        (void)axk_ch9438_uart_config((uint8_t)port, rate, 8U, AXK_CH9438_PARITY_NONE, 1U);
+        AXK_LOGI("ch9438 baud uart%u -> %u 8N1", (unsigned)port, (unsigned)rate);
         return 0;
     }
 
@@ -481,11 +501,11 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | irqtest | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | irqtest | sleep | recover | lp | alllp | auto");
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|probe|irqtest|sleep|lp|alllp|auto");
+SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|baud|probe|irqtest|sleep|lp|alllp|auto");
 
 int32_t axk_ch9438_cli_start(void)
 {

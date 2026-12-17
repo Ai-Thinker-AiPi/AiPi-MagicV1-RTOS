@@ -373,8 +373,13 @@ int32_t axk_ch9438_uart_config(uint8_t port, uint32_t baud, uint8_t data_bits, a
         return -1;
     }
 
-    /* 基准时钟 192 MHz：baud = 192M / (16 * div) */
-    div = (192000000U + (baud * 8U)) / (baud * 16U);
+    /* 基准时钟 192 MHz。手册 §7.1「DLL 和 DLM」：16 位值的高 12 位是整数分频
+     * DIV_M=[15:4]，低 4 位是小数分频 DIV_F=[3:0]：
+     *   baud = 192M / (16 * (DIV_M + DIV_F/16)) = 192M / (写入的 16 位值)
+     * 所以写入值 = 192M / baud（四舍五入）。手册例：115200 → 0x0683 = DLL 0x83 / DLM 0x06。
+     * 旧实现把整数分频（104）直接写成低 16 位 0x0068 → DIV_M=6,DIV_F=8 → 实际约
+     * 1.846 Mbps，115200 的对端完全收不到正确帧。 */
+    div = (192000000U + (baud / 2U)) / baud;
     if ((div == 0U) || (div > 0xFFFFU)) {
         return -1;
     }
