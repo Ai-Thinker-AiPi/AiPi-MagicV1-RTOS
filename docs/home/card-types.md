@@ -72,11 +72,14 @@ typedef struct {
 - 两个列各 `name` 小字 + 数值 + 单位；数值仍用大号字（可缩一档）。
 - 示例：`T→温度/°C`、`H→湿度/%`；`S` summary:false 只进详情。
 
-### 3.3 `sensor` · 3 个以上 summary 字段
+### 3.3 `sensor` · 3 个以上 summary 字段（方案，本期只写不实现）
 
-- 第 1 个大值 + 下面最多 2 行小列表（name · value unit）；
-- 再多不显示在卡面（详情页全量）。或 2×2 网格（高度够时）。
-- 待定：看实机字号。
+- 第 1 个 summary 字段仍按「单值」大号显示（value + unit）；
+- 下面最多 2 行小字列表（16px）：`<field.key> <value> <unit>`，例如 `H 39.4 %`；
+- 还有更多 → 列表末尾显示 `+N`（N = 未显示的 summary 字段数），其余只在详情页；
+- 卡片高度有限（98–103px），不做滚动/翻页；4 个以上 summary 字段的插件应把
+  重要字段靠前、其余置 `summary:false`；
+- 如果以后要 2×2 网格版，作为新模板（`sensor.grid`）另加，不改这个默认布局。
 
 ### 3.4 `binary_sensor`
 
@@ -96,8 +99,9 @@ typedef struct {
  │ 开关                    [ON]  │
  └──────────────────────────────┘
 ```
-- 显示当前值（ON/OFF），点卡片进详情后可操作（tools/call value=1/0），
-  卡面本身先只读。操作协议/交互下一版再定。
+- **卡片只显示**当前值（ON/OFF），点卡片只是打开详情，卡面上没有可点的开关控件；
+- **操作只在卡片详情页**：详情页的开关按钮 → `tools/call(value=1/0)`，成功后再刷新值；
+- 同理 `number`/`select` 的设值控件也只放详情页（卡面仅显示当前值）。
 
 ### 3.6 `generic`（无 manifest / card 未知 / summary 字段为 0）
 
@@ -138,10 +142,12 @@ typedef struct {
 - 周期值刷新：按通道 round-robin（每次 1 路，5 s 一轮），避免 6 路共享 transport 同时排队
   （见六路并发评审：单次 300ms 超时 + SPI 轮询瓶颈）。
 
-## 7. 待确认
+## 7. 已确认（2026-12-17）
 
-1. 卡面右上角显示 `serverInfo.name`（aipi-aht20）还是 `manifest.title`（温湿度）？
-   本稿取 server_name；title 放详情页标题。
-2. `sensor` ≥3 个 summary 字段的布局（大值+列表 vs 2×2 网格）。
-3. `switch`/`number`/`select` 是否需要卡面直接操作（先只读？）。
-4. 中文 `field.name` 需要字体覆盖（现有 font16 是子集，需补字形或退回 field.key）。
+1. 卡面右上角**直接显示插件名称 `serverInfo.name`**（aipi-aht20）；`manifest.title`
+   只做详情页标题，不上卡面。
+2. `sensor` ≥3 个 summary 字段：**本稿写方案即可**（§3.3），本期不实现该布局。
+3. **卡片只提供显示**；操作（switch 切换 / number 设值 / select 选择）**只放卡片详情页**。
+4. 字体：**不补中文字库**（全中文字库太大）。卡面字段标签用英文 `field.key`（T/H/S，
+   ASCII 已有）；`field.name`（中文）只有详情页在现有子集有字形时才显示，缺字形就退回 key。
+   单位 `°C` / `%` / `mA` 现有字体子集已覆盖（° 与 ASCII 都有）。
