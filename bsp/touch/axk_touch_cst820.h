@@ -89,4 +89,39 @@ uint32_t axk_touch_idle_ms(void);
  */
 void axk_touch_mark_activity(void);
 
+/**
+ * @brief 最近一次抬手是否构成“点击”（短按且未划动）
+ *
+ * @return bool true=短按点击；false=长按 / 划动 / 非点击抬手
+ * @note LVGL 的 CLICKED 在长按与拖动后也会发出。UI 的 LV_EVENT_CLICKED 回调必须先查本函数，
+ *       只有返回 true 才当点击处理。判定：按下到抬起 <400ms 且期间最大位移 ≤10px。
+ */
+bool axk_touch_last_release_was_tap(void);
+
+/**
+ * @brief 调试：模拟触摸按下/抬起（无物理触摸时验证点击过滤）
+ *
+ * @param[in] down true=按下 false=抬起
+ * @return void
+ * @note 模拟的坐标用 axk_touch_debug_sim_point() 设置；仅在调试命令里调用。
+ */
+void axk_touch_debug_sim(bool down);
+
+/**
+ * @brief 调试：设置模拟触摸的逻辑坐标
+ *
+ * @param[in] x 逻辑 x
+ * @param[in] y 逻辑 y
+ * @return void
+ */
+void axk_touch_debug_sim_point(uint16_t x, uint16_t y);
+
+/**
+ * @brief 调试：把空闲计时往前调（快速触发 DIM/OFF）
+ *
+ * @param[in] idle_ms 要设置的已空闲毫秒数
+ * @return void
+ */
+void axk_touch_debug_set_idle_ms(uint32_t idle_ms);
+
 #endif /* AXK_TOUCH_CST820_H */

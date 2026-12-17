@@ -213,6 +213,31 @@ static int cmd_bl(int argc, char **argv)
         AXK_LOGI("bl: level=%u auto=%s idle=%ums state=%s opa=%u", (unsigned)s_bl_level,
                  s_bl_auto ? "on" : "off", (unsigned)axk_touch_idle_ms(),
                  names[(uint32_t)s_bl_state & 3U], (unsigned)s_fade_opa);
+        AXK_LOGI("bl: off=%d", (int)axk_backlight_is_off());
+        return 0;
+    }
+
+    /* 以下为调试命令（无物理触摸时验证熄屏唤醒与点击过滤） */
+    if (strcmp(argv[1], "offnow") == 0) {
+        axk_touch_debug_set_idle_ms(AXK_BL_IDLE_OFF_MS + 1000U);
+        s_bl_target_state = AXK_BL_STATE_OFF;
+        axk_bl_fade_start(s_fade_opa, 255U);
+        AXK_LOGI("[bl] force off (debug)");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "idle") == 0 && argc >= 3) {
+        axk_touch_debug_set_idle_ms((uint32_t)atoi(argv[2]));
+        AXK_LOGI("[bl] idle set (debug)");
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "sim") == 0) && (argc >= 3)) {
+        if (argc >= 5) {
+            axk_touch_debug_sim_point((uint16_t)atoi(argv[3]), (uint16_t)atoi(argv[4]));
+        }
+        axk_touch_debug_sim(strcmp(argv[2], "1") == 0);
+        AXK_LOGI("[bl] touch sim %s", (strcmp(argv[2], "1") == 0) ? "down" : "up");
         return 0;
     }
 

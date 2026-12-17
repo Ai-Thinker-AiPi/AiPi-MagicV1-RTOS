@@ -26,6 +26,7 @@
 #include "axk_rtc.h"
 #include "axk_wifi.h"
 #include "axk_backlight.h"
+#include "axk_touch_cst820.h"
 #include "axk_ddcp_app.h"
 #include "aipi_os_usb_cdc.h"
 
@@ -270,8 +271,29 @@ static void axk_home_press_feedback(lv_obj_t *o, uint32_t bg, uint32_t border)
     lv_obj_set_style_transform_pivot_y(o, lv_pct(50), 0);
 }
 
+/**
+ * @brief 只有“短按且未划动”的抬手才当点击处理
+ *
+ * @param[in] e 事件（未用）
+ * @return bool true=这次 CLICKED 是一次合法点击
+ * @note LVGL 的 LV_EVENT_CLICKED 在长按 / 拖动后也会发出；统一按触摸驱动的判定过滤，
+ *       长按（>=400ms）或划动（位移>10px）一律不执行点击动作。
+ */
+static bool axk_home_click_is_tap(lv_event_t *e)
+{
+    (void)e;
+    if (axk_touch_last_release_was_tap()) {
+        return true;
+    }
+    AXK_LOGI("[ui] click ignored: long press or swipe");
+    return false;
+}
+
 static void axk_home_modal_close(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
 
     if (m != NULL) {
@@ -284,6 +306,9 @@ static void axk_home_modal_close(lv_event_t *e)
 
 static void axk_home_swallow(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     (void)e;
 }
 
@@ -293,6 +318,9 @@ static void axk_home_swallow(lv_event_t *e)
  */
 static void axk_home_alert_modal_close(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
 
     if (m != NULL) {
@@ -308,6 +336,9 @@ static void axk_home_alert_modal_close(lv_event_t *e)
  */
 static void axk_home_alert_dont_show_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
 
     s_alert_muted = 1U;
@@ -328,6 +359,9 @@ static void axk_home_alert_dont_show_cb(lv_event_t *e)
  */
 static void axk_home_alert_row_click_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
 
     AXK_LOGI("[ui] alert summary row CH%u -> detail", (unsigned)(idx + 1U));
@@ -343,6 +377,9 @@ static void axk_home_alert_row_click_cb(lv_event_t *e)
  */
 static void axk_home_alert_click_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *mask;
     lv_obj_t *panel;
     lv_obj_t *close_btn;
@@ -652,6 +689,9 @@ static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t 
 
 static void axk_home_wifi_switch_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
 
     if (m != NULL) {
@@ -667,6 +707,9 @@ static void axk_home_wifi_switch_cb(lv_event_t *e)
 
 static void axk_home_wifi_reconnect_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
 
     if (m != NULL) {
@@ -875,12 +918,18 @@ static void axk_home_wifi_modal_open(void)
 
 static void axk_home_wifi_click_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     (void)e;
     axk_home_wifi_modal_open();
 }
 
 static void axk_home_card_modal_close(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
 
     if (m != NULL) {
@@ -929,6 +978,9 @@ static void axk_home_card_modal_button(lv_obj_t *panel, int32_t x, int32_t w,
  */
 static void axk_home_card_modal_refresh_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
 
     if (s_card_modal != NULL) {
@@ -1142,6 +1194,9 @@ static void axk_home_card_modal_open(uint32_t idx)
 
 static void axk_home_card_click_cb(lv_event_t *e)
 {
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
     uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
 
     AXK_LOGI("[ui] home card click CH%u state=%u", (unsigned)idx,

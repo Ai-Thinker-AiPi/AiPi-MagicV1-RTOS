@@ -68,6 +68,27 @@ static volatile uint32_t s_axk_touch_last_ms;
 /** @brief 熄屏唤醒的那一下：从按下到抬手整段吞掉，不交给 LVGL（避免点亮瞬间误点控件） */
 static bool s_axk_touch_wake_swallow;
 
+/** @brief 点击判定：按下到抬起达到该时长视为长按（与 LVGL 默认 long_press_time=400ms 一致） */
+#define AXK_TOUCH_TAP_MAX_MS 400U
+/** @brief 点击判定：按下到抬起期间最大位移超过该值（px）视为划动 */
+#define AXK_TOUCH_TAP_MAX_MOVE 10U
+
+/** @brief 当前是否在跟踪一次按下（候选点击） */
+static bool s_axk_touch_gesture_active;
+/** @brief 本次按下起点（逻辑坐标）与开始时刻 */
+static uint32_t s_axk_touch_gesture_start_ms;
+static int32_t s_axk_touch_gesture_start_x;
+static int32_t s_axk_touch_gesture_start_y;
+/** @brief 本次按下过程中的最大位移平方（px²） */
+static uint32_t s_axk_touch_gesture_max_d2;
+/** @brief 最近一次抬手的点击判定结果（供 UI 的 CLICKED 回调过滤） */
+static volatile bool s_axk_touch_last_tap;
+
+/** @brief 调试用模拟触摸状态 */
+static volatile bool s_axk_touch_sim_down;
+static int32_t s_axk_touch_sim_x = 230;
+static int32_t s_axk_touch_sim_y = 230;
+
 /**
  * @brief 触摸 INT 中断回调（IO43 下降沿）
  *
@@ -305,20 +326,28 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     static uint32_t s_last_poll_ms;
     axk_touch_point_t p;
     uint32_t now = bflb_mtimer_get_time_ms();
+    bool sim_down = s_axk_touch_sim_down;
 
     (void)indev;
 
     /* 读取条件：INT 触发 / 正在按住 / 轮询兜底到期。
      * 兜底必须有：一旦 TP_INT 没接或没触发，纯 INT 方案会让触摸彻底失效
      * （实测就是这样：自动变暗后触摸无反应，屏幕亮度也回不来）。 */
-    if (!s_axk_touch_irq && !s_axk_touch_pressed && ((now - s_last_poll_ms) < AXK_TOUCH_FALLBACK_MS)) {
+    if (!sim_down && !s_axk_touch_irq && !s_axk_touch_pressed &&
+        ((now - s_last_poll_ms) < AXK_TOUCH_FALLBACK_MS)) {
         data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
     s_last_poll_ms = now;
     s_axk_touch_irq = false;
 
-    if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
+    if (sim_down) {
+        p.points = 1U;
+        p.x = (uint16_t)s_axk_touch_sim_x;
+        p.y = (uint16_t)s_axk_touch_sim_y;
+    }
+
+    if (sim_down || ((axk_touch_read(&p) == 0) && (p.points > 0U))) {
         s_axk_touch_pressed = true;
         s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
 
@@ -343,6 +372,23 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
             data->point.x = (int32_t)tx;
             data->point.y = (int32_t)ty;
         }
+
+        /* 点击资格追踪：记录起点/最长位移/时长；抬手时据此判断是短按点击还是长按/划动 */
+        if (!s_axk_touch_gesture_active) {
+            s_axk_touch_gesture_active = true;
+            s_axk_touch_gesture_start_ms = now;
+            s_axk_touch_gesture_start_x = data->point.x;
+            s_axk_touch_gesture_start_y = data->point.y;
+            s_axk_touch_gesture_max_d2 = 0U;
+        } else {
+            int32_t dx = data->point.x - s_axk_touch_gesture_start_x;
+            int32_t dy = data->point.y - s_axk_touch_gesture_start_y;
+            uint32_t d2 = (uint32_t)(dx * dx + dy * dy);
+
+            if (d2 > s_axk_touch_gesture_max_d2) {
+                s_axk_touch_gesture_max_d2 = d2;
+            }
+        }
         data->state = LV_INDEV_STATE_PRESSED;
 
         if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 100U) {
@@ -354,6 +400,19 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
         if (s_axk_touch_wake_swallow) {
             s_axk_touch_wake_swallow = false;
             AXK_TOUCH_LOG("[touch] wake gesture released; next press is normal");
+        }
+        if (s_axk_touch_gesture_active) {
+            uint32_t dur = now - s_axk_touch_gesture_start_ms;
+            bool moved = s_axk_touch_gesture_max_d2 >
+                         (AXK_TOUCH_TAP_MAX_MOVE * AXK_TOUCH_TAP_MAX_MOVE);
+
+            s_axk_touch_last_tap = (dur < AXK_TOUCH_TAP_MAX_MS) && !moved;
+            s_axk_touch_gesture_active = false;
+            AXK_TOUCH_LOG("[touch] release: %s (dur=%ums move2=%u)",
+                          s_axk_touch_last_tap ? "TAP" : "not-click", (unsigned)dur,
+                          (unsigned)s_axk_touch_gesture_max_d2);
+        } else {
+            s_axk_touch_last_tap = false; /* 熄屏唤醒吞咽的一按 / 非点击抬手 */
         }
         data->state = LV_INDEV_STATE_RELEASED;
     }
@@ -396,4 +455,47 @@ uint32_t axk_touch_idle_ms(void)
 void axk_touch_mark_activity(void)
 {
     s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+}
+
+bool axk_touch_last_release_was_tap(void)
+{
+    return s_axk_touch_last_tap;
+}
+
+/**
+ * @brief 调试：模拟触摸按下/抬起（无物理触摸时验证点击过滤）
+ *
+ * @param[in] down true=按下 false=抬起
+ * @return void
+ */
+void axk_touch_debug_sim(bool down)
+{
+    if (down) {
+        s_axk_touch_last_tap = false;
+    }
+    s_axk_touch_sim_down = down;
+}
+
+/**
+ * @brief 调试：设置模拟触摸的逻辑坐标
+ *
+ * @param[in] x 逻辑 x
+ * @param[in] y 逻辑 y
+ * @return void
+ */
+void axk_touch_debug_sim_point(uint16_t x, uint16_t y)
+{
+    s_axk_touch_sim_x = (int32_t)x;
+    s_axk_touch_sim_y = (int32_t)y;
+}
+
+/**
+ * @brief 调试：把空闲计时往前调（快速触发 DIM/OFF）
+ *
+ * @param[in] idle_ms 要设置的已空闲毫秒数
+ * @return void
+ */
+void axk_touch_debug_set_idle_ms(uint32_t idle_ms)
+{
+    s_axk_touch_last_ms = bflb_mtimer_get_time_ms() - idle_ms;
 }
