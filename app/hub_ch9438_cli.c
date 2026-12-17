@@ -189,7 +189,7 @@ static void axk_ch9438_lp_task(void *arg)
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | irqtest | sleep | recover | lp | alllp | auto");
         return 0;
     }
 
@@ -224,6 +224,39 @@ static int cmd_ch9438(int argc, char **argv)
                  ((st.lsr & 0x08U) != 0U) ? " FE(帧错)" : "",
                  ((st.lsr & 0x10U) != 0U) ? " BI(break)" : "",
                  ((st.lsr & 0x60U) == 0x60U) ? " THRE+TEMT(发送空闲)" : "");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "irqtest") == 0) {
+        axk_ch9438_uart_state_t st;
+        uint32_t irq_a = 0U;
+        uint32_t irq_b = 0U;
+        uint32_t b0 = 0U;
+        uint32_t b1 = 0U;
+        uint8_t ier = 0U;
+        int32_t lvl_a;
+
+        if (axk_ch9438_uart_get_state(0U, &st) != 0) {
+            AXK_LOGE("ch9438 irqtest: get_state failed");
+            return 0;
+        }
+        axk_ch9438_rx_stats(&irq_a, &b0, &b1);
+        lvl_a = axk_ch9438_int_level();
+        ier = st.ier;
+        AXK_LOGI("ch9438 irqtest: before INT=%d irq=%u IER=0x%02x LSR=0x%02x",
+                 (int)lvl_a, (unsigned)irq_a, (unsigned)st.ier, (unsigned)st.lsr);
+
+        /* UART0 IER(0x01)=0x01(IERECV)；加 bit1 IETHRE：THRE 本就为 1（发送空闲），
+         * IETHRE 0→1 应立即产生一次 THRE 中断 → INT# 拉低 → IO4 下降沿 ISR → rx 任务读 IIR 清掉。 */
+        (void)axk_ch9438_reg_write(0x01U, (uint8_t)(ier | 0x02U));
+        vTaskDelay(pdMS_TO_TICKS(20));
+        axk_ch9438_rx_stats(&irq_b, NULL, NULL);
+        AXK_LOGI("ch9438 irqtest: after IETHRE INT=%d irq=%u (+%u)",
+                 (int)axk_ch9438_int_level(), (unsigned)irq_b, (unsigned)(irq_b - irq_a));
+        (void)axk_ch9438_reg_write(0x01U, ier);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        AXK_LOGI("ch9438 irqtest: %s (INT#/IO4 ISR/IIR path)",
+                 (irq_b != irq_a) ? "PASS" : "FAIL");
         return 0;
     }
 
@@ -448,11 +481,11 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | irqtest | sleep | recover | lp | alllp | auto");
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|probe|sleep|lp|alllp|auto");
+SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|probe|irqtest|sleep|lp|alllp|auto");
 
 int32_t axk_ch9438_cli_start(void)
 {

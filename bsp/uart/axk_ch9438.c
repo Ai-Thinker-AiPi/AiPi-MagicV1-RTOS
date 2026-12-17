@@ -10,6 +10,7 @@
 
 #include "bflb_core.h"
 #include "bflb_gpio.h"
+#include "bflb_irq.h"
 #include "bflb_mtimer.h"
 #include "bflb_spi.h"
 
@@ -637,10 +638,15 @@ int32_t axk_ch9438_rx_start(axk_ch9438_rx_cb_t cb)
     AXK_LOGI("[ch9438] INT(IO%u) idle=%d", (unsigned)AXK_CH9438_PIN_INT,
              (int)bflb_gpio_read(s_ch_gpio, AXK_CH9438_PIN_INT));
 
-    /* IO4 下降沿触发（INT# 低有效） */
+    /* IO4 下降沿触发（INT# 低有效）。bflb_gpio_int_init 会先 mask；attach 只挂回调/解 pin mask，
+     * 不会开外设 IRQ（CLIC/NVIC）——必须显式 bflb_irq_enable(gpio->irq_num)，否则只看到
+     * INT# 拉低（irqtest: INT=0）而 ISR 不执行（irq +0）。 */
     bflb_gpio_init(s_ch_gpio, AXK_CH9438_PIN_INT, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_gpio_int_init(s_ch_gpio, AXK_CH9438_PIN_INT, GPIO_INT_TRIG_MODE_SYNC_FALLING_EDGE);
+    bflb_gpio_int_clear(s_ch_gpio, AXK_CH9438_PIN_INT);
     bflb_gpio_irq_attach(AXK_CH9438_PIN_INT, axk_ch9438_int_isr);
+    bflb_gpio_int_mask(s_ch_gpio, AXK_CH9438_PIN_INT, false);
+    bflb_irq_enable(s_ch_gpio->irq_num);
 
     return 0;
 }
