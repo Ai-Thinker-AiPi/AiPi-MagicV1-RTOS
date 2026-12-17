@@ -888,3 +888,36 @@ int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd)
 
     return 0;
 }
+
+/** @brief 逻辑通道 CH1..CH6 → CH9438 UART 口（实板分配：UART0=CH5, UART1=CH6, UART3=CH1, UART4=CH4, UART6=CH2, UART7=CH3） */
+static const uint8_t s_axk_ch9438_ch_port[AXK_CH9438_CH_COUNT] = { 3U, 6U, 7U, 4U, 0U, 1U };
+
+/**
+ * @brief 把逻辑通道号（0=CH1..5=CH6）换算成 CH9438 的 UART 口
+ *
+ * @param[in] ch 逻辑通道号 0..5
+ * @return uint8_t CH9438 串口号；ch 越界返回 0xFF
+ */
+uint8_t axk_ch9438_channel_port(uint8_t ch)
+{
+    if (ch >= AXK_CH9438_CH_COUNT) {
+        return 0xFFU;
+    }
+    return s_axk_ch9438_ch_port[ch];
+}
+
+/**
+ * @brief 把 CH9438 的 UART 口换算回逻辑通道号
+ *
+ * @param[in] port CH9438 串口号 0..7
+ * @return uint8_t 逻辑通道号（0=CH1..5=CH6）；未接这 6 个通道的口返回 0xFF
+ */
+uint8_t axk_ch9438_port_channel(uint8_t port)
+{
+    for (uint8_t ch = 0U; ch < AXK_CH9438_CH_COUNT; ch++) {
+        if (s_axk_ch9438_ch_port[ch] == port) {
+            return ch;
+        }
+    }
+    return 0xFFU;
+}

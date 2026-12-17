@@ -1,11 +1,12 @@
 /**
  * @file    axk_ch_ddcp.c
- * @brief   CH1~CH6（CH9438 UART0..UART5）DDCP 客户端：逐路 initialize → initialized → tools/list
+ * @brief   CH1~CH6（CH9438 UART3/6/7/4/0/1）DDCP 客户端：逐路 initialize → initialized → tools/list
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-17
  *
  * 说明：
- *   - CH1..CH6 与 Power 板同一套 DDCP 交互流程，复用 axk_ddcp_transport，不另写协议；
+ *   - CH1..CH6 ← CH9438 UART：CH1=UART3, CH2=UART6, CH3=UART7, CH4=UART4, CH5=UART0, CH6=UART1
+ *     （axk_ch9438_channel_port() 是唯一映射来源）；与 Power 板同一套 DDCP 流程，复用 axk_ddcp_transport。
  *   - 一个任务逐路握手：每路 reset 传输层 → handshake（每次请求 300ms 超时，超时同 id 重发一次）
  *     → 打 READY/FAIL；无设备的通道约 0.9s 后失败，不影响其它通道；
  *   - tx 走 axk_ch9438_uart_write(port, ...)；rx 由 CH9438 中断接收回调
@@ -37,10 +38,10 @@ static axk_cap_reg_t s_reg;
 static volatile uint8_t s_inited;
 /** @brief 扫描任务是否在跑 */
 static volatile uint8_t s_running;
-/** @brief 当前正在握手的 CH9438 串口号（0..5），0xFF=无 */
+/** @brief 当前正在握手的 CH9438 串口号（0..7），0xFF=无 */
 static volatile uint8_t s_active_port = AXK_CH_DDCP_NONE;
-/** @brief 各通道累计收到字节数（诊断） */
-static volatile uint32_t s_rx_bytes[AXK_CH_DDCP_NUM];
+/** @brief 各 CH9438 串口累计收到字节数（诊断，按 UART 口索引 0..7） */
+static volatile uint32_t s_rx_bytes[AXK_CH9438_PORTS];
 
 /**
  * @brief 六路共用的 DDCP 发送回调：把一行发往当前活跃的 CH9438 UART
@@ -56,7 +57,7 @@ static int32_t axk_ch_ddcp_tx(void *ctx, const uint8_t *buf, uint16_t len)
     int32_t n;
 
     (void)ctx;
-    if ((buf == NULL) || (port >= AXK_CH_DDCP_NUM)) {
+    if ((buf == NULL) || (port >= AXK_CH9438_PORTS)) {
         return -1;
     }
     n = axk_ch9438_uart_write(port, buf, (uint32_t)len);
@@ -77,7 +78,7 @@ static int32_t axk_ch_ddcp_tx(void *ctx, const uint8_t *buf, uint16_t len)
  */
 void axk_ch_ddcp_feed(uint8_t port, const uint8_t *data, uint32_t len)
 {
-    if ((s_inited == 0U) || (port >= AXK_CH_DDCP_NUM) || (data == NULL) || (len == 0U)) {
+    if ((s_inited == 0U) || (port >= AXK_CH9438_PORTS) || (data == NULL) || (len == 0U)) {
         return;
     }
     s_rx_bytes[port] += len;
@@ -88,7 +89,7 @@ void axk_ch_ddcp_feed(uint8_t port, const uint8_t *data, uint32_t len)
 }
 
 /**
- * @brief 六路 DDCP 握手任务：逐路 CH1(UART0)…CH6(UART5)，并打印结果
+ * @brief 六路 DDCP 握手任务：CH1=UART3, CH2=UART6, CH3=UART7, CH4=UART4, CH5=UART0, CH6=UART1
  *
  * @param[in] arg 未使用
  * @return void
@@ -98,33 +99,37 @@ static void axk_ch_ddcp_task(void *arg)
     (void)arg;
 
     vTaskDelay(pdMS_TO_TICKS(1500));
-    for (uint8_t port = 0U; port < AXK_CH_DDCP_NUM; port++) {
+    for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        uint8_t port = axk_ch9438_channel_port(ch);
         uint32_t cap_count = 0U;
         uint32_t dropped = 0U;
         const char *sname = NULL;
         const char *sver = NULL;
         int32_t ret;
 
+        if (port >= AXK_CH9438_PORTS) {
+            continue;
+        }
         s_active_port = port;
         (void)axk_ddcp_transport_reset(&s_tp);
         (void)memset(&s_reg, 0, sizeof(s_reg));
 
-        AXK_LOGI("[chddcp] ch%u (uart%u) handshake start", (unsigned)(port + 1U), (unsigned)port);
+        AXK_LOGI("[chddcp] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
         ret = axk_ddcp_transport_handshake(&s_tp, &s_reg, &cap_count, &dropped,
                                             AXK_CH_DDCP_TIMEOUT_MS);
         if (ret != AXK_OK) {
             AXK_LOGW("[chddcp] ch%u FAIL ret=%d reason=%d err=%d rx=%u",
-                     (unsigned)(port + 1U), (int)ret,
+                     (unsigned)(ch + 1U), (int)ret,
                      (int)axk_ddcp_transport_last_reason(&s_tp),
                      (int)axk_ddcp_transport_error_code(&s_tp), (unsigned)s_rx_bytes[port]);
         } else {
             (void)axk_ddcp_transport_server_info(&s_tp, &sname, &sver);
-            AXK_LOGI("[chddcp] ch%u READY caps=%u dropped=%u", (unsigned)(port + 1U),
+            AXK_LOGI("[chddcp] ch%u READY caps=%u dropped=%u", (unsigned)(ch + 1U),
                      (unsigned)cap_count, (unsigned)dropped);
-            AXK_LOGI("[chddcp] ch%u server=%s/%s", (unsigned)(port + 1U),
+            AXK_LOGI("[chddcp] ch%u server=%s/%s", (unsigned)(ch + 1U),
                      (sname != NULL) ? sname : "?", (sver != NULL) ? sver : "?");
             for (uint32_t i = 0U; (i < s_reg.cnt) && (i < AXK_DESC_MAX); i++) {
-                AXK_LOGI("[chddcp] ch%u cap %u.%u %s", (unsigned)(port + 1U),
+                AXK_LOGI("[chddcp] ch%u cap %u.%u %s", (unsigned)(ch + 1U),
                          (unsigned)s_reg.desc[i].plugin_id, (unsigned)s_reg.desc[i].cap_id,
                          s_reg.desc[i].name);
             }

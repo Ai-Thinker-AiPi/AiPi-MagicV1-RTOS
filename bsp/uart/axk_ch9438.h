@@ -43,7 +43,7 @@ typedef struct {
  */
 int32_t axk_ch9438_init(void);
 
-/** @brief 单路 UART 的配置/线路状态快照（UART0 = CH1；诊断只读查询用） */
+/** @brief 单路 UART 的配置/线路状态快照（逻辑 CH 号与 UART 口用 axk_ch9438_channel_port() 换算） */
 typedef struct {
     uint8_t lcr;        /**< 线路控制（数据位/校验/停止位；DLAB 已清） */
     uint8_t ier;        /**< 中断使能（bit0 = RX 中断） */
@@ -283,5 +283,26 @@ int32_t axk_ch9438_sspi_version(uint8_t out[4]);
  *       连读（CLI: ch9438 link）。
  */
 int32_t axk_ch9438_pin_probe(uint8_t pin, int32_t *pu, int32_t *pd);
+
+/** @brief 逻辑通道数：CH1..CH6 */
+#define AXK_CH9438_CH_COUNT 6U
+
+/**
+ * @brief 把逻辑通道号（0=CH1..5=CH6）换算成 CH9438 的 UART 口
+ *
+ * @param[in] ch 逻辑通道号 0..5
+ * @return uint8_t CH9438 串口号（0..7）；ch 越界返回 0xFF
+ * @note 实板分配（用户给的分配图）：
+ *       UART0=CH5, UART1=CH6, UART3=CH1, UART4=CH4, UART6=CH2, UART7=CH3。
+ */
+uint8_t axk_ch9438_channel_port(uint8_t ch);
+
+/**
+ * @brief 把 CH9438 的 UART 口换算回逻辑通道号
+ *
+ * @param[in] port CH9438 串口号 0..7
+ * @return uint8_t 逻辑通道号（0=CH1..5=CH6）；未接这 6 个通道的口返回 0xFF
+ */
+uint8_t axk_ch9438_port_channel(uint8_t port);
 
 #endif /* AXK_CH9438_H */

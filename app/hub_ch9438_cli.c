@@ -11,7 +11,8 @@
  *
  * 命令：ch9438 status | link | pins | sspi | rx | uart [0-7] | probe [0-7] | sleep <0-3> |
  *       recover | lp <port> on|off | alllp on|off | auto on|off
- * CH1 串口监视：rx 看计数/hex（UART0），uart 看寄存器状态，probe 发 DDCP initialize 探针。
+ * CH1..CH6 映射（实板）：CH1=UART3 CH2=UART6 CH3=UART7 CH4=UART4 CH5=UART0 CH6=UART1。
+ * rx 看计数/hex（全部六路），uart 看寄存器状态，probe [uart] 发 DDCP initialize 探针。
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -32,7 +33,7 @@
 /** @brief 低功耗期间的唤醒探测间隔（靠 CS 唤醒 + 读 FIFO） */
 #define AXK_CH9438_POLL_MS 500U
 
-/** @brief CH9438 接收监视环形缓冲（保留最近收到的字节；CH1 = UART0） */
+/** @brief CH9438 接收监视环形缓冲（保留最近收到的字节；CH1..CH6 混合） */
 #define AXK_CH9438_MON_BUF     128U
 /** @brief 监视回调每次日志最多附带的原始字节数 */
 #define AXK_CH9438_MON_LOG_MAX 32U
@@ -382,9 +383,14 @@ static int cmd_ch9438(int argc, char **argv)
         uint32_t start = (head > AXK_CH9438_MON_BUF) ? (head - AXK_CH9438_MON_BUF) : 0U;
 
         axk_ch9438_rx_stats(&irq, &b0, &b1);
-        AXK_LOGI("ch9438 rx: irq=%u uart0(CH1)=%u uart1=%u total=%u ports=0x%02x",
-                 (unsigned)irq, (unsigned)b0, (unsigned)b1, (unsigned)s_axk_mon_total,
-                 (unsigned)s_axk_mon_ports);
+        AXK_LOGI("ch9438 rx: irq=%u total=%u ports=0x%02x", (unsigned)irq,
+                 (unsigned)s_axk_mon_total, (unsigned)s_axk_mon_ports);
+        AXK_LOGI("ch9438 rx: CH1(uart3)=%u CH2(uart6)=%u CH3(uart7)=%u",
+                 (unsigned)axk_ch9438_rx_bytes(3U), (unsigned)axk_ch9438_rx_bytes(6U),
+                 (unsigned)axk_ch9438_rx_bytes(7U));
+        AXK_LOGI("ch9438 rx: CH4(uart4)=%u CH5(uart0)=%u CH6(uart1)=%u",
+                 (unsigned)axk_ch9438_rx_bytes(4U), (unsigned)axk_ch9438_rx_bytes(0U),
+                 (unsigned)axk_ch9438_rx_bytes(1U));
         for (uint32_t off = start; off < head; off += 32U) {
             char hex[32U * 3U + 2U];
             uint32_t hn = 0U;
@@ -589,17 +595,17 @@ int32_t axk_ch9438_cli_start(void)
         s_ch_task = NULL;
         return -1;
     }
-    /* CH1 = UART0（Hub 网表：5V_CH1/USB5 ↔ TX0/RX0）。打开接收中断做只读监视：
+    /* CH1..CH6 → UART3,6,7,4,0,1。打开接收中断做只读监视：
      * 收到数据只进环形缓冲并打日志，不回写插件，也不干扰 DDCP 的 UART2。 */
     if (axk_ch9438_rx_start(axk_ch9438_mon_cb) == 0) {
         uint32_t ok = 0U;
 
-        for (uint8_t p = 0U; p < AXK_CH_DDCP_NUM; p++) {
-            if (axk_ch9438_rx_enable(p, true) == 0) {
+        for (uint8_t ch = 0U; ch < AXK_CH9438_CH_COUNT; ch++) {
+            if (axk_ch9438_rx_enable(axk_ch9438_channel_port(ch), true) == 0) {
                 ok++;
             }
         }
-        AXK_LOGI("[ch9438] rx monitor started on uart0..5 (CH1..CH6) ok=%u",
+        AXK_LOGI("[ch9438] rx monitor started on CH1..CH6 (uart3,6,7,4,0,1) ok=%u",
                  (unsigned)ok);
     } else {
         AXK_LOGW("[ch9438] rx monitor: rx_start failed");

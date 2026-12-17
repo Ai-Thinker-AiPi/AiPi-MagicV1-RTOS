@@ -128,18 +128,24 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
 
 坑：**不带 token 会 404/400**；端口 51854 是另一个服务（回 `{"error":"未握手"}`），不是 MCP。
 
-## CH9438 UART 与六个 Type-C 插件口（Hub 网表推导，2026-12-17）
+## CH9438 UART 与六个 Type-C 插件口（实板分配，2026-12-17 用户确认）
 
-| 通道 | USB 连接器 | CH9438 UART |
-|---|---|---|
-| CH1 | USB5 | UART0（TX0/RX0） |
-| CH2 | USB1 | UART1 |
-| CH3 | USB2 | UART2 |
-| CH4 | USB7 | UART3 |
-| CH5 | USB3 | UART4 |
-| CH6 | USB4 | UART5 |
+| 通道 | CH9438 UART |
+|---|---|
+| CH1 | UART3 |
+| CH2 | UART6 |
+| CH3 | UART7 |
+| CH4 | UART4 |
+| CH5 | UART0 |
+| CH6 | UART1 |
 
-（推导：`5V_CHn` 网络 → USB 连接器 → `TXn/RXn` 网络。UART6/7 未接这 6 口。）
+> 早先按 Hub 网表 `5V_CHn → USB → TXn/RXn` 推的 CH1=UART0 / CH2=UART1 / … / CH6=UART5 与实板不符，已废弃。
+> 实测依据：SeaHiSerial main 分栏 COM15@115200 发 `HELLO-CH1-TEST-12345\n`（21 B），
+> CH9438 收到 `[ch9438] rx uart3 +21 bytes hex=48 45 4c 4c 4f … 0a` → CH1=UART3。
+> 代码唯一映射来源：`axk_ch9438_channel_port()` / `axk_ch9438_port_channel()`
+> （`bsp/uart/axk_ch9438.c` 表 `{3,6,7,4,0,1}`，0=CH1…5=CH6）。
+> 六路串口已不再受 Power 在位门控：上电即初始化 CH9438 并配置 CH1~CH6（UART3/6/7/4/0/1）115200 8N1、
+> 六路 RX 中断监视、六路 DDCP 顺序握手（`axk_ch_ddcp_start()` / CLI `ch9438 chscan`）。
 
 ### CH1（UART0）串口读取：诊断命令与实测
 
