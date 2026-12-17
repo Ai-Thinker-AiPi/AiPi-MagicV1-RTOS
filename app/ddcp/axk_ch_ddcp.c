@@ -370,6 +370,11 @@ static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
             slot->fail_cnt = 0U;
         } else {
             slot->fail_cnt++;
+            if (manual != 0U) {
+                /* 手动刷新：即使本次 tools/call 失败（如雷达 -32005），也把“最近刷新时间”记为现在，
+                 * 否则弹层里的 age 会继续停在旧值（点了刷新却不变） */
+                slot->updated_ms = bflb_mtimer_get_time_ms();
+            }
         }
         /* 插拔判定只听 Power 的 notification/event；tools/call 失败不清 READY 状态
          * （例如雷达这类插件 tools/call 读不到值时仍应保持 READY，值显示 --） */
