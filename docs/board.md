@@ -147,13 +147,14 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
   只读接收监视（`axk_ch9438_rx_start()` + `rx_enable(0,true)`；回调只入 128B 环形缓冲/打日志，不回写插件）。
 - CLI（未初始化时由 `axk_ch9438_is_ready()` 安全拒绝，不会访问未初始化的 SPI）：
   - `ch9438 rx`：打印 irq / uart0(CH1) / uart1 字节计数与 ports 位图，hex dump 最近监视缓冲；
-  - `ch9438 uart [0-7]`：打印 LCR/IER/MCR/LSR/IIR、DLL/DLM（波特率 ≈192M/(16*div)）与 FIFO 计数；
+  - `ch9438 uart [0-7]`：打印 LCR/IER/MCR/LSR/IIR、DLL/DLM（16 位值=高12位整数 DIV_M + 低4位小数 DIV_F，baud=192M/该16位值，115200→0x0683）与 FIFO 计数；
   - `ch9438 probe [port]`：发一条 DDCP `initialize` 探针（158 B + CRLF，同对 Power 板握手的 JSON 形状），等 1.2 s 看回包。
 - **注意**：CH9438 手册 V1.1 的 MCR 位4 保留=0，**没有 16C550 的 loopback 位**，不能用 MCR 回环做芯片自测
   （历史 `axk_ch9438_loopback()` 实现因此无验收意义，别用它判 PASS/FAIL）。
 - 实测（2026-12-17，CH1 在位 mask=0x01，约 12 mA）：
   - `ch9438 uart 0`：LCR=0x03（8N1）、IER=0x01（RX 中断已开）、LSR=0x60（THRE+TEMT，无 DR/无 FE/PE/OE 错误）、
-    DLL/DLM=104（192M/(16×104)=115384，+0.16% 误差）、rx FIFO=0；
+    DLL/DLM=104（**旧错**：当时按整数分频写 104=0x0068，实际 DIV_M=6/DIV_F=8 → 约1.846Mbps；
+    正确 115200 应是 0x0683=DLL 0x83/DLM 0x06 → 192M/1667=115176）、rx FIFO=0；
   - 开机 + CH1 断电重上电（`pwr off 1`→`pwr on 1`，Power 事件报拔出/接入）后：`irq=0`、`uart0(CH1)=0`、`total=0`；
   - 发 `ch9438 probe 0`：158/158 字节发出，1.2 s 后 `rx=0` —— **CH1 模块没有任何数据或应答**；
     CH9438 本身的 SPI/版本（0100/check01）/INT 空闲电平均正常。
@@ -164,5 +165,11 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
     rx=CH9438 接收回调 feed）。实机日志：`[ch1ddcp] handshake start over CH9438 UART0 (CH1)` →
     `[ch1ddcp] handshake FAIL ret=-1 reason=4 err=0 rx=0`（reason 4 = TIMEOUT，rx=0：0 字节）。
     UART0 寄存器仍为 LCR=0x03 / IER=0x01 / LSR=0x60 / FIFO rx=0 → 9438 侧配置正常，CH1 无应答。
+  - 2026-12-17 中断修复：`ch9438 irqtest`（UART0 置 IETHRE 软件触发）曾 `INT=0 irq=0`，根因是
+    `bflb_gpio_int_init` mask 后 `bflb_gpio_irq_attach` 只挂回调、未 `bflb_irq_enable(gpio->irq_num)`。
+    补上后 irqtest：before INT=1 irq=0 → after IETHRE INT=1 irq=1 (+1) PASS（INT#→IO4→ISR→读IIR 通）。
+  - 2026-12-17 按手册 §7.1 修波特率分频（见上）：修后 `ch9438 uart 0` = DLL/DLM=0x83/0x06 raw=1667
+    baud≈115176；重启 DDCP 握手仍 TIMEOUT rx=0。新增 `ch9438 baud <0|1> <rate>`，9600..2M 逐档
+    发 initialize 探针全部 rx=0，LSR=0x60/FIFO rx=0 → CH1 模块侧仍无任何字节回来。
 - **日志开关**：`[uart2] TX` 逐行抓包日志默认关闭（`board/aipi-os/aipi_os_port.c`
   `AXK_PORT_PLUGIN_TX_LOG_ENABLE`，默认 0；抓 DDCP 报文时改 1 重编，抓包代码保留）。
