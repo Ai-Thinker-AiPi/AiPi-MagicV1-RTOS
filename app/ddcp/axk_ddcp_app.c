@@ -14,6 +14,7 @@
 
 #include "axk_ddcp_app.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "axk/comm/axk_ddcp_transport.h"
@@ -51,7 +52,7 @@ static volatile uint32_t s_cap_count;
 
 /** @brief 主控侧事件队列：DDCP接收任务只拷贝，事件任务负责打印（禁止回调里阻塞/再call） */
 #define DDCP_EVT_QUEUE_DEPTH  8U
-#define DDCP_EVT_TASK_STACK   2048U
+#define DDCP_EVT_TASK_STACK   3072U
 typedef struct {
     uint8_t plugin_id;
     uint8_t cap_id;
@@ -61,6 +62,26 @@ static axk_queue_t s_evt_queue;
 static volatile uint32_t s_evt_drop;
 /** @brief Power 上报的负载在位位图（bit0..5 = CH1..6） */
 static volatile uint8_t s_power_insert_mask;
+
+/** @brief Power 遥测采样周期（ms）：复用事件任务串行一问一答，不占 LVGL 上下文也不另建任务 */
+#define DDCP_POWER_POLL_MS   2000U
+
+/** @brief Power 遥测发布快照：采样任务写、UI 读（临界区保护） */
+static axk_ddcp_power_telemetry_t s_power_tel;
+
+/**
+ * @brief 采一轮 Power 遥测并发布快照（定义在文件后部）
+ *
+ * @return void
+ */
+static void ddcp_power_sample(void);
+
+/**
+ * @brief 发布一轮无效快照（定义在文件后部）
+ *
+ * @return void
+ */
+static void ddcp_power_invalidate(void);
 
 /**
  * @brief 发送回调：把一行交给插件总线
@@ -130,18 +151,21 @@ static void ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t 
 }
 
 /**
- * @brief 事件上报任务：把Power板主动通知打印到主控日志
+ * @brief 事件上报任务：打印 Power 主动通知，并兼做 Power 遥测周期采样
  *
  * @param[in] arg 未使用
  * @return int32_t 不返回
+ * @note 静态任务池 AXK_MAX_TASKS=6：遥测不再单建任务，复用本任务（每 2 s 采一轮）。
+ *       采样阻塞期间事件回调只入队（深度 8），回来继续打印。
  */
 static int32_t ddcp_event_task(void *arg)
 {
     ddcp_event_msg_t evt;
+    TickType_t last_poll = xTaskGetTickCount();
 
     (void)arg;
     for (;;) {
-        if (g_axk_osal->queue_recv(&s_evt_queue, &evt, 500U) == AXK_OK) {
+        if (g_axk_osal->queue_recv(&s_evt_queue, &evt, 200U) == AXK_OK) {
             if ((evt.plugin_id == 1U) && (evt.cap_id >= 1U) && (evt.cap_id <= 6U)) {
                 AXK_LOGI("[pwr] 负载%s CH%u (event 1.%u=%d)",
                          (evt.value != 0) ? "接入" : "拔出", (unsigned)evt.cap_id,
@@ -149,6 +173,14 @@ static int32_t ddcp_event_task(void *arg)
             } else {
                 AXK_LOGI("[ddcp] event %u.%u=%d", (unsigned)evt.plugin_id,
                          (unsigned)evt.cap_id, (int)evt.value);
+            }
+        }
+        if ((TickType_t)(xTaskGetTickCount() - last_poll) >= pdMS_TO_TICKS(DDCP_POWER_POLL_MS)) {
+            last_poll = xTaskGetTickCount();
+            if ((s_ready == 0U) || (axk_ddcp_app_has_cap(1U, 7U) == 0U)) {
+                ddcp_power_invalidate();
+            } else {
+                ddcp_power_sample();
             }
         }
     }
@@ -264,6 +296,182 @@ int32_t axk_ddcp_app_start(void)
 uint8_t axk_ddcp_app_power_insert_mask(void)
 {
     return s_power_insert_mask;
+}
+
+/**
+ * @brief 发布一份 Power 遥测快照
+ *
+ * @param[in] t 待发布快照，不可为空
+ * @return void
+ */
+static void ddcp_power_publish(const axk_ddcp_power_telemetry_t *t)
+{
+    taskENTER_CRITICAL();
+    s_power_tel = *t;
+    taskEXIT_CRITICAL();
+}
+
+/**
+ * @brief 发布一轮无效快照（会话未就绪 / 能力缺失）
+ *
+ * @return void
+ */
+static void ddcp_power_invalidate(void)
+{
+    axk_ddcp_power_telemetry_t t;
+
+    (void)memset(&t, 0, sizeof(t));
+    taskENTER_CRITICAL();
+    t.seq = s_power_tel.seq + 1U;
+    s_power_tel = t;
+    taskEXIT_CRITICAL();
+}
+
+/**
+ * @brief 读 Power 1.7 只读索引
+ *
+ * @param[in]  index 索引 0..29
+ * @param[out] out   读数，不可为空
+ * @return     1 成功；0 失败（链路/插件错误或会话失效）
+ */
+static uint8_t ddcp_power_read(int16_t index, int16_t *out)
+{
+    return (axk_ddcp_app_call(1U, 7U, index, out) == AXK_OK) ? 1U : 0U;
+}
+
+/**
+ * @brief 采一轮 Power 遥测并发布快照（掩码 + 6 路瞬时/平均/最大/最小）
+ *
+ * @return void
+ * @note 逐项读取，单项失败只清该通道对应的 valid 位；前三个位图读失败则 base_valid=0。
+ */
+static void ddcp_power_sample(void)
+{
+    axk_ddcp_power_telemetry_t t;
+    int16_t v = 0;
+    uint8_t i;
+
+    (void)memset(&t, 0, sizeof(t));
+    taskENTER_CRITICAL();
+    t.seq = s_power_tel.seq + 1U;
+    taskEXIT_CRITICAL();
+
+    /* 在位 / ADC 满轨 / 健康位图：任一读不到则本轮标为无效（UI 显示未知） */
+    if (ddcp_power_read(8, &v) == 0U) {
+        ddcp_power_publish(&t);
+        return;
+    }
+    t.insert_mask = (uint8_t)((uint16_t)v & 0x3FU);
+    if (ddcp_power_read(10, &v) == 0U) {
+        ddcp_power_publish(&t);
+        return;
+    }
+    t.over_mask = (uint8_t)((uint16_t)v & 0x7FU);
+    if (ddcp_power_read(11, &v) == 0U) {
+        ddcp_power_publish(&t);
+        return;
+    }
+    t.health = (uint8_t)((uint16_t)v & 0x3FU);
+    t.base_valid = 1U;
+
+    if (ddcp_power_read(9, &v) != 0U) {
+        t.cmd_valid = 1U;
+        t.cmd_mask = (uint8_t)((uint16_t)v & 0x3FU);
+    }
+
+    for (i = 0U; i < 6U; i++) {
+        if (ddcp_power_read((int16_t)(12U + i), &v) != 0U) {
+            t.avg_valid |= (uint8_t)(1U << i);
+            t.avg_ma[i] = v;
+        }
+    }
+    for (i = 0U; i < 6U; i++) {
+        if (ddcp_power_read((int16_t)i, &v) != 0U) {
+            t.inst_valid |= (uint8_t)(1U << i);
+            t.inst_ma[i] = v;
+        }
+    }
+    for (i = 0U; i < 6U; i++) {
+        if (ddcp_power_read((int16_t)(18U + i), &v) != 0U) {
+            t.max_valid |= (uint8_t)(1U << i);
+            t.max_ma[i] = v;
+        }
+    }
+    for (i = 0U; i < 6U; i++) {
+        if (ddcp_power_read((int16_t)(24U + i), &v) != 0U) {
+            t.min_valid |= (uint8_t)(1U << i);
+            t.min_ma[i] = v;
+        }
+    }
+    ddcp_power_publish(&t);
+    AXK_LOGI("[pwr] tel#%u mask=0x%02x over=0x%02x health=0x%02x cmd=0x%02x "
+             "avg=%d/%d/%d/%d/%d/%d inst=%d/%d/%d/%d/%d/%d",
+             (unsigned)t.seq, (unsigned)t.insert_mask, (unsigned)t.over_mask,
+             (unsigned)t.health, (unsigned)t.cmd_mask,
+             (int)t.avg_ma[0], (int)t.avg_ma[1], (int)t.avg_ma[2],
+             (int)t.avg_ma[3], (int)t.avg_ma[4], (int)t.avg_ma[5],
+             (int)t.inst_ma[0], (int)t.inst_ma[1], (int)t.inst_ma[2],
+             (int)t.inst_ma[3], (int)t.inst_ma[4], (int)t.inst_ma[5]);
+
+    if (t.seq == 1U) {
+        for (i = 0U; i < 6U; i++) {
+            axk_ddcp_app_tool_info_t ti;
+
+            if (axk_ddcp_app_tool_info(1U, (uint8_t)(i + 1U), &ti) == AXK_OK) {
+                AXK_LOGI("[pwr] tool 1.%u name=%s work=%u nc=%u has=%u", (unsigned)(i + 1U),
+                         ti.name, (unsigned)ti.working_current_ma,
+                         (unsigned)ti.working_current_nc, (unsigned)ti.has_working_current);
+            }
+        }
+    }
+}
+
+/**
+ * @brief 取最近一轮 Power 遥测快照（读缓存，不发链路请求）
+ *
+ * @param[out] out 快照，不可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法
+ */
+int32_t axk_ddcp_app_power_telemetry(axk_ddcp_power_telemetry_t *out)
+{
+    if (out == NULL) {
+        return AXK_ERROR;
+    }
+    taskENTER_CRITICAL();
+    *out = s_power_tel;
+    taskEXIT_CRITICAL();
+    return AXK_OK;
+}
+
+/**
+ * @brief 取某个能力在最近一次 tools/list 中声明的元数据
+ *
+ * @param[in]  plugin_id 插件编号
+ * @param[in]  cap_id    能力编号
+ * @param[out] out       输出元数据，不可为空
+ * @return     int32_t   AXK_OK 成功；AXK_ERROR 未就绪 / 无此能力 / 参数非法
+ */
+int32_t axk_ddcp_app_tool_info(uint8_t plugin_id, uint8_t cap_id, axk_ddcp_app_tool_info_t *out)
+{
+    uint32_t i;
+
+    if (out == NULL) {
+        return AXK_ERROR;
+    }
+    (void)memset(out, 0, sizeof(*out));
+    if (s_ready == 0U) {
+        return AXK_ERROR;
+    }
+    for (i = 0U; i < AXK_DDCP_TOOLS_MAX; i++) {
+        if ((s_tp.tools[i].plugin_id == plugin_id) && (s_tp.tools[i].cap_id == cap_id)) {
+            (void)snprintf(out->name, sizeof(out->name), "%s", s_tp.tools[i].name);
+            out->has_working_current = s_tp.tools[i].has_working_current;
+            out->working_current_nc = s_tp.tools[i].working_current_nc;
+            out->working_current_ma = s_tp.tools[i].working_current;
+            return AXK_OK;
+        }
+    }
+    return AXK_ERROR;
 }
 
 /**

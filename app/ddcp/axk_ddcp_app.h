@@ -57,6 +57,52 @@ uint8_t axk_ddcp_app_has_cap(uint8_t plugin_id, uint8_t cap_id);
  */
 uint8_t axk_ddcp_app_power_insert_mask(void);
 
+/** @brief Power 遥测快照（6 路电流与状态位图；后台采样任务发布，UI 只读缓存） */
+typedef struct {
+    uint32_t seq;            /**< 采样序号：每发布一轮递增（0 表示尚未采样） */
+    uint8_t base_valid;      /**< 1 = 在位 / 满轨 / 健康三个位图本轮读取成功 */
+    uint8_t insert_mask;     /**< 在位位图：bit0..5 = CH1..CH6（1 = 接入） */
+    uint8_t over_mask;       /**< ADC 正满轨位图：bit0..5 = CH1..CH6，bit6 = 外部 ADC */
+    uint8_t health;          /**< 健康位图：bit0 HSI、bit1 USB、bit2 CAL、bit3 TELEM、bit4 ADC、bit5 U13_FAULT */
+    uint8_t cmd_valid;       /**< 1 = 软件命令态掩码本轮读取成功 */
+    uint8_t cmd_mask;        /**< 软件命令态掩码：bit0..5 = CH1..CH6（1 = 命令开） */
+    uint8_t inst_valid;      /**< bit0..5 = 对应通道瞬时电流有效 */
+    int16_t inst_ma[6];      /**< 瞬时电流（1.7 read 0..5），mA */
+    uint8_t avg_valid;       /**< bit0..5 = 对应通道 3 s 平均电流有效 */
+    int16_t avg_ma[6];       /**< 3 s 滑动平均电流（1.7 read 12..17），mA */
+    uint8_t max_valid;       /**< bit0..5 = 对应通道 3 s 窗口最大值有效 */
+    int16_t max_ma[6];       /**< 3 s 窗口最大电流（1.7 read 18..23），mA */
+    uint8_t min_valid;       /**< bit0..5 = 对应通道 3 s 窗口最小值有效 */
+    int16_t min_ma[6];       /**< 3 s 窗口最小电流（1.7 read 24..29），mA */
+} axk_ddcp_power_telemetry_t;
+
+/** @brief 能力元数据（来自最近一次 tools/list 的真实声明，不猜默认值） */
+typedef struct {
+    char name[24];               /**< description 别名（如 power.ch1）；空串 = 未取到 */
+    uint8_t has_working_current; /**< 1 = working_current 声明有效 */
+    uint8_t working_current_nc;  /**< 1 = 声明为 NC（明确不检测） */
+    uint16_t working_current_ma; /**< 正常工作电流 mA（has_working_current=1 且 nc=0 时有效） */
+} axk_ddcp_app_tool_info_t;
+
+/**
+ * @brief 取最近一轮 Power 遥测快照（读缓存，不发链路请求）
+ *
+ * @param[out] out 快照，不可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法
+ * @note 采样由后台任务按周期执行；base_valid=0 表示尚无有效快照或会话不可用。
+ */
+int32_t axk_ddcp_app_power_telemetry(axk_ddcp_power_telemetry_t *out);
+
+/**
+ * @brief 取某个能力在最近一次 tools/list 中声明的元数据
+ *
+ * @param[in]  plugin_id 插件编号
+ * @param[in]  cap_id    能力编号
+ * @param[out] out       输出元数据，不可为空
+ * @return     int32_t   AXK_OK 成功；AXK_ERROR 未就绪 / 无此能力 / 参数非法
+ */
+int32_t axk_ddcp_app_tool_info(uint8_t plugin_id, uint8_t cap_id, axk_ddcp_app_tool_info_t *out);
+
 /**
  * @brief 读链路计数（供诊断模块自检）
  *

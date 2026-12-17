@@ -10,7 +10,8 @@
  *     左下状态点+状态字、右下 3 段小条；待机态显示虚线边框 + 6 个预留位方格
  *   - 底部：收窄的 58px 时钟 09:41 + 30px 秒；右侧日期 / 星期（底部蓝条+分隔线已按用户要求删除）
  * 全部为 LVGL 原生控件（label/obj），边框/虚线/方格/点阵用 lv_draw_rect 原生绘制。
- * 1s 刷新：RTC 时间/日期/星期、WiFi 状态、DDCP 1.7#8 在位位图 → 正常(蓝)/待机(灰)/未知(黄)。
+ * 1s 刷新：RTC 时间/日期/星期、WiFi 状态、DDCP Power 遥测快照（1.7 电流/位图）→ 正常(蓝)/待机(灰)/未知(黄)。
+ * 6 路卡片显示 3 s 平均电流（整 mA），详情弹层显示瞬时/最大/最小电流与 DDCP tools/list 元数据。
  */
 #include "lvgl.h"
 
@@ -28,7 +29,7 @@
 #include "axk_ddcp_app.h"
 #include "aipi_os_usb_cdc.h"
 
-/* 预览：WiFi 连接中/连接错误查询（合入产品时在 axk_wifi.h/.c 补齐这两个 API） */
+/* WiFi 连接中/连接错误查询（axk_wifi.c 提供 axk_wifi_is_connecting / axk_wifi_has_error） */
 bool axk_wifi_is_connecting(void);
 bool axk_wifi_has_error(void);
 
@@ -42,7 +43,6 @@ extern const lv_font_t axk_home_unit24;
 extern const lv_image_dsc_t axk_home_icon_wifi;
 extern const lv_image_dsc_t axk_home_icon_usb;
 extern const lv_image_dsc_t axk_home_icon_logo;
-extern const lv_image_dsc_t axk_home_icon_zero;
 extern const lv_image_dsc_t axk_home_icon_fault;
 extern const lv_image_dsc_t axk_home_icon_high;
 extern const lv_image_dsc_t axk_home_icon_fault_icon;
@@ -83,41 +83,23 @@ typedef enum {
     AXK_HOME_PORT_WARNING = 4
 } axk_home_port_state_t;
 
-/* 6 路：2 列 x 3 行（CH1/CH2 顶行，CH3/CH4 中行，CH5/CH6 底行） */
+/* 6 路：2 列 x 3 行（CH1/CH2 顶行，CH3/CH4 中行，CH5/CH6 底行）
+ * 显示的是 Power 板的 5V 负载输出通道，读数来自 DDCP 1.7 真实遥测（电流） */
 static const char *const s_port_name[6] = {
-    "温湿度", "雷达", "红外", "无设备", "无设备", "无设备"
+    "负载", "负载", "负载", "负载", "负载", "负载"
 };
-/* 设计稿示例读数（占位；本机暂无对应传感器驱动）。仅「正常」态显示。 */
-static const char *const s_port_value[6] = {
-    "25.6", "0.42", "0.97", "", "", ""
-};
-static const char *const s_port_unit[6] = {
-    "°C", "m", "°C", "", "", ""
-};
-/* 卡片详情弹窗的演示元数据（作者/额定电流为占位示例，接真实插件元数据后替换） */
-static const char *const s_port_author[6] = {
-    "Ai-Thinker", "Ai-Thinker", "Ai-Thinker", "", "", ""
-};
-static const char *const s_port_rated[6] = {
-    "150 mA", "120 mA", "80 mA", "", "", ""
-};
-/* 详情弹层（按独立稿）：设备名称为占位示例 */
-static const char *const s_port_device[6] = {
-    "客厅温湿度", "客厅雷达", "客厅红外", "", "", ""
-};
+/** @brief 遥测电流显示单位（毫安） */
+#define AXK_HOME_PORT_UNIT "mA"
 
 static const int16_t s_card_x[2] = {11, 236};
 /* 网格整体下移（顶部状态栏 0..29、提示栏 36..59，留呼吸）；恢复原行高 + 8px 行间距，底部不碰时间区 (396) */
 static const int16_t s_card_y[3] = {66, 176, 285};
 static const int16_t s_card_h[3] = {102, 101, 103};
 /* 逐卡位置（相对卡片，460 空间实测）：大读数、单位、状态点/状态字、右下 3 段小条 */
-static const int16_t s_value_rel_x[6] = {57, 66, 63, 0, 0, 0};
-static const int16_t s_value_rel_y[6] = {35, 35, 32, 0, 0, 0};
-static const int16_t s_unit_rel_x[6] = {153, 162, 148, 0, 0, 0};
-static const int16_t s_unit_rel_y[6] = {53, 58, 50, 0, 0, 0};
-/* 未插入时显示的 SVG 原型灰色「000」位图（75x33）：相对卡片位置，按设计稿实测 */
-static const int16_t s_zero_rel_x[6] = {60, 69, 66, 65, 65, 66};
-static const int16_t s_zero_rel_y[6] = {35, 35, 32, 32, 34, 34};
+static const int16_t s_value_rel_x[6] = {57, 57, 57, 57, 57, 57};
+static const int16_t s_value_rel_y[6] = {35, 35, 35, 35, 35, 35};
+static const int16_t s_unit_rel_x[6] = {160, 160, 160, 160, 160, 160};
+static const int16_t s_unit_rel_y[6] = {53, 53, 53, 53, 53, 53};
 static const int16_t s_dot_rel_x[6] = {16, 15, 16, 15, 16, 16};
 static const uint8_t s_dot_rel_y[6] = {79, 79, 76, 75, 78, 79};
 static const uint8_t s_dot_w[6] = {16, 16, 16, 16, 15, 15};
@@ -157,12 +139,13 @@ static lv_obj_t *s_card_accent[6];
 static lv_obj_t *s_card_name[6];
 static lv_obj_t *s_card_value[6];
 static lv_obj_t *s_card_unit[6];
-static lv_obj_t *s_card_zero[6];
 static lv_obj_t *s_card_badge[6];
 static lv_obj_t *s_card_dot[6];
 static lv_obj_t *s_card_status[6];
 static lv_obj_t *s_card_bar[6][3];
 static uint8_t s_card_state[6];
+/** @brief 卡片大读数当前文本（安培字符串；避免重复刷同一文本） */
+static char s_card_value_text[6][12];
 
 static int32_t s_last_hour = -1;
 static int32_t s_last_minute = -1;
@@ -182,6 +165,48 @@ static char s_ins_hint_text[48];
 static uint32_t s_ins_hint_until;
 /** @brief 设备接入提示持续 4 个 1s 刷新周期 */
 #define AXK_HOME_INS_HINT_TICKS 4U
+
+/**
+ * @brief 把电流 mA 格式化为十进制整数文本（与遥测原始单位一致，保留毫安分辨率）
+ *
+ * @param[in]  ma  电流毫安值（<0 视为无效）
+ * @param[out] buf 输出缓冲，不可为空
+ * @param[in]  len 缓冲长度
+ * @return     void
+ */
+static void axk_home_fmt_ma(int16_t ma, char *buf, size_t len)
+{
+    if ((buf == NULL) || (len == 0U)) {
+        return;
+    }
+    if (ma < 0) {
+        (void)snprintf(buf, len, "--");
+        return;
+    }
+    (void)snprintf(buf, len, "%d", (int)ma);
+}
+
+/**
+ * @brief 取通道处于异常时的原因说明（来自真实遥测位图）
+ *
+ * @param[in] idx 通道下标 0..5
+ * @return        const char * 原因文本（静态字符串）
+ */
+static const char *axk_home_port_reason(uint32_t idx)
+{
+    axk_ddcp_power_telemetry_t tel;
+
+    if ((idx >= 6U) || (axk_ddcp_app_power_telemetry(&tel) != AXK_OK)) {
+        return "通道读数异常";
+    }
+    if (((tel.over_mask >> idx) & 1U) != 0U) {
+        return "ADC 满轨 · 电流读数无效";
+    }
+    if ((tel.health & 0x20U) != 0U) {
+        return "供电输入 U13 故障";
+    }
+    return "通道读数异常";
+}
 
 /**
  * @brief 创建一个无滚动、无点击的矩形/圆角盒子
@@ -384,7 +409,6 @@ static void axk_home_alert_click_cb(lv_event_t *e)
         int32_t tw;
         const char *tagtext;
         const char *sub;
-        const char *v;
         uint32_t accent;
         uint32_t rowbg;
         uint32_t rowborder;
@@ -400,7 +424,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
             tagcolor = 0xFF7B7DU;
             tagbg = 0x2B1213U;
             tagborder = 0x6E2D2EU;
-            sub = "无有效读数，点击可重新检测";
+            sub = axk_home_port_reason(order[k]);
         } else if (st == AXK_HOME_PORT_WARNING) {
             accent = AXK_HOME_COLOR_WARN;
             rowbg = 0x0D0B06U;
@@ -409,7 +433,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
             tagcolor = AXK_HOME_COLOR_WARN;
             tagbg = 0x2B200AU;
             tagborder = 0x6E4C14U;
-            sub = "高于上限 0.80 °C · 10 秒前更新";
+            sub = "读数超出正常范围";
         } else if (st == AXK_HOME_PORT_STANDBY) {
             accent = 0x3A4049U;
             rowbg = 0x07080AU;
@@ -418,7 +442,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
             tagcolor = 0x9AA2ADU;
             tagbg = 0x14171CU;
             tagborder = 0x272C34U;
-            sub = "未检测到设备 · 数据已过期";
+            sub = "未检测到负载 · 接入阈值 7 mA";
         } else {
             accent = 0x3A4049U;
             rowbg = 0x07080AU;
@@ -427,7 +451,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
             tagcolor = 0x9AA2ADU;
             tagbg = 0x14171CU;
             tagborder = 0x272C34U;
-            sub = "DDCP 未就绪 · 数据已过期";
+            sub = "DDCP 未就绪或无有效采样";
         }
 
         row = axk_home_box(panel, 18, y, 396, 52, 12, rowbg, LV_OPA_COVER, rowborder, LV_OPA_COVER, 1);
@@ -449,13 +473,19 @@ static void axk_home_alert_click_cb(lv_event_t *e)
         }
         (void)axk_home_label(row, sub, 0x8A929EU, &axk_home_font16, 16, 27);
 
-        if (st == AXK_HOME_PORT_WARNING) {
-            v = s_port_value[order[k]];
-        } else {
-            v = "--";
+        {
+            axk_ddcp_power_telemetry_t tel;
+
+            (void)axk_ddcp_app_power_telemetry(&tel);
+            if (((tel.avg_valid >> order[k]) & 1U) != 0U) {
+                char av[16];
+
+                axk_home_fmt_ma(tel.avg_ma[order[k]], av, sizeof(av));
+                (void)snprintf(vbuf, sizeof(vbuf), "%s %s", av, AXK_HOME_PORT_UNIT);
+            } else {
+                (void)snprintf(vbuf, sizeof(vbuf), "--");
+            }
         }
-        (void)snprintf(vbuf, sizeof(vbuf), "%s%s%s", v,
-                       (s_port_unit[order[k]][0] != '\0') ? " " : "", s_port_unit[order[k]]);
         val = axk_home_label(row, vbuf,
                              (st == AXK_HOME_PORT_ABNORMAL) ? AXK_HOME_COLOR_DANGER
                                  : ((st == AXK_HOME_PORT_WARNING) ? AXK_HOME_COLOR_WARN : 0x8B939EU),
@@ -661,7 +691,6 @@ static void axk_home_wifi_modal_open(void)
     lv_obj_t *panel;
     lv_obj_t *chip;
     lv_obj_t *dot;
-    lv_obj_t *lbl;
     lv_obj_t *right;
     bool connected = false;
     bool connecting = false;
@@ -862,8 +891,20 @@ static void axk_home_card_modal_close(lv_event_t *e)
     }
 }
 
+/**
+ * @brief 详情弹层底部按钮
+ *
+ * @param[in] panel     弹层面板
+ * @param[in] x         按钮 x 坐标
+ * @param[in] w         按钮宽度
+ * @param[in] text      按钮文字
+ * @param[in] primary   true = 主操作样式
+ * @param[in] cb        点击回调，可为空
+ * @param[in] user_data 回调参数
+ * @return void
+ */
 static void axk_home_card_modal_button(lv_obj_t *panel, int32_t x, int32_t w,
-                                       const char *text, bool primary, lv_obj_t *close_mask)
+                                       const char *text, bool primary, lv_event_cb_t cb, void *user_data)
 {
     lv_obj_t *btn = axk_home_box(panel, x, 280, w, 48, 10,
                                  primary ? 0x0F1A26U : 0x111419U, LV_OPA_COVER,
@@ -873,20 +914,37 @@ static void axk_home_card_modal_button(lv_obj_t *panel, int32_t x, int32_t w,
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(btn, primary ? 0x18365AU : 0x232D3AU,
                             primary ? 0x5AA9FFU : 0x52637AU);
-    if (close_mask != NULL) {
-        lv_obj_add_event_cb(btn, axk_home_card_modal_close, LV_EVENT_CLICKED, close_mask);
-    } else {
-        lv_obj_add_event_cb(btn, axk_home_swallow, LV_EVENT_CLICKED, NULL);
+    if (cb != NULL) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
     }
     label = axk_home_label(btn, text, primary ? 0x5AA9FFU : 0xE9EDF2U, &axk_home_font16, 0, 0);
     lv_obj_center(label);
 }
 
 /**
- * @brief 点击卡片后的详情弹层（按 AiPi详情弹层_预览.html 独立稿）
+ * @brief 详情弹层「刷新」：按最新遥测快照重建该通道弹层
  *
- * 大数值 + 状态 chip 置顶；湿度/超限说明、更新时间、正常范围紧随；分隔线；
- * 设备信息（设备名称/模块厂商/额定电流）；底部动作栏「关闭 / 查看历史（/ 重新检测）」。
+ * @param[in] e LVGL 事件（user_data = 通道号 1..6）
+ * @return void
+ */
+static void axk_home_card_modal_refresh_cb(lv_event_t *e)
+{
+    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
+
+    if (s_card_modal != NULL) {
+        lv_obj_delete(s_card_modal);
+        s_card_modal = NULL;
+    }
+    if ((idx >= 1U) && (idx <= 6U)) {
+        axk_home_card_modal_open((uint32_t)(idx - 1U));
+    }
+}
+
+/**
+ * @brief 点击卡片后的详情弹层：全部显示真实遥测（均值/瞬时/窗口范围/输出状态/声明元数据）
+ *
+ * @param[in] idx 通道下标 0..5
+ * @return void
  */
 static void axk_home_card_modal_open(uint32_t idx)
 {
@@ -895,48 +953,68 @@ static void axk_home_card_modal_open(uint32_t idx)
     lv_obj_t *chip;
     lv_obj_t *lbl;
     uint8_t state;
-    const char *chip_text;
+    axk_ddcp_power_telemetry_t tel;
+    axk_ddcp_app_tool_info_t info = {0};
+    bool avg_ok;
+    bool inst_ok;
+    bool max_ok;
+    bool min_ok;
+    bool info_ok;
     uint32_t chip_color;
     uint32_t chip_bg;
     uint32_t panel_bg;
     uint32_t panel_border;
     uint32_t value_color;
-    const char *value_text;
-    const char *sub_left;
-    const char *sub_right;
-    const char *note;
-    const char *devname;
-    const char *vendor;
-    const char *rated;
-    bool three_buttons = false;
+    char value_text[16];
     char titlebuf[64];
+    char sub_left[48];
+    char note[96];
+    char devname[32];
+    char rated[32];
+    char cmdtext[24];
+    const char *chip_text = "未知";
+    const char *sub_right = "3 秒均值";
 
     if ((s_home_screen == NULL) || (s_card_modal != NULL) || (idx >= 6U)) {
         return;
     }
 
     state = s_card_state[idx];
-    value_text = s_port_value[idx];
-    devname = s_port_device[idx];
-    vendor = "Ai-Thinker";
-    rated = s_port_rated[idx];
+    (void)axk_ddcp_app_power_telemetry(&tel);
+    avg_ok = ((tel.avg_valid >> idx) & 1U) != 0U;
+    inst_ok = ((tel.inst_valid >> idx) & 1U) != 0U;
+    max_ok = ((tel.max_valid >> idx) & 1U) != 0U;
+    min_ok = ((tel.min_valid >> idx) & 1U) != 0U;
+
+    if (avg_ok) {
+        axk_home_fmt_ma(tel.avg_ma[idx], value_text, sizeof(value_text));
+    } else {
+        (void)snprintf(value_text, sizeof(value_text), "--");
+    }
+    if (inst_ok) {
+        (void)snprintf(sub_left, sizeof(sub_left), "瞬时 %d mA", (int)tel.inst_ma[idx]);
+    } else {
+        (void)snprintf(sub_left, sizeof(sub_left), "瞬时 --");
+    }
+
     panel_bg = 0x0A0B0DU;
     panel_border = 0x2C323BU;
     value_color = 0xFFFFFFU;
     chip_text = "未知";
     chip_color = AXK_HOME_COLOR_UNKNOWN;
     chip_bg = 0x2B2410U;
-    sub_left = "DDCP 未就绪";
-    sub_right = "数据已过期";
-    note = "请稍后重试";
+    (void)snprintf(note, sizeof(note), "DDCP 未就绪或采样无效");
 
     if (state == AXK_HOME_PORT_NORMAL) {
         chip_text = "正常";
         chip_color = 0x3F9BFFU;
         chip_bg = 0x0D1A26U;
-        sub_left = "湿度 48 %RH";
-        sub_right = "3 秒前更新";
-        note = "正常范围 18.0 – 28.0 °C";
+        if (max_ok && min_ok) {
+            (void)snprintf(note, sizeof(note), "最大 %d mA · 最小 %d mA",
+                           (int)tel.max_ma[idx], (int)tel.min_ma[idx]);
+        } else {
+            (void)snprintf(note, sizeof(note), "窗口范围 --");
+        }
     } else if (state == AXK_HOME_PORT_WARNING) {
         chip_text = "偏高";
         chip_color = AXK_HOME_COLOR_WARN;
@@ -944,9 +1022,12 @@ static void axk_home_card_modal_open(uint32_t idx)
         panel_bg = 0x0B0A07U;
         panel_border = 0x6E4C14U;
         value_color = AXK_HOME_COLOR_WARN;
-        sub_left = "高于上限 0.80 °C";
-        sub_right = "10 秒前更新";
-        note = "正常范围 0.00 – 0.80 °C";
+        if (max_ok && min_ok) {
+            (void)snprintf(note, sizeof(note), "最大 %d mA · 最小 %d mA",
+                           (int)tel.max_ma[idx], (int)tel.min_ma[idx]);
+        } else {
+            (void)snprintf(note, sizeof(note), "窗口范围 --");
+        }
     } else if (state == AXK_HOME_PORT_ABNORMAL) {
         chip_text = "故障";
         chip_color = AXK_HOME_COLOR_DANGER;
@@ -954,27 +1035,37 @@ static void axk_home_card_modal_open(uint32_t idx)
         panel_bg = 0x0D0909U;
         panel_border = 0x6E2D2EU;
         value_color = AXK_HOME_COLOR_DANGER;
-        sub_left = "电流异常 / 通讯异常";
-        sub_right = "10 秒前更新";
-        note = "电流超出量程；通讯应答超时";
-        three_buttons = true;
+        (void)snprintf(note, sizeof(note), "%s", axk_home_port_reason(idx));
     } else if (state == AXK_HOME_PORT_STANDBY) {
         chip_text = "未插入";
         chip_color = 0x9AA2ADU;
         chip_bg = 0x12151AU;
-        value_text = "--";
         value_color = 0x6D7580U;
-        sub_left = "未检测到设备";
-        sub_right = "数据已过期";
-        note = "请插入模块后重新检测";
-        devname = "—";
-        vendor = "—";
-        rated = "—";
-        three_buttons = true;
+        (void)snprintf(note, sizeof(note), "未检测到负载（接入阈值 7 mA）");
     } else {
-        value_text = "--";
         value_color = 0x6D7580U;
-        three_buttons = true;
+    }
+
+    info_ok = (axk_ddcp_app_tool_info(1U, (uint8_t)(idx + 1U), &info) == AXK_OK) &&
+              (info.name[0] != '\0');
+    if (info_ok) {
+        (void)snprintf(devname, sizeof(devname), "%s", info.name);
+    } else {
+        (void)snprintf(devname, sizeof(devname), "—");
+    }
+    if (info_ok && (info.has_working_current != 0U)) {
+        if (info.working_current_nc != 0U) {
+            (void)snprintf(rated, sizeof(rated), "NC（不检测）");
+        } else {
+            (void)snprintf(rated, sizeof(rated), "%u mA", (unsigned)info.working_current_ma);
+        }
+    } else {
+        (void)snprintf(rated, sizeof(rated), "—");
+    }
+    if ((tel.cmd_valid != 0U) && (tel.base_valid != 0U) && (idx < 6U)) {
+        (void)snprintf(cmdtext, sizeof(cmdtext), "%s", ((tel.cmd_mask >> idx) & 1U) ? "开" : "关");
+    } else {
+        (void)snprintf(cmdtext, sizeof(cmdtext), "—");
     }
 
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
@@ -990,12 +1081,12 @@ static void axk_home_card_modal_open(uint32_t idx)
     (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), s_port_name[idx]);
     (void)axk_home_label(panel, titlebuf, 0xFFFFFFU, &axk_home_font18, 18, 12);
 
-    /* hero：大数值 + 单位 + 状态 chip */
+    /* hero：3 s 平均电流（mA）+ 单位 + 状态 chip */
     (void)axk_home_label(panel, value_text, value_color, &axk_home_value50, 18, 40);
-    if (s_port_unit[idx][0] != '\0') {
+    if (avg_ok) {
         int32_t unit_x = 18 + ((int32_t)s_unit_rel_x[idx] - (int32_t)s_value_rel_x[idx]);
 
-        (void)axk_home_label(panel, s_port_unit[idx],
+        (void)axk_home_label(panel, AXK_HOME_PORT_UNIT,
                              (state == AXK_HOME_PORT_STANDBY) ? 0x5A626DU : 0xC6CCD4U,
                              &axk_home_unit24, unit_x, 58);
     }
@@ -1013,38 +1104,35 @@ static void axk_home_card_modal_open(uint32_t idx)
     }
     (void)axk_home_label(chip, chip_text, chip_color, &axk_home_font16, 30, 4);
 
-    /* hero-sub / hero-note */
+    /* hero-sub / hero-note：真实瞬时电流 + 3 s 窗口最大/最小 */
     (void)axk_home_label(panel, sub_left,
                          (state == AXK_HOME_PORT_WARNING) ? AXK_HOME_COLOR_WARN
-                                                           : ((state == AXK_HOME_PORT_ABNORMAL) ? AXK_HOME_COLOR_DANGER
-                                                                                                : 0xD7DCE3U),
+                         : ((state == AXK_HOME_PORT_ABNORMAL) ? AXK_HOME_COLOR_DANGER
+                         : ((state == AXK_HOME_PORT_NORMAL) ? 0xD7DCE3U : 0x8A929EU)),
                          &axk_home_font16, 18, 104);
     lbl = axk_home_label(panel, sub_right, 0x7D8590U, &axk_home_font16, 0, 104);
     lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, -18, 104);
     (void)axk_home_label(panel, note, 0x7D8590U, &axk_home_font16, 18, 130);
 
-    /* divider + 设备信息 */
+    /* divider + 设备信息（DDCP tools/list 真实声明） */
     (void)axk_home_box(panel, 18, 154, 396, 1, 0, 0x1C2026U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     (void)axk_home_label(panel, "设备信息", 0x7D8590U, &axk_home_font16, 18, 166);
 
-    (void)axk_home_label(panel, "设备名称", 0x8A929EU, &axk_home_font16, 18, 190);
+    (void)axk_home_label(panel, "能力名称", 0x8A929EU, &axk_home_font16, 18, 190);
     (void)axk_home_label(panel, devname, 0xE3E7ECU, &axk_home_font16, 104, 190);
-    (void)axk_home_label(panel, "模块厂商", 0x8A929EU, &axk_home_font16, 18, 218);
-    (void)axk_home_label(panel, vendor, 0xE3E7ECU, &axk_home_font16, 104, 218);
-    (void)axk_home_label(panel, "额定电流", 0x8A929EU, &axk_home_font16, 18, 246);
-    (void)axk_home_label(panel, rated, 0xE3E7ECU, &axk_home_font16, 104, 246);
+    (void)axk_home_label(panel, "工作电流", 0x8A929EU, &axk_home_font16, 18, 218);
+    (void)axk_home_label(panel, rated, 0xE3E7ECU, &axk_home_font16, 104, 218);
+    (void)axk_home_label(panel, "输出状态", 0x8A929EU, &axk_home_font16, 18, 246);
+    (void)axk_home_label(panel, cmdtext, 0xE3E7ECU, &axk_home_font16, 104, 246);
 
-    /* 底部动作栏：关闭 / 查看历史（/ 重新检测） */
-    if (three_buttons) {
-        axk_home_card_modal_button(panel, 18, 126, "关闭", false, mask);
-        axk_home_card_modal_button(panel, 153, 126, "查看历史", false, NULL);
-        axk_home_card_modal_button(panel, 288, 126, "重新检测", true, NULL);
-    } else {
-        axk_home_card_modal_button(panel, 18, 193, "关闭", false, mask);
-        axk_home_card_modal_button(panel, 220, 194, "查看历史", true, NULL);
-    }
+    /* 底部动作栏：关闭 / 刷新（按最新快照重建） */
+    axk_home_card_modal_button(panel, 18, 193, "关闭", false, axk_home_card_modal_close, mask);
+    axk_home_card_modal_button(panel, 220, 194, "刷新", true, axk_home_card_modal_refresh_cb,
+                               (void *)(uintptr_t)(idx + 1U));
 
-    AXK_LOGI("[ui] card modal open CH%u state=%u", (unsigned)(idx + 1U), (unsigned)state);
+    AXK_LOGI("[ui] card modal CH%u state=%u avg=%d inst=%d max=%d min=%d dev=%s work=%s",
+             (unsigned)(idx + 1U), (unsigned)state, (int)tel.avg_ma[idx], (int)tel.inst_ma[idx],
+             (int)tel.max_ma[idx], (int)tel.min_ma[idx], devname, rated);
 }
 
 static void axk_home_card_click_cb(lv_event_t *e)
@@ -1324,35 +1412,27 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
     lv_obj_set_style_text_color(s_card_status[idx], lv_color_hex(accent), 0);
     lv_label_set_text(s_card_status[idx], text);
 
-    /* 警告时读数与单位也用警告黄色（参考图2）；其它状态恢复白色 */
+    /* 读数颜色随状态；读数始终可见（无有效采样时显示 --）。未插入不再用 000 占位位图。 */
     {
-        uint32_t valuecolor = (state == AXK_HOME_PORT_WARNING) ? AXK_HOME_COLOR_WARN : AXK_HOME_COLOR_TEXT;
+        uint32_t valuecolor = AXK_HOME_COLOR_TEXT;
 
+        if (state == AXK_HOME_PORT_WARNING) {
+            valuecolor = AXK_HOME_COLOR_WARN;
+        } else if (state == AXK_HOME_PORT_ABNORMAL) {
+            valuecolor = AXK_HOME_COLOR_DANGER;
+        } else if (state == AXK_HOME_PORT_STANDBY) {
+            valuecolor = AXK_HOME_COLOR_DIM;
+        } else if (state == AXK_HOME_PORT_UNKNOWN) {
+            valuecolor = AXK_HOME_COLOR_UNKNOWN;
+        }
         lv_obj_set_style_text_color(s_card_value[idx], lv_color_hex(valuecolor), 0);
         if (s_card_unit[idx] != NULL) {
             lv_obj_set_style_text_color(s_card_unit[idx], lv_color_hex(valuecolor), 0);
         }
     }
-
-    if ((state == AXK_HOME_PORT_NORMAL) || (state == AXK_HOME_PORT_WARNING)) {
-        lv_obj_remove_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
-        if (s_card_unit[idx] != NULL) {
-            lv_obj_remove_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
-        }
-    } else {
-        lv_obj_add_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
-        if (s_card_unit[idx] != NULL) {
-            lv_obj_add_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-
-    /* 未插入：显示 SVG 原型里的灰色「000」占位（位图 75x33）；其它状态隐藏 */
-    if (s_card_zero[idx] != NULL) {
-        if (state == AXK_HOME_PORT_STANDBY) {
-            lv_obj_remove_flag(s_card_zero[idx], LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_card_zero[idx], LV_OBJ_FLAG_HIDDEN);
-        }
+    lv_obj_remove_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
+    if (s_card_unit[idx] != NULL) {
+        lv_obj_remove_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
     }
 
     if (state == AXK_HOME_PORT_STANDBY) {
@@ -1411,17 +1491,10 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
     s_card_name[idx] = axk_home_label(card, s_port_name[idx], AXK_HOME_COLOR_TEXT, &axk_home_font18, 0, 0);
     lv_obj_align(s_card_name[idx], LV_ALIGN_TOP_RIGHT, -10, 9);
 
-    s_card_value[idx] = axk_home_label(card, s_port_value[idx], AXK_HOME_COLOR_TEXT, &axk_home_value50,
+    s_card_value[idx] = axk_home_label(card, "--", AXK_HOME_COLOR_TEXT, &axk_home_value50,
                                        s_value_rel_x[idx], s_value_rel_y[idx]);
-    s_card_unit[idx] = NULL;
-    if (s_port_unit[idx][0] != '\0') {
-        s_card_unit[idx] = axk_home_label(card, s_port_unit[idx], AXK_HOME_COLOR_TEXT, &axk_home_unit24,
-                                          s_unit_rel_x[idx], s_unit_rel_y[idx]);
-    }
-
-    /* 未插入占位：SVG 原型的灰色 000（75x33 位图），由 card_apply 控制显隐 */
-    s_card_zero[idx] = axk_home_pic(card, &axk_home_icon_zero, s_zero_rel_x[idx], s_zero_rel_y[idx]);
-    lv_obj_add_flag(s_card_zero[idx], LV_OBJ_FLAG_HIDDEN);
+    s_card_unit[idx] = axk_home_label(card, AXK_HOME_PORT_UNIT, AXK_HOME_COLOR_TEXT, &axk_home_unit24,
+                                      s_unit_rel_x[idx], s_unit_rel_y[idx]);
 
     s_card_dot[idx] = axk_home_box(card, s_dot_rel_x[idx], s_dot_rel_y[idx], s_dot_w[idx], s_dot_h[idx],
                                    LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -1504,6 +1577,7 @@ static void axk_home_update_time(const axk_rtc_time_t *tm)
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
+    axk_ddcp_power_telemetry_t tel = {0};
     bool connected = false;
     bool usb_ready = false;
     int rssi = 0;
@@ -1530,7 +1604,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                                       : (axk_wifi_is_connecting() ? 2 : (axk_wifi_has_error() ? 3 : 0));
 
         if (wifi_state != s_last_wifi) {
-            /* 连接中：灰色（预览用 CSS 做「呼吸」）；连接错误：红色；未连接：灰色 */
+            /* 连接中：灰色；连接错误：红色；未连接：灰色 */
             uint32_t dotcolor = (wifi_state == 1) ? AXK_HOME_COLOR_ACCENT
                                                   : ((wifi_state == 3) ? AXK_HOME_COLOR_DANGER
                                                                        : AXK_HOME_COLOR_GRAY);
@@ -1551,36 +1625,23 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     }
 
     (void)axk_ddcp_app_status(&caps, &ready, NULL);
-    if ((ready != 0U) && (axk_ddcp_app_has_cap(1U, 7U) != 0U)) {
-        int16_t v = 0;
-
-        if (axk_ddcp_app_call(1U, 7U, 8, &v) == 0) {
-            ddcp_ok = 1;
-            mask = (int32_t)((uint16_t)v & 0x3FU);
-        }
-        if (ddcp_ok != 0) {
-            int16_t ov = 0;
-            int16_t hl = 0;
-
-            /* 10 = ADC 正满轨位图（bit0..5 = CH1..6）；11 = 健康位图（bit5 = U13_FAULT） */
-            if (axk_ddcp_app_call(1U, 7U, 10, &ov) == 0) {
-                over_mask = (int32_t)((uint16_t)ov & 0x3FU);
-            }
-            if (axk_ddcp_app_call(1U, 7U, 11, &hl) == 0) {
-                health = (int32_t)(uint16_t)hl;
-            }
-        }
+    (void)axk_ddcp_app_power_telemetry(&tel);
+    if ((ready != 0U) && (axk_ddcp_app_has_cap(1U, 7U) != 0U) && (tel.base_valid != 0U)) {
+        ddcp_ok = 1;
+        mask = (int32_t)(tel.insert_mask & 0x3FU);
+        over_mask = (int32_t)(tel.over_mask & 0x3FU);
+        health = (int32_t)tel.health;
     }
 #if AXK_HOME_DEMO_CONNECTED
-    /* 真机演示：CH1 正常 / CH2 雷达 异常 / CH3 红外 警告 / CH4-6 未插入 */
+    /* 真机演示（仅调试）：固定状态，不读真实遥测；正式版本为 0 */
     ddcp_ok = 1;
     mask = 0x07;
-    over_mask = 0x02;   /* CH2 雷达：异常（ADC 满轨） */
+    over_mask = 0x02;
     health = 0x1C;
-    warn_mask = 0x04;   /* CH3 红外：警告 */
+    warn_mask = 0x04;
     ready = 1U;
     if (s_refresh_count == 1U) {
-        AXK_LOGI("[ui] home DEMO: CH1 normal / CH2 radar abnormal / CH3 infrared warning");
+        AXK_LOGI("[ui] home DEMO: fixed preview state");
     }
 #endif
     s_last_ddcp_ok = ddcp_ok;
@@ -1636,6 +1697,20 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             if (state != s_card_state[i]) {
                 axk_home_card_apply(i, state);
                 diff = 1U;
+            }
+            /* 读数：真实 3 s 均值（整 mA）；该通道无有效采样时显示 -- */
+            {
+                char vb[12];
+
+                if ((ddcp_ok != 0) && (((tel.avg_valid >> i) & 1U) != 0U)) {
+                    axk_home_fmt_ma(tel.avg_ma[i], vb, sizeof(vb));
+                } else {
+                    (void)snprintf(vb, sizeof(vb), "--");
+                }
+                if (strcmp(vb, s_card_value_text[i]) != 0) {
+                    (void)snprintf(s_card_value_text[i], sizeof(s_card_value_text[i]), "%s", vb);
+                    lv_label_set_text(s_card_value[i], vb);
+                }
             }
         }
         if (diff != 0U) {
@@ -1697,6 +1772,9 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_prev_ins_mask = 0U;
     s_ins_hint_until = 0U;
     s_ins_hint_text[0] = '\0';
+    for (uint32_t vi = 0U; vi < 6U; vi++) {
+        s_card_value_text[vi][0] = '\0';
+    }
 
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s, 460, 460);

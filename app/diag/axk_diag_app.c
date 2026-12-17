@@ -13,6 +13,9 @@
 
 #include <string.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "axk/common/axk_log.h"
 #include "axk/kernel/axk_osal.h"
 
@@ -152,6 +155,17 @@ static int32_t diag_task(void *arg)
 }
 
 /**
+ * @brief 诊断任务的原生 FreeRTOS 入口（包装 OSAL 风格的 int32_t 任务函数）
+ *
+ * @param[in] arg 未使用
+ * @return void
+ */
+static void axk_diag_task_entry(void *arg)
+{
+    (void)diag_task(arg);
+}
+
+/**
  * @brief 启动诊断运行时
  *
  * @return int32_t AXK_OK 已启动；AXK_ERROR 初始化或建任务失败
@@ -172,7 +186,10 @@ int32_t axk_diag_app_start(void)
     if (axk_diag_check_add(&s_diag, "stack", diag_check_stack, DIAG_TICK_MS * 5U, now) != AXK_OK) {
         return AXK_ERROR;
     }
-    if (g_axk_osal->task_create(diag_task, NULL, "diag", DIAG_STACK_BYTES, AXK_PRIO_IDLE) != AXK_OK) {
+    /* 诊断是产品侧低优先级后台任务：用原生 FreeRTOS 任务（堆分配栈），
+     * 不占 AIPI-OS 6 个静态任务槽（osboot / ddcp rx,boot,event / link / 自检 t1）。 */
+    if (xTaskCreate(axk_diag_task_entry, "diag", DIAG_STACK_BYTES / sizeof(StackType_t), NULL,
+                    (UBaseType_t)(tskIDLE_PRIORITY + 2U), NULL) != pdPASS) {
         return AXK_ERROR;
     }
     s_started = 1U;

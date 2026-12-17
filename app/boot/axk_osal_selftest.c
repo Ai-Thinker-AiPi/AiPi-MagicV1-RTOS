@@ -68,10 +68,13 @@ int axk_osal_selftest_run(void)
     uint32_t ms0;
     int fails = 0;
 
-    /* S1 任务创建与调度 */
+    /* S1 任务创建与调度：高优先级任务忙时低优先级 t1 可能 50 ms 内没轮到；
+     * 改为轮询等待（上限 1000 ms），不用固定 50 ms 做竞态判定。 */
     s_axk_test_task_ran = 0U;
     (void)g_axk_osal->task_create(axk_test_task, NULL, "t1", 1024U, AXK_PRIO_LOW);
-    g_axk_osal->task_delay(50U);
+    for (uint32_t wait_step = 0U; (wait_step < 20U) && (s_axk_test_task_ran == 0U); wait_step++) {
+        g_axk_osal->task_delay(50U);
+    }
     AXK_TEST_CHECK("S1 task-create", s_axk_test_task_ran == 1U);
 
     /* S2 超时语义 */

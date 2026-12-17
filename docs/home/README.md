@@ -387,3 +387,47 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
 - 主页 1s 刷新发现在位位图出现新增 bit → `axk_backlight_wake()` 程序化唤醒屏幕（重置触摸空闲计时、走现有淡入/亮屏路径），并在顶部提示栏以蓝色信息条显示「CHx · 名称已接入」（4 个刷新周期后自动退回异常/警告提示）。多个同时接入时显示「N 个设备已接入 · CHx 名称」。
 - CH9438 改为**按需懒初始化**：`run_os_boot_task` 不再上电即 `axk_ch9438_init()` / 读 version / 配 UART；主循环在 `axk_ddcp_app_power_insert_mask()!=0` 时才执行 `axk_ch9438_try_init()`（初始化 + 版本 + UART0/1 115200 配置 + 启动低功耗任务），之后 5s rx 统计与 10s 版本复查也只在 Power 汇报有设备在位时进行。未插入时不访问 CH9438。
 - 新增 `app/ui/axk_backlight.h`（`axk_backlight_wake()`）与 `axk_touch_mark_activity()` 供非触摸事件唤醒。
+
+## 2026-12-17 上午（补丁 17）：主页显示真实硬件遥测（Power 1.7 电流 + tools/list 元数据）
+
+- 背景：上一版卡片大读数仍是设计稿示例（25.6/0.42/0.97），名称仍是「温湿度/雷达/红外」，详情里的湿度/正常范围/额定电流/设备名称均为占位，并非真实硬件参数。
+- DDCP 运行时新增遥测快照接口 `axk_ddcp_app_power_telemetry()`（`app/ddcp/axk_ddcp_app.h`）：
+  `ddcpevt` 任务兼做 2 s 周期采样，串行读 Power `1.7 read`：8 在位、10 满轨、11 健康、9 命令态；
+  12–17 为 3 s 平均电流、0–5 瞬时、18–23 最大、24–29 最小（每组带 valid 位，单通道读失败只清该位）。
+  快照用临界区保护；主页只读缓存，不再在 LVGL 定时器里阻塞发 DDCP 请求（旧：3 读/秒；新：0 读/秒）。
+- 新增 `axk_ddcp_app_tool_info()`：从最近一次 tools/list 取 description 别名（power.chN）与 `working_current`
+  声明（Power v0.2.9 为 20 mA；NC / 未声明均如实显示，不猜默认值）。
+- 主页改版：
+  - 六张卡片名称 →「负载」（Power 板 5V 负载输出通道），大读数 = 该通道 **3 s 平均电流，整 mA，单位 mA**。
+    数值直接用 `1.7 read 12+i` 的 int16 mA，保留毫安分辨率（A 两位小数会把 13 mA 显示成 0.01 A）。
+  - 未接入通道也显示真实读数（灰字）+「未插入」；无有效采样显示 `--`。删除 SVG 000 占位位图。
+  - 状态仍由真实位图推导：DDCP 未就绪/快照无效 → 未知；在位位图=0 → 未插入；满轨位或 U13_FAULT → 故障。
+  - 详情弹层全部使用真实数据：hero=3 s 均值；`瞬时 N mA`；`最大 N mA · 最小 N mA`；设备信息三行 =
+    能力名称（power.chN）/ 工作电流（tools/list working_current）/ 输出状态（1.7#9 命令态 开/关）；
+    底部「关闭 / 刷新」（刷新按最新快照重建）。
+  - 异常汇总行改为真实原因（ADC 满轨 · 电流读数无效 / 供电输入 U13 故障）与真实均值。
+  - 单位槽位 x 153→160：给四位数 mA（最大 1744）留 11px 间距（像素实测 150→162）；value50 字号不变。
+  - 字库重新生成：font16/18/20 补「供刷力口均小工最样满瞬窗能轨输阈（）」等用字；unit24 加 "A"（mA 用）；value50 加 "-"（`--` 用）。
+- **任务槽修复（导致上一版停在开机的根因）**：`AXK_MAX_TASKS=6`（libs/aipi-os beta-v0.0.34 冻结配置）。
+  上一版实际占用 = osboot + ddcp rx/boot/event + diag + link 已满额 → OSAL 自检 S1 的 t1 建任务失败
+  → `[ui] boot selftest failed -> stay on splash`、`[link] poll task FAIL`。处理：
+  - 遥测采样并入现有 `ddcpevt` 任务（不新建任务）；
+  - `diag` 任务改用原生 FreeRTOS `xTaskCreate`（堆栈 2048 B，不占 OSAL 静态槽）。
+  - 结果：`S1 task-create PASS`、`SUMMARY all passed`、`[link] poll task ok`、`[ui] home built`。
+- **S1 自检偶发 FAIL 的竞态修复**：S1 只等固定 50 ms 就看 `t1`（AXK_PRIO_LOW）是否跑过；
+  遥测采样等高优先级任务忙时，低优先级 t1 在 50 ms 内轮不到 → 偶发 FAIL → `boot selftest failed -> stay on splash`。
+  `app/boot/axk_osal_selftest.c` 改为轮询等待（50 ms × 最多 20 次 = 1 s），连续 3 次复位复测
+  `S1 PASS` + `SUMMARY all passed` + `[ui] home built`（0 FAIL）。
+- 验证：
+  - SDL 模拟器（真实遥测桩）：normal / abnormal / standby / unknown + 详情弹层截图
+    `docs/home/ui_v7_real_normal_emulator.png`、`ui_v7_real_abnormal_emulator.png`、
+    `ui_v7_real_standby_emulator.png`、`ui_v7_real_detail_emulator.png`。
+  - `make CHIP=bl618dg BOARD=board/magicv1 build` PASS（改动文件 0 warning）；`make ota` PASS 37.49s ok bank=1。
+  - 实机（commit ea3a96e + 本次工作区改动）：
+    `[pwr] tel#2 mask=0x01 over=0x00 health=0x1c cmd=0x3f avg=13/0/0/1/0/1 inst=10/0/0/1/0/1`
+    → CH1 在位 13 mA（0.00? → 显示 13 mA）；CH2–6 未插入（真实 0/1 mA）。
+    `[ui] home ports ready=1 ok=1 mask=0x01 over=0x00 health=0x1c warn=0x00`；
+    LVGL `duty=10% busy≈312ms/s fps=4`（改前 duty=13% busy≈415ms/s；UI 不再被阻塞读拖慢）；
+    无 DDCP timeout/drop/stale；`[ota] 启动已确认：bank=1 img=1904320`（其后 bank=0/1 两次 OTA 均 PASS）。
+    `[pwr] tool 1.1..1.6 name=power.ch1..6 work=20 nc=0 has=1` —— tools/list 的 working_current=20 mA
+    元数据在主控解析成功（详情弹层「工作电流」显示 20 mA）。
