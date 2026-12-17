@@ -39,6 +39,9 @@
 
 static TaskHandle_t s_poll_task;
 
+/** @brief 开机首次扫描前的稳定等待是否还没做过（只做一次） */
+static uint8_t s_first_scan_wait = 1U;
+
 static axk_ddcp_transport_t s_tp[AXK_CH_DDCP_NUM];
 static axk_cap_reg_t s_reg;
 /** @brief transport 是否已初始化 */
@@ -122,7 +125,10 @@ static void axk_ch_ddcp_task(void *arg)
 {
     (void)arg;
 
-    vTaskDelay(pdMS_TO_TICKS(1500));
+    if (s_first_scan_wait != 0U) {
+        s_first_scan_wait = 0U;
+        vTaskDelay(pdMS_TO_TICKS(1500));     /* 仅开机首扫前等稳定；事件触发的扫描不等 */
+    }
     for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
         uint8_t port = axk_ch9438_channel_port(ch);
         uint32_t cap_count = 0U;
