@@ -25,6 +25,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
+#include "axk_ch1_ddcp.h"
 
 /** @brief 空闲多久进入低功耗 */
 #define AXK_CH9438_IDLE_MS 10000U
@@ -65,6 +66,9 @@ static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
     }
     s_axk_mon_total += len;
     s_axk_mon_ports |= (1U << port);
+    if (port == 0U) {
+        axk_ch1_ddcp_feed(data, len);   /* CH1 的 DDCP 客户端（标准 transport） */
+    }
 
     hex[0] = '\0';
     if (port == 0U) {

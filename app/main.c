@@ -42,6 +42,7 @@
 #include "axk_ui.h"
 #include "axk_touch_cst820.h"
 #include "axk_ch9438.h"
+#include "axk_ch1_ddcp.h"
 #include "axk_wifi.h"
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
@@ -317,6 +318,7 @@ static void axk_ch9438_try_init(void)
         axk_ch9438_debug_dump();
     }
     (void)axk_ch9438_cli_start();
+    (void)axk_ch1_ddcp_start();
 }
 
 /**

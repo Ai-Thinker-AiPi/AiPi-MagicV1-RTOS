@@ -159,3 +159,10 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
     CH9438 本身的 SPI/版本（0100/check01）/INT 空闲电平均正常。
   - 结论：9438 侧与 UART0 配置正确、监听已开，但 CH1 侧 0 字节 → 不能判定「通讯正常」；
     需要 CH1 模块的串口协议/波特率/接线确认，或做外部 TX↔RX 回环对照。
+  - 2026-12-17 续：确认 CH1 模块也是 DDCP 交互。新增 `app/ddcp/axk_ch1_ddcp.c`（复用标准
+    `axk_ddcp_transport`：initialize → initialized → tools/list，tx=`axk_ch9438_uart_write(0,…)`，
+    rx=CH9438 接收回调 feed）。实机日志：`[ch1ddcp] handshake start over CH9438 UART0 (CH1)` →
+    `[ch1ddcp] handshake FAIL ret=-1 reason=4 err=0 rx=0`（reason 4 = TIMEOUT，rx=0：0 字节）。
+    UART0 寄存器仍为 LCR=0x03 / IER=0x01 / LSR=0x60 / FIFO rx=0 → 9438 侧配置正常，CH1 无应答。
+- **日志开关**：`[uart2] TX` 逐行抓包日志默认关闭（`board/aipi-os/aipi_os_port.c`
+  `AXK_PORT_PLUGIN_TX_LOG_ENABLE`，默认 0；抓 DDCP 报文时改 1 重编，抓包代码保留）。
