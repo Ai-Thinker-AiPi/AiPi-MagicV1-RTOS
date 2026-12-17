@@ -13,6 +13,7 @@
 #include "task.h"
 
 #include "axk_ddcp_app.h"
+#include "axk_ch_ddcp.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -144,6 +145,8 @@ static void ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t 
         } else {
             s_power_insert_mask &= (uint8_t)(~bit);
         }
+        /* 立刻通知 CH 侧：拔出→停 tools/call；插入→置待探测位触发握手 */
+        axk_ch_ddcp_power_event((uint8_t)(cap_id - 1U), (value != 0) ? 1U : 0U);
     }
     if (g_axk_osal->queue_send(&s_evt_queue, &evt) != AXK_OK) {
         s_evt_drop++;

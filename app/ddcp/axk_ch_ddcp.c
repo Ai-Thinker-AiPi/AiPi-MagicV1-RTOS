@@ -229,6 +229,36 @@ static void axk_ch_ddcp_task(void *arg)
 
 /** @brief 手动要求立刻做一次值轮询 */
 static volatile uint8_t s_poll_force;
+/** @brief Power 事件置的待探测位（插入时置位，poll 任务处理） */
+static volatile uint8_t s_power_probe_mask;
+
+/**
+ * @brief Power 板的插入/拔出事件（在 Power DDCP 接收任务里调用，必须非阻塞）
+ *
+ * @param[in] ch       逻辑通道 0..5（0=CH1）
+ * @param[in] inserted 1 = 接入；0 = 拔出
+ * @return void
+ */
+void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted)
+{
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return;
+    }
+    if (inserted != 0U) {
+        s_power_probe_mask |= (uint8_t)(1U << ch);
+    } else {
+        axk_ch_slot_t *slot = &s_slots[ch];
+
+        s_power_probe_mask &= (uint8_t)~(1U << ch);
+        if (slot->state != AXK_CH_DDCP_SLOT_EMPTY) {
+            slot->state = AXK_CH_DDCP_SLOT_EMPTY;
+            slot->value_valid = 0U;
+            slot->fail_cnt = 0U;
+            slot->seq++;
+            AXK_LOGI("[chddcp] ch%u unplug (power event) -> N/C", (unsigned)(ch + 1U));
+        }
+    }
+}
 
 /**
  * @brief 手动触发一次工具值轮询（不握手；已 READY 的通道发 tools/call）
@@ -269,6 +299,14 @@ static void axk_ch_ddcp_poll_values(void)
                 valid |= (uint8_t)(1U << fi);
                 ok_any = 1U;
             }
+            if (slot->state != AXK_CH_DDCP_SLOT_READY) {
+                break;                           /* Power 已报拔出：停止后续 tools/call */
+            }
+        }
+        if (slot->state != AXK_CH_DDCP_SLOT_READY) {
+            slot->value_valid = 0U;
+            s_active_port = AXK_CH_DDCP_NONE;
+            continue;
         }
         slot->value_valid = valid;
         if (ok_any != 0U) {
@@ -305,6 +343,11 @@ static void axk_ch_ddcp_poll_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(250));
         if (s_running != 0U) {
             continue;                    /* 正在全量扫描：避免共用 tx 的 s_active_port 冲突 */
+        }
+        if (s_power_probe_mask != 0U) {
+            s_power_probe_mask = 0U;
+            (void)axk_ch_ddcp_start();   /* 插入事件：立刻握手（含 manifest + 读数） */
+            continue;
         }
         now = bflb_mtimer_get_time_ms();
         if ((s_poll_force == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {

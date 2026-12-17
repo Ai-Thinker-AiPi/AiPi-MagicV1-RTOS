@@ -93,4 +93,15 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
  */
 void axk_ch_ddcp_request_poll(void);
 
+/**
+ * @brief Power 板的插入/拔出事件（在 Power DDCP 接收任务里调用，必须非阻塞）
+ *
+ * @param[in] ch       逻辑通道 0..5（0=CH1）
+ * @param[in] inserted 1 = 接入；0 = 拔出
+ * @return void
+ * @note 拔出：立即把槽位标 EMPTY（N/C）并停掉 tools/call；
+ *       插入：置待探测位，poll 任务随即触发该轮握手（不依赖 tools/call 超时）
+ */
+void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
+
 #endif /* AXK_CH_DDCP_H */

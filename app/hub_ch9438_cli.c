@@ -56,8 +56,6 @@ static volatile uint32_t s_axk_mon_ports;
  */
 static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
 {
-    char hex[AXK_CH9438_MON_LOG_MAX * 3U + 1U];
-
     if ((port >= AXK_CH9438_PORTS) || (data == NULL) || (len == 0U)) {
         return;
     }
@@ -67,24 +65,7 @@ static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
     }
     s_axk_mon_total += len;
     s_axk_mon_ports |= (1U << port);
-    axk_ch_ddcp_feed(port, data, len); /* CH1~CH6：当前活跃通道的 DDCP transport */
-
-    hex[0] = '\0';
-    {
-        uint32_t hn = 0U;
-
-        for (uint32_t i = 0U; (i < len) && (i < AXK_CH9438_MON_LOG_MAX); i++) {
-            int w = snprintf(hex + hn, sizeof(hex) - hn, "%02x ", (unsigned)data[i]);
-
-            if ((w <= 0) || ((uint32_t)w >= (sizeof(hex) - hn))) {
-                break;
-            }
-            hn += (uint32_t)w;
-        }
-    }
-    AXK_LOGI("[ch9438] rx uart%u +%u bytes (uart rx=%u) hex=%s",
-             (unsigned)port, (unsigned)len,
-             (unsigned)axk_ch9438_rx_bytes(port), hex);
+    axk_ch_ddcp_feed(port, data, len); /* CH1~CH6：对应通道的 DDCP transport */
 }
 
 static volatile bool s_ch_auto;
@@ -319,19 +300,18 @@ static int cmd_ch9438(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "baud") == 0 && argc >= 4) {
-        uint32_t port = 0U;
+        int32_t port = atoi(argv[2]);
         uint32_t rate = (uint32_t)atoi(argv[3]);
 
-        if (strcmp(argv[2], "1") == 0) {
-            port = 1U;
-        } else if (strcmp(argv[2], "0") != 0) {
-            AXK_LOGW("ch9438 baud <0|1> <rate>");
+        if ((port < 0) || (port >= (int32_t)AXK_CH9438_PORTS)) {
+            AXK_LOGW("ch9438 baud <port 0..7> <rate>");
             return 0;
         }
         if (rate < 3600U || rate > 12000000U) {
             AXK_LOGW("ch9438 baud: rate out of range (3600..12000000)");
             return 0;
         }
+        (void)axk_ch9438_uart_pins_enable((uint8_t)port);
         (void)axk_ch9438_uart_config((uint8_t)port, rate, 8U, AXK_CH9438_PARITY_NONE, 1U);
         AXK_LOGI("ch9438 baud uart%u -> %u 8N1", (unsigned)port, (unsigned)rate);
         return 0;
