@@ -1797,7 +1797,11 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
             uint8_t ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
             uint8_t state = (ready != 0U) ? (uint8_t)AXK_HOME_PORT_NORMAL : (uint8_t)AXK_HOME_PORT_STANDBY;
-            const char *nm = (ready != 0U) ? slot->name : "N/C";
+            const char *nm = "N/C";
+
+            if (ready != 0U) {
+                nm = (slot->manifest.title[0] != '\0') ? slot->manifest.title : slot->name;
+            }
             const char *unit = "";
             char vb[16];
             char logval[48];
