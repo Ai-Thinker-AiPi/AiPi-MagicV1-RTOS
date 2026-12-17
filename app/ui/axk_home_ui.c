@@ -118,6 +118,8 @@ static lv_obj_t *s_decor;
 static lv_obj_t *s_wifi_modal;
 static lv_obj_t *s_alert_modal;
 static lv_obj_t *s_card_modal;
+/** @brief 详情弹层里的「N 秒前更新」标签（每秒原地更新） */
+static lv_obj_t *s_card_modal_age;
 static uint32_t s_card_modal_idx;
 static uint32_t s_card_modal_seq;
 static uint8_t s_card_modal_wait;
@@ -945,6 +947,7 @@ static void axk_home_card_modal_close(lv_event_t *e)
     }
     if (s_card_modal == m) {
         s_card_modal = NULL;
+        s_card_modal_age = NULL;
     }
 }
 
@@ -1055,6 +1058,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     s_card_modal_idx = idx;
     s_card_modal_seq = (slot != NULL) ? slot->seq : 0U;
     s_card_modal_wait = 0U;
+    s_card_modal_age = NULL;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mask, axk_home_card_modal_close, LV_EVENT_CLICKED, mask);
 
@@ -1128,6 +1132,7 @@ static void axk_home_card_modal_open(uint32_t idx)
         lv_obj_t *al = axk_home_label(panel, agebuf, 0x7D8590U, &axk_home_font16, 0, 104);
 
         lv_obj_align(al, LV_ALIGN_TOP_RIGHT, -18, 104);
+        s_card_modal_age = al;               /* 之后由 1s 刷新原地改文本 */
     }
 
     /* hero-note：正常范围（tools/list min/max，按 scale 换算）或测量类型 */
@@ -1943,9 +1948,25 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
         if (mseq != s_card_modal_seq) {
             s_card_modal_wait = 0U;
+            s_card_modal_age = NULL;
             lv_obj_delete(s_card_modal);
             s_card_modal = NULL;
             axk_home_card_modal_open(s_card_modal_idx);
+            lv_obj_invalidate(lv_screen_active());   /* 重建后整屏 invalidate，清掉旧数字残影 */
+        }
+    }
+
+    /* 「N 秒前更新」每秒原地更新文本（只在变短/变长时 lv_label_set_text，由 LVGL 自己重绘） */
+    if ((s_card_modal != NULL) && (s_card_modal_age != NULL)) {
+        const axk_ch_slot_t *as = axk_ch_ddcp_slot((uint8_t)s_card_modal_idx);
+
+        if ((as != NULL) && (as->state == AXK_CH_DDCP_SLOT_READY)) {
+            uint32_t now2 = bflb_mtimer_get_time_ms();
+            uint32_t age2 = (now2 > as->updated_ms) ? ((now2 - as->updated_ms) / 1000U) : 0U;
+            char ab[32];
+
+            (void)snprintf(ab, sizeof(ab), "%u 秒前更新", (unsigned)age2);
+            axk_home_label_set_if_changed(s_card_modal_age, ab);
         }
     }
 
@@ -1983,6 +2004,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_wifi_modal = NULL;
     s_alert_modal = NULL;
     s_card_modal = NULL;
+    s_card_modal_age = NULL;
     s_decor = NULL;
     s_last_hour = -1;
     s_last_minute = -1;

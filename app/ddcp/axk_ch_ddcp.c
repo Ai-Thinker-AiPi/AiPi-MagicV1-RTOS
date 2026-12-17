@@ -215,17 +215,18 @@ static void axk_ch_ddcp_task(void *arg)
                 for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
                     const axk_ddcp_manifest_field_t *ff = &slot->manifest.fields[fi];
 
-                    AXK_LOGI("[chddcp] ch%u f%u key=%s name=%s unit=%s scale=%s dc=%s opts=%u [%s|%s|%s|%s] sum=%u/%u prec=%u/%u cap=%u arg=%d",
+                    AXK_LOGI("[chddcp] ch%u f%u %s(%s) cap=%u arg=%d sum=%u/%u opt=%u",
                              (unsigned)(ch + 1U), (unsigned)fi, ff->key, ff->name,
-                             ff->unit_of_measurement, ff->scale, ff->device_class,
-                             (unsigned)ff->options_count,
-                             (ff->options_count > 0U) ? ff->options[0] : "",
-                             (ff->options_count > 1U) ? ff->options[1] : "",
-                             (ff->options_count > 2U) ? ff->options[2] : "",
-                             (ff->options_count > 3U) ? ff->options[3] : "",
-                             (unsigned)ff->has_summary, (unsigned)ff->summary,
-                             (unsigned)ff->has_precision, (unsigned)ff->precision,
-                             (unsigned)ff->cap, (int)ff->arg);
+                             (unsigned)ff->cap, (int)ff->arg, (unsigned)ff->has_summary,
+                             (unsigned)ff->summary, (unsigned)ff->options_count);
+                    if (ff->options_count > 0U) {
+                        AXK_LOGI("[chddcp] ch%u f%u opts: %s|%s|%s|%s", (unsigned)(ch + 1U),
+                                 (unsigned)fi,
+                                 (ff->options_count > 0U) ? ff->options[0] : "",
+                                 (ff->options_count > 1U) ? ff->options[1] : "",
+                                 (ff->options_count > 2U) ? ff->options[2] : "",
+                                 (ff->options_count > 3U) ? ff->options[3] : "");
+                    }
                 }
                 for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
                     axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
@@ -401,6 +402,26 @@ static void axk_ch_ddcp_poll_task(void *arg)
  *
  * @return int32_t AXK_OK 已启动；AXK_ERROR transport 初始化或任务创建失败
  */
+/**
+ * @brief CH 侧 DDCP 事件回调：插件主动上报 notifications/event（name="p.c" → plugin_id.cap_id）
+ *
+ * @param[in] ctx      通道上下文（初始化 transport 时传入 ch+1）
+ * @param[in] plugin_id 插件编号
+ * @param[in] cap_id    能力编号
+ * @param[in] value     事件值（int16）
+ * @return void
+ */
+static void axk_ch_ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t value)
+{
+    uint8_t ch = (uint8_t)((uintptr_t)ctx - 1U);
+
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return;
+    }
+    AXK_LOGI("[chddcp] ch%u event %u.%u=%d", (unsigned)(ch + 1U), (unsigned)plugin_id,
+             (unsigned)cap_id, (int)value);
+}
+
 int32_t axk_ch_ddcp_start(void)
 {
     if (s_running != 0U) {
@@ -408,7 +429,8 @@ int32_t axk_ch_ddcp_start(void)
     }
     if (s_inited == 0U) {
         for (uint8_t i = 0U; i < AXK_CH_DDCP_NUM; i++) {
-            if (axk_ddcp_transport_init(&s_tp[i], axk_ch_ddcp_tx, NULL, NULL, NULL) != AXK_OK) {
+            if (axk_ddcp_transport_init(&s_tp[i], axk_ch_ddcp_tx, NULL, axk_ch_ddcp_on_event,
+                                        (void *)(uintptr_t)(i + 1U)) != AXK_OK) {
                 AXK_LOGW("[chddcp] transport init failed (%u)", (unsigned)i);
                 return AXK_ERROR;
             }
