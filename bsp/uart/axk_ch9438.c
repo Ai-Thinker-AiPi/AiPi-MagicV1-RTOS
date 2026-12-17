@@ -67,6 +67,32 @@ static struct bflb_device_s *s_ch_spi;
 static struct bflb_device_s *s_ch_gpio;
 static uint8_t s_ch_tx[8]; /* 引脚复用寄存器为 5 字节帧，留足余量 */
 static uint8_t s_ch_rx[8];
+/** @brief SPI 事务互斥（递归）：RX 排空任务 / 扫描任务 / CLI 共用同一组 s_ch_tx/s_ch_rx */
+static SemaphoreHandle_t s_ch_spi_lock;
+
+/**
+ * @brief 取 CH9438 SPI 互斥锁（递归）
+ *
+ * @return void
+ */
+static void axk_ch9438_spi_lock(void)
+{
+    if (s_ch_spi_lock != NULL) {
+        (void)xSemaphoreTakeRecursive(s_ch_spi_lock, portMAX_DELAY);
+    }
+}
+
+/**
+ * @brief 释放 CH9438 SPI 互斥锁（递归）
+ *
+ * @return void
+ */
+static void axk_ch9438_spi_unlock(void)
+{
+    if (s_ch_spi_lock != NULL) {
+        (void)xSemaphoreGiveRecursive(s_ch_spi_lock);
+    }
+}
 
 /**
  * @brief 片选控制
@@ -101,6 +127,7 @@ static void axk_ch9438_cs(bool low)
  */
 static void axk_ch9438_read_burst(uint8_t addr, uint8_t *buf, uint32_t len)
 {
+    axk_ch9438_spi_lock();
     s_ch_tx[0] = (uint8_t)(addr & 0x7FU);
 
     axk_ch9438_cs(true);
@@ -114,10 +141,12 @@ static void axk_ch9438_read_burst(uint8_t addr, uint8_t *buf, uint32_t len)
 
     axk_ch9438_cs(false);
     bflb_mtimer_delay_us(3U);
+    axk_ch9438_spi_unlock();
 }
 
 static void axk_ch9438_xfer(uint8_t addr, bool write, uint8_t *val)
 {
+    axk_ch9438_spi_lock();
     s_ch_tx[0] = (uint8_t)((addr & 0x7FU) | (write ? 0x80U : 0x00U));
 
     axk_ch9438_cs(true);
@@ -136,6 +165,7 @@ static void axk_ch9438_xfer(uint8_t addr, bool write, uint8_t *val)
 
     axk_ch9438_cs(false);
     bflb_mtimer_delay_us(3U);
+    axk_ch9438_spi_unlock();
 }
 
 /**
@@ -150,6 +180,7 @@ static int32_t axk_ch9438_pin_cmd(uint8_t cmd, uint8_t idx, uint8_t en)
 {
     uint8_t resp2 = 0U;
 
+    axk_ch9438_spi_lock();
     /* 引脚复用寄存器 0x45 按 4 字节负载处理：
      *   写：[0x45|W][cmd][idx][en][0xA5]  —— 共 5 字节
      *   读：[0x45  ][d][d][d][d]           —— 第 3 字节为状态，0x5A = 执行完成
@@ -179,6 +210,7 @@ static int32_t axk_ch9438_pin_cmd(uint8_t cmd, uint8_t idx, uint8_t en)
 
         resp2 = s_ch_rx[1]; /* 应答: [地址][状态=0x5A][cmd][idx][en] */
         if (resp2 == 0x5AU) {
+            axk_ch9438_spi_unlock();
             return 0;
         }
     }
@@ -186,6 +218,7 @@ static int32_t axk_ch9438_pin_cmd(uint8_t cmd, uint8_t idx, uint8_t en)
     AXK_LOGW("[ch9438] pin_cmd(0x%02x idx=%u en=%u) resp=%02x %02x %02x %02x %02x", (unsigned)cmd,
              (unsigned)idx, (unsigned)en, (unsigned)s_ch_rx[1], (unsigned)s_ch_rx[2], (unsigned)s_ch_rx[3],
              (unsigned)s_ch_rx[4], (unsigned)s_ch_rx[0]);
+    axk_ch9438_spi_unlock();
     return -1;
 }
 
@@ -202,6 +235,12 @@ int32_t axk_ch9438_init(void)
         .rx_fifo_threshold = 0,
     };
 
+    if (s_ch_spi_lock == NULL) {
+        s_ch_spi_lock = xSemaphoreCreateRecursiveMutex();
+        if (s_ch_spi_lock == NULL) {
+            return -1;
+        }
+    }
     s_ch_gpio = bflb_device_get_by_name("gpio");
     s_ch_spi = bflb_device_get_by_name("spi0");
     if ((s_ch_gpio == NULL) || (s_ch_spi == NULL)) {
