@@ -82,4 +82,11 @@ int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len);
  */
 uint32_t axk_touch_idle_ms(void);
 
+/**
+ * @brief 标记一次非触摸活动（设备插入唤醒屏幕用），重置空闲计时
+ *
+ * @return void
+ */
+void axk_touch_mark_activity(void);
+
 #endif /* AXK_TOUCH_CST820_H */

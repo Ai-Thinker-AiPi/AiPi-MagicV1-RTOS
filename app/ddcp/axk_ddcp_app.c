@@ -59,6 +59,8 @@ typedef struct {
 } ddcp_event_msg_t;
 static axk_queue_t s_evt_queue;
 static volatile uint32_t s_evt_drop;
+/** @brief Power 上报的负载在位位图（bit0..5 = CH1..6） */
+static volatile uint8_t s_power_insert_mask;
 
 /**
  * @brief 发送回调：把一行交给插件总线
@@ -113,6 +115,15 @@ static void ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t 
     evt.plugin_id = plugin_id;
     evt.cap_id = cap_id;
     evt.value = value;
+    if ((plugin_id == 1U) && (cap_id >= 1U) && (cap_id <= 6U)) {
+        uint8_t bit = (uint8_t)(1U << (cap_id - 1U));
+
+        if (value != 0) {
+            s_power_insert_mask |= bit;
+        } else {
+            s_power_insert_mask &= (uint8_t)(~bit);
+        }
+    }
     if (g_axk_osal->queue_send(&s_evt_queue, &evt) != AXK_OK) {
         s_evt_drop++;
     }
@@ -230,6 +241,7 @@ int32_t axk_ddcp_app_start(void)
         return AXK_ERROR;
     }
     (void)memset(&s_reg, 0, sizeof(s_reg));
+    s_power_insert_mask = 0U;
 
     /* 接收任务必须先跑起来，否则握手发得出、收不到 */
     if (g_axk_osal->task_create(ddcp_rx_task, NULL, "ddcprx", DDCP_RX_STACK, AXK_PRIO_HIGH) != AXK_OK) {
@@ -242,6 +254,16 @@ int32_t axk_ddcp_app_start(void)
         return AXK_ERROR;
     }
     return AXK_OK;
+}
+
+/**
+ * @brief 取 Power 最近汇报的负载在位位图
+ *
+ * @return uint8_t bit0..5 对应 CH1..CH6，1=接入/在位，0=未接入
+ */
+uint8_t axk_ddcp_app_power_insert_mask(void)
+{
+    return s_power_insert_mask;
 }
 
 /**
@@ -302,6 +324,10 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
 
     ret = axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
     if (ret == AXK_OK) {
+        /* Power 1.7 read index8 是负载在位位图；每次读取成功后同步跟踪掩码 */
+        if ((plugin_id == 1U) && (cap_id == 7U) && (in == 8)) {
+            s_power_insert_mask = (uint8_t)((uint16_t)*out & 0x3FU);
+        }
         return AXK_OK;
     }
 

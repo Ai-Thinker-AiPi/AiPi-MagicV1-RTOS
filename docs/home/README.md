@@ -379,3 +379,11 @@ main→LCD→LVGL→splash 再约 0.76 s，合计 ~3.69 s。
   Headless 验证 4300/4475/4650ms 三帧：splash y=0/-230/-460、home y=460/230/0。
 - 验证：`make` PASS；`make ota` PASS（35.91s，ok bank=0）；实机日志
   `[ui] show home variant=1 (slide-up 350 ms)`。
+
+## 2026-12-17 上午（补丁 16）：卡片回到真实通道数据 + 设备接入唤醒/提示 + CH9438 按需访问
+
+- `AXK_HOME_DEMO_CONNECTED` 恢复为 `0`，正式版本不再注入固定演示 `mask/over/health/warn`；卡片状态来自 DDCP `1.7 read` 的实际返回值（index8 在位、10 满轨、11 健康）。DDCP 未就绪/读失败时显示「未知」，在位位图为 0 时显示「未插入」。
+- DDCP 运行时新增 `axk_ddcp_app_power_insert_mask()`：由 Power 的 `notifications/event 1.N=1/0` 与 `1.7 read index8` 成功读回同步维护，bit0..5 对应 CH1..CH6。
+- 主页 1s 刷新发现在位位图出现新增 bit → `axk_backlight_wake()` 程序化唤醒屏幕（重置触摸空闲计时、走现有淡入/亮屏路径），并在顶部提示栏以蓝色信息条显示「CHx · 名称已接入」（4 个刷新周期后自动退回异常/警告提示）。多个同时接入时显示「N 个设备已接入 · CHx 名称」。
+- CH9438 改为**按需懒初始化**：`run_os_boot_task` 不再上电即 `axk_ch9438_init()` / 读 version / 配 UART；主循环在 `axk_ddcp_app_power_insert_mask()!=0` 时才执行 `axk_ch9438_try_init()`（初始化 + 版本 + UART0/1 115200 配置 + 启动低功耗任务），之后 5s rx 统计与 10s 版本复查也只在 Power 汇报有设备在位时进行。未插入时不访问 CH9438。
+- 新增 `app/ui/axk_backlight.h`（`axk_backlight_wake()`）与 `axk_touch_mark_activity()` 供非触摸事件唤醒。

@@ -367,3 +367,13 @@ uint32_t axk_touch_idle_ms(void)
 {
     return bflb_mtimer_get_time_ms() - s_axk_touch_last_ms;
 }
+
+/**
+ * @brief 标记一次非触摸活动，重置空闲计时（设备插入唤醒屏幕用）
+ *
+ * @return void
+ */
+void axk_touch_mark_activity(void)
+{
+    s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+}

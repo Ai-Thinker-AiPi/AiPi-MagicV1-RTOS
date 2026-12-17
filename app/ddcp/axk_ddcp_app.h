@@ -49,6 +49,15 @@ int32_t axk_ddcp_app_status(uint32_t *cap_count, uint8_t *ready, uint32_t *rx_by
 uint8_t axk_ddcp_app_has_cap(uint8_t plugin_id, uint8_t cap_id);
 
 /**
+ * @brief 取 Power 最近汇报的负载在位位图
+ *
+ * @return uint8_t bit0..5 对应 CH1..CH6，1=接入/在位，0=未接入
+ * @note 由 Power 的 notifications/event（1.N=1/0）与 1.7 read index8 成功后更新；
+ *       未经 Power 汇报前为 0。
+ */
+uint8_t axk_ddcp_app_power_insert_mask(void);
+
+/**
  * @brief 读链路计数（供诊断模块自检）
  *
  * @param[out] timeout 超时次数，可为空

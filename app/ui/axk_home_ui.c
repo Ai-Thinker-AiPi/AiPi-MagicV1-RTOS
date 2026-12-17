@@ -24,6 +24,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_wifi.h"
+#include "axk_backlight.h"
 #include "axk_ddcp_app.h"
 #include "aipi_os_usb_cdc.h"
 
@@ -52,7 +53,7 @@ static void axk_home_card_modal_open(uint32_t idx);
 
 /* 演示用开关：1 = 真机强制「模拟连接」态（CH1–CH3 在位且正常；CH4–CH6 未插入；不依赖真实负载）
  *              0 = 正常按 DDCP 实时数据为准。演示完改回 0 重新烧录即可恢复。 */
-#define AXK_HOME_DEMO_CONNECTED 1
+#define AXK_HOME_DEMO_CONNECTED 0
 
 /* 顶部状态栏：高度向下扩到原提示栏下沿；提示栏与状态栏同区域并后绘（更高优先级）。 */
 #define AXK_HOME_STATUS_X       12
@@ -137,9 +138,9 @@ static lv_obj_t *s_decor;
 static lv_obj_t *s_wifi_modal;
 static lv_obj_t *s_alert_modal;
 static lv_obj_t *s_card_modal;
-static lv_obj_t *s_alert_box[2];
-static lv_obj_t *s_alert_text[2];
-static lv_obj_t *s_alert_more[2];
+static lv_obj_t *s_alert_box[3];
+static lv_obj_t *s_alert_text[3];
+static lv_obj_t *s_alert_more[3];
 static lv_timer_t *s_refresh_timer;
 /** @brief 异常汇总窗口「不再显示」：本次上电隐藏异常/警告提示栏（重启后恢复） */
 static uint8_t s_alert_muted;
@@ -174,6 +175,13 @@ static int32_t s_last_usb = -1;
 static int32_t s_last_ddcp_ok = -1;
 static int32_t s_last_mask = -1;
 static uint32_t s_refresh_count;
+/** @brief Power 上一次汇报的在位位图（用于发现新增接入） */
+static uint32_t s_prev_ins_mask;
+/** @brief 设备接入提示文本与失效刷新计数（提示栏短暂显示） */
+static char s_ins_hint_text[48];
+static uint32_t s_ins_hint_until;
+/** @brief 设备接入提示持续 4 个 1s 刷新周期 */
+#define AXK_HOME_INS_HINT_TICKS 4U
 
 /**
  * @brief 创建一个无滚动、无点击的矩形/圆角盒子
@@ -286,6 +294,7 @@ static void axk_home_alert_dont_show_cb(lv_event_t *e)
     }
     lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
     AXK_LOGI("[ui] alert summary muted (hide alert bar until reboot)");
 }
 
@@ -498,8 +507,19 @@ static void axk_home_alert_update(void)
     if (s_alert_muted != 0U) {
         lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
         return;
     }
+
+    /* 新设备接入提示优先显示几秒（蓝框），随后回到异常/警告提示 */
+    if ((s_ins_hint_until != 0U) && (s_ins_hint_text[0] != '\0')) {
+        lv_label_set_text(s_alert_text[2], s_ins_hint_text);
+        lv_obj_remove_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_add_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
 
     for (i = 0; i < 6U; i++) {
         if (s_card_state[i] == AXK_HOME_PORT_ABNORMAL) {
@@ -537,32 +557,44 @@ static void axk_home_alert_update(void)
 }
 
 /**
- * @brief 创建两个提示栏（初始隐藏），状态变化时由 alert_update 更新
+ * @brief 创建三个提示栏（异常/警告/设备接入，初始隐藏），状态变化时由 alert_update 更新
  */
 static void axk_home_alert_create(lv_obj_t *s)
 {
     uint32_t k;
 
-    for (k = 0U; k < 2U; k++) {
-        uint32_t color = (k == 0U) ? AXK_HOME_COLOR_DANGER : AXK_HOME_COLOR_WARN;
+    for (k = 0U; k < 3U; k++) {
+        uint32_t color = (k == 0U) ? AXK_HOME_COLOR_DANGER
+                                   : ((k == 1U) ? AXK_HOME_COLOR_WARN : 0x6CB1FFU);
 
         /* 提示栏：与状态栏同一位置/大小（整块顶部区域覆盖），后创建 → 显示优先级更高 */
         s_alert_box[k] = axk_home_box(s, AXK_HOME_STATUS_X, AXK_HOME_STATUS_Y,
                                       AXK_HOME_STATUS_W, AXK_HOME_STATUS_H, AXK_HOME_STATUS_RADIUS,
                                       0x0B0B0B, LV_OPA_COVER, color, LV_OPA_COVER, 1);
-        lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_CLICKABLE);
-        axk_home_press_feedback(s_alert_box[k], 0x1D2530U, 0U);
-        lv_obj_add_event_cb(s_alert_box[k], axk_home_alert_click_cb, LV_EVENT_CLICKED, NULL);
-        {
-            lv_obj_t *icon = axk_home_pic(s_alert_box[k],
-                                          (k == 0U) ? &axk_home_icon_fault_icon : &axk_home_icon_high_icon, 0, 0);
+        if (k < 2U) {
+            lv_obj_t *icon;
+
+            lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_CLICKABLE);
+            axk_home_press_feedback(s_alert_box[k], 0x1D2530U, 0U);
+            lv_obj_add_event_cb(s_alert_box[k], axk_home_alert_click_cb, LV_EVENT_CLICKED, NULL);
+            icon = axk_home_pic(s_alert_box[k],
+                                (k == 0U) ? &axk_home_icon_fault_icon : &axk_home_icon_high_icon, 0, 0);
             lv_image_set_scale(icon, 240U);
             lv_obj_align(icon, LV_ALIGN_LEFT_MID, 16, 0);
+        } else {
+            lv_obj_t *dot = axk_home_box(s_alert_box[k], 0, 0, 10, 10, LV_RADIUS_CIRCLE, color,
+                                         LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+
+            lv_obj_align(dot, LV_ALIGN_LEFT_MID, 18, 0);
         }
         s_alert_text[k] = axk_home_label(s_alert_box[k], "", color, &axk_home_font18, 0, 0);
-        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, 56, 0);
-        s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font18, 0, 0);
-        lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -14, 0);
+        lv_obj_align(s_alert_text[k], LV_ALIGN_LEFT_MID, (k == 2U) ? 38 : 56, 0);
+        if (k < 2U) {
+            s_alert_more[k] = axk_home_label(s_alert_box[k], "查看>", color, &axk_home_font18, 0, 0);
+            lv_obj_align(s_alert_more[k], LV_ALIGN_RIGHT_MID, -14, 0);
+        } else {
+            s_alert_more[k] = NULL;
+        }
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -1555,6 +1587,37 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     s_last_mask = mask;
     {
         uint8_t diff = 0U;
+        uint32_t ins_now = (uint32_t)axk_ddcp_app_power_insert_mask() & 0x3FU;
+        uint32_t new_bits = ins_now & (~s_prev_ins_mask) & 0x3FU;
+
+        s_prev_ins_mask = ins_now;
+        if (new_bits != 0U) {
+            uint32_t new_cnt = 0U;
+            uint32_t first = 0U;
+            uint32_t n;
+
+            for (n = 0U; n < 6U; n++) {
+                if (((new_bits >> n) & 1U) != 0U) {
+                    if (new_cnt == 0U) {
+                        first = n;
+                    }
+                    new_cnt++;
+                }
+            }
+            if (new_cnt == 1U) {
+                (void)snprintf(s_ins_hint_text, sizeof(s_ins_hint_text), "CH%u · %s已接入",
+                               (unsigned)(first + 1U), s_port_name[first]);
+            } else {
+                (void)snprintf(s_ins_hint_text, sizeof(s_ins_hint_text),
+                               "%u 个设备已接入 · CH%u %s", (unsigned)new_cnt,
+                               (unsigned)(first + 1U), s_port_name[first]);
+            }
+            s_ins_hint_until = s_refresh_count + AXK_HOME_INS_HINT_TICKS;
+            axk_backlight_wake();
+            AXK_LOGI("[ui] device inserted: mask=0x%02x text=%s", (unsigned)new_bits,
+                     s_ins_hint_text);
+            diff = 1U;
+        }
 
         for (i = 0; i < 6U; i++) {
             uint8_t state;
@@ -1582,6 +1645,12 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                      (unsigned)ready, (int)ddcp_ok, (unsigned)mask, (unsigned)over_mask,
                      (unsigned)health, (unsigned)warn_mask);
         }
+    }
+
+    if ((s_ins_hint_until != 0U) && (s_refresh_count >= s_ins_hint_until)) {
+        s_ins_hint_until = 0U;
+        s_ins_hint_text[0] = '\0';
+        axk_home_alert_update();
     }
 
     if (s_refresh_count == 1U) {
@@ -1625,6 +1694,9 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_last_mask = -1;
     s_refresh_count = 0U;
     s_alert_muted = 0U;
+    s_prev_ins_mask = 0U;
+    s_ins_hint_until = 0U;
+    s_ins_hint_text[0] = '\0';
 
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s, 460, 460);

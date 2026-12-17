@@ -20,6 +20,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_lcd_co5300.h"
+#include "axk_backlight.h"
 #include "axk_touch_cst820.h"
 
 /** @brief 各档亮度 */
@@ -46,6 +47,8 @@ typedef enum {
 } axk_bl_state_t;
 
 static volatile bool s_bl_auto = true;
+/** @brief 非触摸事件（设备插入）请求唤醒屏幕 */
+static volatile bool s_bl_wake_request;
 static volatile uint8_t s_bl_level = AXK_BL_BRIGHT;
 /** @brief 当前休眠等级 */
 static volatile axk_bl_state_t s_bl_state = AXK_BL_STATE_ACTIVE;
@@ -103,10 +106,16 @@ static void axk_bl_apply(uint8_t level)
 static void axk_bl_timer_cb(lv_timer_t *t)
 {
     uint32_t idle = axk_touch_idle_ms();
+    bool forced_wake = false;
 
     (void)t;
-
-    if (!s_bl_auto) {
+    if (s_bl_wake_request) {
+        s_bl_wake_request = false;
+        axk_touch_mark_activity();
+        idle = axk_touch_idle_ms();
+        forced_wake = true;
+    }
+    if (!s_bl_auto && !forced_wake) {
         return;
     }
 
@@ -349,6 +358,17 @@ static void axk_bl_fade_start(uint16_t from, uint16_t to)
     lv_anim_set_exec_cb(&a, axk_bl_fade_exec);
     lv_anim_set_completed_cb(&a, axk_bl_fade_done);
     (void)lv_anim_start(&a);
+}
+
+/**
+ * @brief 程序化唤醒屏幕（设备插入等非触摸事件）
+ *
+ * @return void
+ * @note 仅登记唤醒请求，真正的点亮/淡入在 LVGL 定时器上下文完成，避免跨任务操作显示。
+ */
+void axk_backlight_wake(void)
+{
+    s_bl_wake_request = true;
 }
 
 int32_t axk_backlight_start(void)

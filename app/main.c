@@ -64,6 +64,8 @@ static volatile uint32_t s_axk_timer_hits;
 /** @brief 提前显示初始化（早于无线 SYSINIT）的状态：已启动 / 已完成 */
 static volatile uint8_t s_axk_display_started;
 static volatile uint8_t s_axk_display_done;
+/** @brief CH9438 是否已按 Power 的在位汇报完成初始化 */
+static volatile uint8_t s_axk_ch9438_inited;
 
 extern int axk_osal_selftest_run(void);
 
@@ -295,6 +297,43 @@ static void axk_display_early_sysinit(const void *arg)
 SYSINIT(axk_display_first, SI_SUB_EVENTS, SI_ORDER_LAST, axk_display_early_sysinit, NULL);
 
 /**
+ * @brief 按 Power 的在位汇报懒初始化 CH9438
+ *
+ * @return void
+ * @note Power 未汇报任何新设备接入（在位位图=0）时完全不访问 CH9438；
+ *       首次收到接入后完成 SPI 初始化、版本读取与 UART0/1 配置。
+ */
+static void axk_ch9438_try_init(void)
+{
+    axk_ch9438_version_t ver;
+
+    if (s_axk_ch9438_inited != 0U) {
+        return;
+    }
+    if (axk_ddcp_app_power_insert_mask() == 0U) {
+        return;
+    }
+    if (axk_ch9438_init() != 0) {
+        AXK_LOGE("[ch9438] init failed (triggered by power insert)");
+        return;
+    }
+    s_axk_ch9438_inited = 1U;
+    if (axk_ch9438_version(&ver) == 0) {
+        AXK_LOGI("[ch9438] ver %02x%02x (check %02x)", (unsigned)ver.ver1, (unsigned)ver.ver0,
+                 (unsigned)ver.check);
+        (void)axk_ch9438_uart_pins_enable(0U);
+        (void)axk_ch9438_uart_config(0U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+        (void)axk_ch9438_uart_pins_enable(1U);
+        (void)axk_ch9438_uart_config(1U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+        AXK_LOGI("[ch9438] uart0/uart1 configured 115200 8N1 (power insert)");
+    } else {
+        AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
+        axk_ch9438_debug_dump();
+    }
+    (void)axk_ch9438_cli_start();
+}
+
+/**
  * @brief OS 启动任务：验证调度器与 OSAL 四条主路径
  *
  * @return 不会返回
@@ -391,33 +430,8 @@ static int32_t run_os_boot_task(void *arg)
 
     /* RTC/IMU 探测移到显示任务里：面板上电（IO32 开关 3V3）之后 I2C1 才可靠 */
 
-    /* CH9438：SPI 转 8 路串口（Hub 板 SPI2TTL），探测版本并配置串口 0 */
-    if (axk_ch9438_init() == 0) {
-        axk_ch9438_version_t ver;
-
-        if (axk_ch9438_version(&ver) == 0) {
-            AXK_LOGI("[ch9438] ver %02x%02x (check %02x)", (unsigned)ver.ver1, (unsigned)ver.ver0,
-                     (unsigned)ver.check);
-            /* UART0 与 UART1 都配上：UART1 的 TX1/RX1 引到 USB1 连接器（A7/B7、A6/B6） */
-            (void)axk_ch9438_uart_pins_enable(0U);
-            (void)axk_ch9438_uart_config(0U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
-            (void)axk_ch9438_uart_pins_enable(1U);
-            (void)axk_ch9438_uart_config(1U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
-            AXK_LOGI("[ch9438] uart0/uart1 configured 115200 8N1");
-
-            /* 不启用 CH9438 的收发：插件总线（DDCP）走 UART2，CH9438 是独立的
-             * SPI→8UART 扩展；往线上灌测试数据会干扰对端（Power 板）。 */
-        } else {
-            AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
-            axk_ch9438_debug_dump();
-        }
-    } else {
-        AXK_LOGE("[ch9438] init failed");
-    }
-
-    /* CH9438 低功耗 CLI 任务必须在 ch9438_init 之后启动（之前 s_spi 尚未初始化） */
-    (void)axk_ch9438_cli_start();
-
+    /* CH9438 只在 Power 通过 DDCP 汇报有设备接入后才初始化/读取（见主循环 try_init）；
+     * 未插入时完全不访问 CH9438 总线。 */
     /* 上位机数据链路（M0/M1：回环后端先验证协议层） */
     if (axk_link_app_init() != AXK_OK) {
         AXK_LOGW("[link] init failed");
@@ -450,6 +464,7 @@ static int32_t run_os_boot_task(void *arg)
         g_axk_osal->task_delay(50U);
 
         axk_link_app_poll();
+        axk_ch9438_try_init();
 
         if (tick == 200U) { /* 10 s：跑稳了才确认启动；确认后不再回滚 */
             if (axk_ota_meta_test_fail_armed()) {
@@ -481,7 +496,8 @@ static int32_t run_os_boot_task(void *arg)
             AXK_LOGI("[wifi] st=%s rssi=%d ch=%u", conn ? "online" : "offline", rssi, (unsigned)ch);
         }
 
-        if ((tick % 100U) == 0U) { /* 5 s：CH9438 中断接收统计 */
+        if (((tick % 100U) == 0U) && (axk_ddcp_app_power_insert_mask() != 0U) &&
+            (s_axk_ch9438_inited != 0U)) { /* 5 s：仅 Power 汇报有接入时读 CH9438 统计 */
             uint32_t irq = 0U;
             uint32_t b0 = 0U;
             uint32_t b1 = 0U;
@@ -490,7 +506,8 @@ static int32_t run_os_boot_task(void *arg)
             AXK_LOGI("[ch9438] irq=%u rx0=%u rx1=%u", (unsigned)irq, (unsigned)b0, (unsigned)b1);
         }
 
-        if ((tick % 200U) == 0U) { /* 10 s：复查 CH9438 版本（bring-up 用） */
+        if (((tick % 200U) == 0U) && (axk_ddcp_app_power_insert_mask() != 0U) &&
+            (s_axk_ch9438_inited != 0U)) { /* 10 s：仅 Power 汇报有接入时读 CH9438 版本 */
             axk_ch9438_version_t v;
 
             if (axk_ch9438_version(&v) == 0) {
