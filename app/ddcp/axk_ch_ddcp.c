@@ -14,6 +14,7 @@
  */
 #include "FreeRTOS.h"
 #include "task.h"
+#include "bflb_mtimer.h"
 
 #include <string.h>
 
@@ -31,8 +32,14 @@
 #define AXK_CH_DDCP_PRIO        (tskIDLE_PRIORITY + 4U)
 /** @brief 无活跃通道 */
 #define AXK_CH_DDCP_NONE        0xFFU
+/** @brief 自动刷新周期：间隔这么久再发起一轮（握手 + manifest + tools/call） */
+#define AXK_CH_DDCP_POLL_MS     3000U
+/** @brief 自动刷新任务栈（字节） */
+#define AXK_CH_DDCP_POLL_STACK  4096U
 
-static axk_ddcp_transport_t s_tp;
+static TaskHandle_t s_poll_task;
+
+static axk_ddcp_transport_t s_tp[AXK_CH_DDCP_NUM];
 static axk_cap_reg_t s_reg;
 /** @brief transport 是否已初始化 */
 static volatile uint8_t s_inited;
@@ -95,10 +102,14 @@ void axk_ch_ddcp_feed(uint8_t port, const uint8_t *data, uint32_t len)
         return;
     }
     s_rx_bytes[port] += len;
-    if (port != s_active_port) {
-        return; /* 不是当前等待的通道：只记数，不进 transport */
+    {
+        uint8_t ch = axk_ch9438_port_channel(port);
+
+        if (ch >= AXK_CH_DDCP_NUM) {
+            return;
+        }
+        (void)axk_ddcp_transport_feed(&s_tp[ch], data, len);
     }
-    (void)axk_ddcp_transport_feed(&s_tp, data, len);
 }
 
 /**
@@ -125,17 +136,17 @@ static void axk_ch_ddcp_task(void *arg)
             continue;
         }
         s_active_port = port;
-        (void)axk_ddcp_transport_reset(&s_tp);
+        (void)axk_ddcp_transport_reset(&s_tp[ch]);
         (void)memset(&s_reg, 0, sizeof(s_reg));
 
         AXK_LOGI("[chddcp] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
-        ret = axk_ddcp_transport_handshake(&s_tp, &s_reg, &cap_count, &dropped,
+        ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
                                             AXK_CH_DDCP_TIMEOUT_MS);
         if (ret != AXK_OK) {
             AXK_LOGW("[chddcp] ch%u FAIL ret=%d reason=%d err=%d rx=%u",
                      (unsigned)(ch + 1U), (int)ret,
-                     (int)axk_ddcp_transport_last_reason(&s_tp),
-                     (int)axk_ddcp_transport_error_code(&s_tp), (unsigned)s_rx_bytes[port]);
+                     (int)axk_ddcp_transport_last_reason(&s_tp[ch]),
+                     (int)axk_ddcp_transport_error_code(&s_tp[ch]), (unsigned)s_rx_bytes[port]);
             s_slots[ch].state = AXK_CH_DDCP_SLOT_EMPTY;
             s_slots[ch].seq++;
         } else {
@@ -143,7 +154,7 @@ static void axk_ch_ddcp_task(void *arg)
             uint8_t plugin_id = (s_reg.cnt > 0U) ? s_reg.desc[0].plugin_id : 0U;
             uint32_t fi;
 
-            (void)axk_ddcp_transport_server_info(&s_tp, &sname, &sver);
+            (void)axk_ddcp_transport_server_info(&s_tp[ch], &sname, &sver);
             AXK_LOGI("[chddcp] ch%u READY caps=%u dropped=%u", (unsigned)(ch + 1U),
                      (unsigned)cap_count, (unsigned)dropped);
             AXK_LOGI("[chddcp] ch%u server=%s/%s", (unsigned)(ch + 1U),
@@ -156,9 +167,29 @@ static void axk_ch_ddcp_task(void *arg)
 
             /* 槽位快照：插件名 + manifest + summary 字段值（UI 卡片的唯一数据源） */
             (void)memset(slot, 0, sizeof(*slot));
+            slot->plugin_id = plugin_id;
             (void)snprintf(slot->name, sizeof(slot->name), "%s", (sname != NULL) ? sname : "");
             (void)snprintf(slot->version, sizeof(slot->version), "%s", (sver != NULL) ? sver : "");
-            ret = axk_ddcp_transport_manifest_get(&s_tp, &slot->manifest, AXK_CH_DDCP_TIMEOUT_MS);
+            /* tools/list 的元数据（working_current / min-max），供详情页「额定电流/正常范围」用 */
+            for (uint32_t ti = 0U; (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX); ti++) {
+                const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
+
+                AXK_LOGI("[chddcp] ch%u tool %u.%u wc=%d/%u min=%d/%d max=%d/%d", (unsigned)(ch + 1U),
+                         (unsigned)t->plugin_id, (unsigned)t->cap_id, (int)t->has_working_current,
+                         (unsigned)t->working_current, (int)t->has_min, (int)t->min,
+                         (int)t->has_max, (int)t->max);
+                if ((slot->has_working_current == 0U) && (t->has_working_current != 0U)) {
+                    slot->has_working_current = 1U;
+                    slot->working_current = t->working_current;
+                    slot->working_current_nc = t->working_current_nc;
+                }
+                if ((slot->has_range == 0U) && (t->has_min != 0U) && (t->has_max != 0U)) {
+                    slot->has_range = 1U;
+                    slot->range_min = t->min;
+                    slot->range_max = t->max;
+                }
+            }
+            ret = axk_ddcp_transport_manifest_get(&s_tp[ch], &slot->manifest, AXK_CH_DDCP_TIMEOUT_MS);
             if (ret == AXK_OK) {
                 AXK_LOGI("[chddcp] ch%u manifest card=%s title=%s fields=%u", (unsigned)(ch + 1U),
                          slot->manifest.card, slot->manifest.title,
@@ -172,7 +203,7 @@ static void axk_ch_ddcp_task(void *arg)
                     if (plugin_id == 0U) {
                         continue;
                     }
-                    if (axk_ddcp_transport_call(&s_tp, plugin_id, f->cap, f->arg, &out16,
+                    if (axk_ddcp_transport_call(&s_tp[ch], plugin_id, f->cap, f->arg, &out16,
                                                 AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
                         slot->value[fi] = out16;
                         slot->value_valid |= (uint8_t)(1U << fi);
@@ -184,6 +215,7 @@ static void axk_ch_ddcp_task(void *arg)
                 slot->manifest.field_cnt = 0U;
                 AXK_LOGI("[chddcp] ch%u no manifest (ret=%d) -> generic", (unsigned)(ch + 1U), (int)ret);
             }
+            slot->updated_ms = bflb_mtimer_get_time_ms();
             slot->state = AXK_CH_DDCP_SLOT_READY;
             slot->seq++;
         }
@@ -193,6 +225,95 @@ static void axk_ch_ddcp_task(void *arg)
     AXK_LOGI("[chddcp] scan done (CH1..CH6)");
     s_running = 0U;
     vTaskDelete(NULL);
+}
+
+/** @brief 手动要求立刻做一次值轮询 */
+static volatile uint8_t s_poll_force;
+
+/**
+ * @brief 手动触发一次工具值轮询（不握手；已 READY 的通道发 tools/call）
+ */
+void axk_ch_ddcp_request_poll(void)
+{
+    s_poll_force = 1U;
+}
+
+/**
+ * @brief 对已 READY 的通道只发 tools/call（不重新握手），刷新 summary 字段值
+ */
+static void axk_ch_ddcp_poll_values(void)
+{
+    for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        axk_ch_slot_t *slot = &s_slots[ch];
+        uint8_t port = axk_ch9438_channel_port(ch);
+        uint8_t valid = 0U;
+        uint8_t ok_any = 0U;
+
+        if ((slot->state != AXK_CH_DDCP_SLOT_READY) || (slot->manifest.field_cnt == 0U)) {
+            continue;
+        }
+        if (port >= AXK_CH9438_PORTS) {
+            continue;
+        }
+        s_active_port = port;
+        for (uint32_t fi = 0U; fi < slot->manifest.field_cnt; fi++) {
+            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
+            int16_t ov = 0;
+
+            if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
+                continue;
+            }
+            if (axk_ddcp_transport_call(&s_tp[ch], slot->plugin_id, f->cap, f->arg, &ov,
+                                        AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
+                slot->value[fi] = ov;
+                valid |= (uint8_t)(1U << fi);
+                ok_any = 1U;
+            }
+        }
+        slot->value_valid = valid;
+        if (ok_any != 0U) {
+            slot->updated_ms = bflb_mtimer_get_time_ms();
+            slot->fail_cnt = 0U;
+        } else if (slot->fail_cnt < 3U) {
+            slot->fail_cnt++;
+        }
+        if (slot->fail_cnt >= 3U) {
+            slot->state = AXK_CH_DDCP_SLOT_EMPTY;   /* 连续失败：掉线，等下一次扫描/重插 */
+            AXK_LOGW("[chddcp] ch%u poll failed x3 -> EMPTY", (unsigned)(ch + 1U));
+        }
+        slot->seq++;
+        AXK_LOGI("[chddcp] poll ch%u mask=0x%02x ok=%u", (unsigned)(ch + 1U),
+                 (unsigned)valid, (unsigned)ok_any);
+        s_active_port = AXK_CH_DDCP_NONE;
+    }
+}
+
+/**
+ * @brief 周期轮询任务：每 AXK_CH_DDCP_POLL_MS 对 READY 通道只做 tools/call（会话保留，不握手）
+ *
+ * @param[in] arg 未使用
+ * @return void
+ */
+static void axk_ch_ddcp_poll_task(void *arg)
+{
+    uint32_t last = bflb_mtimer_get_time_ms();
+
+    (void)arg;
+    for (;;) {
+        uint32_t now;
+
+        vTaskDelay(pdMS_TO_TICKS(250));
+        if (s_running != 0U) {
+            continue;                    /* 正在全量扫描：避免共用 tx 的 s_active_port 冲突 */
+        }
+        now = bflb_mtimer_get_time_ms();
+        if ((s_poll_force == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {
+            continue;
+        }
+        s_poll_force = 0U;
+        last = now;
+        axk_ch_ddcp_poll_values();
+    }
 }
 
 /**
@@ -206,9 +327,11 @@ int32_t axk_ch_ddcp_start(void)
         return AXK_OK;
     }
     if (s_inited == 0U) {
-        if (axk_ddcp_transport_init(&s_tp, axk_ch_ddcp_tx, NULL, NULL, NULL) != AXK_OK) {
-            AXK_LOGW("[chddcp] transport init failed");
-            return AXK_ERROR;
+        for (uint8_t i = 0U; i < AXK_CH_DDCP_NUM; i++) {
+            if (axk_ddcp_transport_init(&s_tp[i], axk_ch_ddcp_tx, NULL, NULL, NULL) != AXK_OK) {
+                AXK_LOGW("[chddcp] transport init failed (%u)", (unsigned)i);
+                return AXK_ERROR;
+            }
         }
         s_inited = 1U;
     }
@@ -219,6 +342,14 @@ int32_t axk_ch_ddcp_start(void)
         s_running = 0U;
         AXK_LOGW("[chddcp] task create failed");
         return AXK_ERROR;
+    }
+    if (s_poll_task == NULL) {
+        if (xTaskCreate(axk_ch_ddcp_poll_task, "chddcp_poll",
+                        AXK_CH_DDCP_POLL_STACK / sizeof(StackType_t), NULL,
+                        AXK_CH_DDCP_PRIO, &s_poll_task) != pdPASS) {
+            s_poll_task = NULL;
+            AXK_LOGW("[chddcp] poll task create failed");
+        }
     }
     return AXK_OK;
 }
@@ -260,23 +391,23 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     }
 
     s_active_port = port;
-    (void)axk_ddcp_transport_reset(&s_tp);
+    (void)axk_ddcp_transport_reset(&s_tp[ch]);
     (void)memset(&s_reg, 0, sizeof(s_reg));
     AXK_LOGI("[chcall] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
-    ret = axk_ddcp_transport_handshake(&s_tp, &s_reg, &cap_count, &dropped,
+    ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
                                         AXK_CH_DDCP_TIMEOUT_MS);
     if (ret != AXK_OK) {
         AXK_LOGW("[chcall] ch%u FAIL ret=%d reason=%d rx=%u", (unsigned)(ch + 1U), (int)ret,
-                 (int)axk_ddcp_transport_last_reason(&s_tp), (unsigned)s_rx_bytes[port]);
+                 (int)axk_ddcp_transport_last_reason(&s_tp[ch]), (unsigned)s_rx_bytes[port]);
         s_active_port = AXK_CH_DDCP_NONE;
         return ret;
     }
-    (void)axk_ddcp_transport_server_info(&s_tp, &sname, &sver);
+    (void)axk_ddcp_transport_server_info(&s_tp[ch], &sname, &sver);
     AXK_LOGI("[chcall] ch%u READY server=%s/%s caps=%u", (unsigned)(ch + 1U),
              (sname != NULL) ? sname : "?", (sver != NULL) ? sver : "?", (unsigned)cap_count);
 
     *out_value = 0;
-    ret = axk_ddcp_transport_call(&s_tp, plugin_id, cap_id, value, out_value, 500U);
+    ret = axk_ddcp_transport_call(&s_tp[ch], plugin_id, cap_id, value, out_value, 500U);
     AXK_LOGI("[chcall] ch%u call %u.%u v=%d ret=%d out=%d", (unsigned)(ch + 1U),
              (unsigned)plugin_id, (unsigned)cap_id, (int)value, (int)ret, (int)(*out_value));
     s_active_port = AXK_CH_DDCP_NONE;

@@ -33,6 +33,15 @@ typedef struct {
     axk_ddcp_manifest_t manifest;                    /**< manifest/get 结果（无 manifest → field_cnt=0） */
     int16_t value[AXK_DDCP_MANIFEST_FIELDS_MAX];     /**< 每个 field 的原始值 */
     uint8_t value_valid;                             /**< bit i = value[i] 有效 */
+    uint32_t updated_ms;                             /**< 最近一次成功读到 value 的单调时间 (ms) */
+    uint8_t plugin_id;                               /**< 该通道插件编号 */
+    uint16_t working_current;                        /**< tools/list working_current（mA） */
+    uint8_t has_working_current;                     /**< 1 = working_current 已声明 */
+    uint8_t working_current_nc;                      /**< 1 = 声明为 NC（不检测） */
+    int16_t range_min;                               /**< tools/list 量程下限 */
+    int16_t range_max;                               /**< tools/list 量程上限 */
+    uint8_t has_range;                               /**< 1 = has_min && has_max */
+    uint8_t fail_cnt;                                /**< 连续 tools/call 全失败次数（>=3 → EMPTY） */
 } axk_ch_slot_t;
 
 /**
@@ -76,5 +85,12 @@ void axk_ch_ddcp_feed(uint8_t port, const uint8_t *data, uint32_t len);
  */
 int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t value,
                          int16_t *out_value);
+
+/**
+ * @brief 手动触发一次 tools/call 值轮询（不重新握手，用已保留的会话）
+ *
+ * @return void
+ */
+void axk_ch_ddcp_request_poll(void);
 
 #endif /* AXK_CH_DDCP_H */

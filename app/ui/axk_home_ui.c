@@ -28,6 +28,8 @@
 #include "axk_wifi.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
+
+#include "bflb_mtimer.h"
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
@@ -116,6 +118,9 @@ static lv_obj_t *s_decor;
 static lv_obj_t *s_wifi_modal;
 static lv_obj_t *s_alert_modal;
 static lv_obj_t *s_card_modal;
+static uint32_t s_card_modal_idx;
+static uint32_t s_card_modal_seq;
+static uint8_t s_card_modal_wait;
 static lv_obj_t *s_alert_box[3];
 static lv_obj_t *s_alert_text[3];
 static lv_obj_t *s_alert_more[3];
@@ -979,15 +984,11 @@ static void axk_home_card_modal_refresh_cb(lv_event_t *e)
     if (!axk_home_click_is_tap(e)) {
         return;
     }
-    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
-
-    if (s_card_modal != NULL) {
-        lv_obj_delete(s_card_modal);
-        s_card_modal = NULL;
-    }
-    if ((idx >= 1U) && (idx <= 6U)) {
-        axk_home_card_modal_open((uint32_t)(idx - 1U));
-    }
+    /* 真正重读：触发一轮 DDCP 扫描（握手 + manifest + tools/call）；
+     * 扫完 slot->seq 变化后由 1s 刷新回调重建弹层 */
+    s_card_modal_wait = 1U;
+    axk_ch_ddcp_request_poll();
+    AXK_LOGI("[ui] card modal refresh requested");
 }
 
 /**
@@ -1005,12 +1006,21 @@ static void axk_home_card_modal_open(uint32_t idx)
     axk_ddcp_power_telemetry_t tel;
     uint8_t ready;
     uint32_t fi;
-    int32_t y;
-    char titlebuf[64];
-    char sub[80];
-    char cur[96];
+    uint32_t sfc = 0U;
+    const axk_ddcp_manifest_field_t *f0 = NULL;
+    const axk_ddcp_manifest_field_t *f1 = NULL;
+    char titlebuf[80];
+    char vbuf[24];
+    char ubuf[24];
+    char sub1[64];
+    char agebuf[32];
+    char note[96];
+    char devname[48];
+    char rated[32];
+    char cur[64];
     uint32_t chip_color;
     uint32_t chip_bg;
+    const char *title_text;
 
     if ((s_home_screen == NULL) || (s_card_modal != NULL) || (idx >= 6U)) {
         return;
@@ -1020,8 +1030,26 @@ static void axk_home_card_modal_open(uint32_t idx)
     ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
     (void)axk_ddcp_app_power_telemetry(&tel);
 
+    if (ready != 0U) {
+        for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
+            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
+
+            if (((f->has_summary != 0U) ? f->summary : 1U) != 0U) {
+                if (sfc == 0U) {
+                    f0 = f;
+                } else if (sfc == 1U) {
+                    f1 = f;
+                }
+                sfc++;
+            }
+        }
+    }
+
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
     s_card_modal = mask;
+    s_card_modal_idx = idx;
+    s_card_modal_seq = (slot != NULL) ? slot->seq : 0U;
+    s_card_modal_wait = 0U;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mask, axk_home_card_modal_close, LV_EVENT_CLICKED, mask);
 
@@ -1030,99 +1058,134 @@ static void axk_home_card_modal_open(uint32_t idx)
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(panel, axk_home_swallow, LV_EVENT_CLICKED, NULL);
 
-    /* 标题：CHn · 插件名（serverInfo.name）/ N/C */
+    /* 标题：CHn · manifest.title（无 title 用插件名 / N/C） */
     if (ready != 0U) {
-        (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), slot->name);
+        title_text = (slot->manifest.title[0] != '\0') ? slot->manifest.title
+                     : ((slot->name[0] != '\0') ? slot->name : "plugin");
     } else {
-        (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · N/C", (unsigned)(idx + 1U));
+        title_text = "N/C";
     }
+    (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), title_text);
     (void)axk_home_label(panel, titlebuf, 0xFFFFFFU, &axk_home_font18, 18, 12);
 
-    if (ready != 0U) {
-        const char *t = (slot->manifest.title[0] != '\0') ? slot->manifest.title
-                        : ((slot->manifest.card[0] != '\0') ? slot->manifest.card : "plugin");
-
-        (void)snprintf(sub, sizeof(sub), "%s · v%s", t, slot->version);
-    } else {
-        (void)snprintf(sub, sizeof(sub), "未接入插件");
+    /* hero：主值（大读数原样式）+ 状态 chip */
+    (void)snprintf(vbuf, sizeof(vbuf), "--");
+    ubuf[0] = '\0';
+    if ((ready != 0U) && (f0 != NULL)) {
+        if (((slot->value_valid >> (uint32_t)(f0 - slot->manifest.fields)) & 1U) != 0U) {
+            axk_home_plugin_fmt_value(slot, (uint32_t)(f0 - slot->manifest.fields), vbuf, sizeof(vbuf));
+        }
+        (void)snprintf(ubuf, sizeof(ubuf), "%s", f0->unit_of_measurement);
     }
-    (void)axk_home_label(panel, sub, 0x8A929EU, &axk_home_font16, 18, 38);
+    (void)axk_home_label(panel, vbuf, (ready != 0U) ? 0xFFFFFFU : 0x6D7580U, &axk_home_value50, 18, 40);
+    if (ubuf[0] != '\0') {
+        (void)axk_home_label(panel, ubuf, 0xC6CCD4U, &axk_home_unit24, 121, 58);
+    }
 
     chip_color = (ready != 0U) ? 0x3F9BFFU : 0x9AA2ADU;
     chip_bg = (ready != 0U) ? 0x0D1A26U : 0x12151AU;
-    chip = axk_home_box(panel, 326, 12, 88, 28, 14, chip_bg, LV_OPA_COVER, chip_color, LV_OPA_COVER, 1);
+    chip = axk_home_box(panel, 326, 40, 88, 28, 14, chip_bg, LV_OPA_COVER, chip_color, LV_OPA_COVER, 1);
     if (ready != 0U) {
         (void)axk_home_box(chip, 15, 10, 8, 8, LV_RADIUS_CIRCLE, chip_color, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     } else {
         (void)axk_home_box(chip, 15, 10, 8, 8, LV_RADIUS_CIRCLE, 0x000000, LV_OPA_TRANSP,
                            chip_color, LV_OPA_COVER, 1);
     }
-    (void)axk_home_label(chip, (ready != 0U) ? "已接入" : "未接入", chip_color, &axk_home_font16, 30, 4);
+    (void)axk_home_label(chip, (ready != 0U) ? "正常" : "无设备", chip_color, &axk_home_font16, 30, 4);
 
-    (void)axk_home_box(panel, 18, 60, 396, 1, 0, 0x1C2026U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    /* hero-sub：次参数字段（如 湿度 42.5 %RH）+ 更新时间（右） */
+    sub1[0] = '\0';
+    if ((ready != 0U) && (f1 != NULL)) {
+        char tv[24];
+        const char *nm = (f1->name[0] != '\0') ? f1->name : f1->key;
 
-    /* manifest 全字段（name (key) → value + unit）；summary:false 的也在详情里 */
-    y = 70;
-    if ((ready != 0U) && (slot->manifest.field_cnt > 0U)) {
-        for (fi = 0U; (fi < slot->manifest.field_cnt) && (y <= 190); fi++) {
-            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
-            const char *fname = (f->name[0] != '\0') ? f->name : f->key;
-            char nm[64];
-            char tv[24];
-            char row[48];
-
-            (void)snprintf(nm, sizeof(nm), "%s (%s)", fname, f->key);
-            (void)snprintf(tv, sizeof(tv), "--");
-            if (((slot->value_valid >> fi) & 1U) != 0U) {
-                axk_home_plugin_fmt_value(slot, fi, tv, sizeof(tv));
-            }
-            (void)snprintf(row, sizeof(row), "%s%s%s", tv,
-                           (f->unit_of_measurement[0] != '\0') ? " " : "", f->unit_of_measurement);
-            (void)axk_home_label(panel, nm, 0x8A929EU, &axk_home_font16, 18, y);
-            {
-                lv_obj_t *v = axk_home_label(panel, row, 0xE3E7ECU, &axk_home_font18, 0, y);
-
-                lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -18, y);
-            }
-            y += 30;
+        (void)snprintf(tv, sizeof(tv), "--");
+        if (((slot->value_valid >> (uint32_t)(f1 - slot->manifest.fields)) & 1U) != 0U) {
+            axk_home_plugin_fmt_value(slot, (uint32_t)(f1 - slot->manifest.fields), tv, sizeof(tv));
         }
-        if (slot->manifest.field_cnt > 4U) {
-            (void)axk_home_label(panel, "…", 0x7D8590U, &axk_home_font16, 18, 190);
-        }
+        (void)snprintf(sub1, sizeof(sub1), "%s %s%s%s", nm, tv,
+                       (f1->unit_of_measurement[0] != '\0') ? " " : "", f1->unit_of_measurement);
     } else if (ready != 0U) {
-        (void)axk_home_label(panel, "无展示元数据（generic）", 0x7D8590U, &axk_home_font16, 18, 70);
+        (void)snprintf(sub1, sizeof(sub1), "%s", slot->name);
     } else {
-        (void)axk_home_label(panel, "该通道未接入插件（N/C）", 0x7D8590U, &axk_home_font16, 18, 70);
+        (void)snprintf(sub1, sizeof(sub1), "未接入插件");
     }
+    (void)axk_home_label(panel, sub1, 0xD7DCE3U, &axk_home_font16, 18, 104);
 
-    /* 当前工作电流（Power 遥测，供详情显示） */
+    agebuf[0] = '\0';
     if (ready != 0U) {
-        uint8_t avg_ok = (uint8_t)((tel.avg_valid >> idx) & 1U);
-        uint8_t inst_ok = (uint8_t)((tel.inst_valid >> idx) & 1U);
+        uint32_t now = bflb_mtimer_get_time_ms();
+        uint32_t age = (now > slot->updated_ms) ? ((now - slot->updated_ms) / 1000U) : 0U;
 
-        if ((avg_ok != 0U) && (inst_ok != 0U)) {
-            (void)snprintf(cur, sizeof(cur), "工作电流 %d mA（3s 均）· 瞬时 %d mA",
-                           (int)tel.avg_ma[idx], (int)tel.inst_ma[idx]);
-        } else if (avg_ok != 0U) {
-            (void)snprintf(cur, sizeof(cur), "工作电流 %d mA（3s 均）", (int)tel.avg_ma[idx]);
-        } else if (inst_ok != 0U) {
-            (void)snprintf(cur, sizeof(cur), "工作电流（瞬时）%d mA", (int)tel.inst_ma[idx]);
+        if (age <= 1U) {
+            (void)snprintf(agebuf, sizeof(agebuf), "刚刚更新");
         } else {
-            (void)snprintf(cur, sizeof(cur), "工作电流 --");
+            (void)snprintf(agebuf, sizeof(agebuf), "%u 秒前更新", (unsigned)age);
         }
-        (void)axk_home_label(panel, cur, 0x9AA7B5U, &axk_home_font16, 18, 202);
-    } else {
-        (void)snprintf(cur, sizeof(cur), "工作电流 --");
+    }
+    if (agebuf[0] != '\0') {
+        lv_obj_t *al = axk_home_label(panel, agebuf, 0x7D8590U, &axk_home_font16, 0, 104);
+
+        lv_obj_align(al, LV_ALIGN_TOP_RIGHT, -18, 104);
     }
 
-    /* 底部动作栏：关闭 / 刷新（按最新快照重建） */
-    axk_home_card_modal_button(panel, 18, 193, "关闭", false, axk_home_card_modal_close, mask);
+    /* hero-note：正常范围（tools/list min/max，按 scale 换算）或测量类型 */
+    note[0] = '\0';
+    if ((ready != 0U) && (slot->has_range != 0U) && (f0 != NULL)) {
+        double sc = 1.0;
+        int prec = (f0->has_precision != 0U) ? (int)f0->precision : 1;
+
+        if (f0->scale[0] != '\0') {
+            sc = strtod(f0->scale, NULL);
+            if (sc == 0.0) {
+                sc = 1.0;
+            }
+        }
+        (void)snprintf(note, sizeof(note), "正常范围 %.*f – %.*f %s", prec,
+                       (double)slot->range_min * sc, prec, (double)slot->range_max * sc, ubuf);
+    } else if (ready != 0U) {
+        (void)snprintf(note, sizeof(note), "%s · %s", slot->name, slot->version);
+    } else {
+        (void)snprintf(note, sizeof(note), "该通道未接入插件（N/C）");
+    }
+    (void)axk_home_label(panel, note, 0x7D8590U, &axk_home_font16, 18, 130);
+
+    (void)axk_home_box(panel, 18, 154, 396, 1, 0, 0x1C2026U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_home_label(panel, "设备信息", 0x7D8590U, &axk_home_font16, 18, 166);
+
+    (void)snprintf(devname, sizeof(devname), "%s", (ready != 0U) ? slot->name : "—");
+    if ((ready != 0U) && (slot->has_working_current != 0U)) {
+        if (slot->working_current_nc != 0U) {
+            (void)snprintf(rated, sizeof(rated), "NC（不检测）");
+        } else {
+            (void)snprintf(rated, sizeof(rated), "%u mA", (unsigned)slot->working_current);
+        }
+    } else {
+        (void)snprintf(rated, sizeof(rated), "—");
+    }
+    if ((ready != 0U) && (((tel.avg_valid >> idx) & 1U) != 0U)) {
+        (void)snprintf(cur, sizeof(cur), "%d mA", (int)tel.avg_ma[idx]);
+    } else if ((ready != 0U) && (((tel.inst_valid >> idx) & 1U) != 0U)) {
+        (void)snprintf(cur, sizeof(cur), "%d mA", (int)tel.inst_ma[idx]);
+    } else {
+        (void)snprintf(cur, sizeof(cur), "—");
+    }
+
+    (void)axk_home_label(panel, "设备名称", 0x8A929EU, &axk_home_font16, 18, 190);
+    (void)axk_home_label(panel, devname, 0xE3E7ECU, &axk_home_font16, 104, 190);
+    (void)axk_home_label(panel, "额定电流", 0x8A929EU, &axk_home_font16, 18, 218);
+    (void)axk_home_label(panel, rated, 0xE3E7ECU, &axk_home_font16, 104, 218);
+    (void)axk_home_label(panel, "当前电流", 0x8A929EU, &axk_home_font16, 18, 246);
+    (void)axk_home_label(panel, cur, 0xE3E7ECU, &axk_home_font16, 104, 246);
+
+    axk_home_card_modal_button(panel, 18, 192, "关闭", false, axk_home_card_modal_close, mask);
     axk_home_card_modal_button(panel, 220, 194, "刷新", true, axk_home_card_modal_refresh_cb,
                                (void *)(uintptr_t)(idx + 1U));
 
-    AXK_LOGI("[ui] card modal CH%u %s fields=%u current=%s",
-             (unsigned)(idx + 1U), (ready != 0U) ? slot->name : "N/C",
-             (ready != 0U) ? (unsigned)slot->manifest.field_cnt : 0U, cur);
+    AXK_LOGI("[ui] card modal CH%u title=%s v=%s%s sub=[%s] age=[%s] range=%d wc=%u/%u cur=%s",
+             (unsigned)(idx + 1U), titlebuf, vbuf, ubuf, sub1, agebuf,
+             (int)slot->has_range, (unsigned)slot->has_working_current,
+             (unsigned)slot->working_current, cur);
 }
 
 static void axk_home_card_click_cb(lv_event_t *e)
@@ -1730,6 +1793,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             axk_backlight_wake();
             AXK_LOGI("[ui] device inserted: mask=0x%02x text=%s", (unsigned)new_bits,
                      s_ins_hint_text);
+            (void)axk_ch_ddcp_start();   /* 新设备接入：触发一次握手扫描 */
             diff = 1U;
         }
 
@@ -1838,6 +1902,18 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             AXK_LOGI("[ui] home ports ready=%u ok=%d mask=0x%02x over=0x%02x health=0x%02x warn=0x%02x",
                      (unsigned)ready, (int)ddcp_ok, (unsigned)mask, (unsigned)over_mask,
                      (unsigned)health, (unsigned)warn_mask);
+        }
+    }
+
+    if ((s_card_modal != NULL) && (s_card_modal_wait != 0U)) {
+        const axk_ch_slot_t *ms = axk_ch_ddcp_slot((uint8_t)s_card_modal_idx);
+        uint32_t mseq = (ms != NULL) ? ms->seq : 0U;
+
+        if (mseq != s_card_modal_seq) {
+            s_card_modal_wait = 0U;
+            lv_obj_delete(s_card_modal);
+            s_card_modal = NULL;
+            axk_home_card_modal_open(s_card_modal_idx);
         }
     }
 
