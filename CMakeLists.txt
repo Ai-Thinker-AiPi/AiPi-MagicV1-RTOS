@@ -109,7 +109,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/power/axk_power_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/diag/axk_diag_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ddcp_app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ch1_ddcp.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ch_ddcp.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cli.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/link/axk_link_app.c

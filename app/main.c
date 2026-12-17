@@ -42,7 +42,7 @@
 #include "axk_ui.h"
 #include "axk_touch_cst820.h"
 #include "axk_ch9438.h"
-#include "axk_ch1_ddcp.h"
+#include "axk_ch_ddcp.h"
 #include "axk_wifi.h"
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
@@ -310,9 +310,7 @@ static void axk_ch9438_try_init(void)
     if (s_axk_ch9438_inited != 0U) {
         return;
     }
-    if ((axk_ddcp_app_power_insert_mask() == 0U) && (s_axk_ch9438_force == 0U)) {
-        return;
-    }
+    /* 不再按 Power 在位门控：没有负载也要先把 CH1~CH6 六路串口调通 */
     if (axk_ch9438_init() != 0) {
         AXK_LOGE("[ch9438] init failed (triggered by power insert)");
         return;
@@ -321,17 +319,18 @@ static void axk_ch9438_try_init(void)
     if (axk_ch9438_version(&ver) == 0) {
         AXK_LOGI("[ch9438] ver %02x%02x (check %02x)", (unsigned)ver.ver1, (unsigned)ver.ver0,
                  (unsigned)ver.check);
-        (void)axk_ch9438_uart_pins_enable(0U);
-        (void)axk_ch9438_uart_config(0U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
-        (void)axk_ch9438_uart_pins_enable(1U);
-        (void)axk_ch9438_uart_config(1U, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
-        AXK_LOGI("[ch9438] uart0/uart1 configured 115200 8N1 (power insert)");
+        /* CH1..CH6 ↔ CH9438 UART0..UART5：六路全部打开 IO 并配 115200 8N1 */
+        for (uint8_t p = 0U; p < AXK_CH_DDCP_NUM; p++) {
+            (void)axk_ch9438_uart_pins_enable(p);
+            (void)axk_ch9438_uart_config(p, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+        }
+        AXK_LOGI("[ch9438] uart0..uart5 (CH1..CH6) configured 115200 8N1");
     } else {
         AXK_LOGW("[ch9438] no valid version (chip absent or SPI issue)");
         axk_ch9438_debug_dump();
     }
     (void)axk_ch9438_cli_start();
-    (void)axk_ch1_ddcp_start();
+    (void)axk_ch_ddcp_start();
 }
 
 /**

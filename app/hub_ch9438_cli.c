@@ -25,7 +25,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
-#include "axk_ch1_ddcp.h"
+#include "axk_ch_ddcp.h"
 
 /** @brief 空闲多久进入低功耗 */
 #define AXK_CH9438_IDLE_MS 10000U
@@ -66,12 +66,10 @@ static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
     }
     s_axk_mon_total += len;
     s_axk_mon_ports |= (1U << port);
-    if (port == 0U) {
-        axk_ch1_ddcp_feed(data, len);   /* CH1 的 DDCP 客户端（标准 transport） */
-    }
+    axk_ch_ddcp_feed(port, data, len); /* CH1~CH6：当前活跃通道的 DDCP transport */
 
     hex[0] = '\0';
-    if (port == 0U) {
+    {
         uint32_t hn = 0U;
 
         for (uint32_t i = 0U; (i < len) && (i < AXK_CH9438_MON_LOG_MAX); i++) {
@@ -83,10 +81,9 @@ static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
             hn += (uint32_t)w;
         }
     }
-    AXK_LOGI("[ch9438] rx uart%u +%u bytes (uart0=%u uart1=%u)%s%s",
+    AXK_LOGI("[ch9438] rx uart%u +%u bytes (uart rx=%u) hex=%s",
              (unsigned)port, (unsigned)len,
-             (unsigned)axk_ch9438_rx_bytes(0U), (unsigned)axk_ch9438_rx_bytes(1U),
-             (port == 0U) ? " hex=" : "", (port == 0U) ? hex : "");
+             (unsigned)axk_ch9438_rx_bytes(port), hex);
 }
 
 static volatile bool s_ch_auto;
@@ -191,7 +188,7 @@ extern void axk_ch9438_request_init(void);
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | chscan | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
         return 0;
     }
 
@@ -204,6 +201,12 @@ static int cmd_ch9438(int argc, char **argv)
 
     if (axk_ch9438_is_ready() == 0U) {
         AXK_LOGW("ch9438 未初始化（Power 未汇报设备接入时不会访问 CH9438），先等接入或稍后重试");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "chscan") == 0) {
+        (void)axk_ch_ddcp_start();
+        AXK_LOGI("ch9438 chscan: CH1..CH6 DDCP handshake requested");
         return 0;
     }
 
@@ -570,7 +573,7 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | chscan | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
     return 0;
 }
 
@@ -589,11 +592,15 @@ int32_t axk_ch9438_cli_start(void)
     /* CH1 = UART0（Hub 网表：5V_CH1/USB5 ↔ TX0/RX0）。打开接收中断做只读监视：
      * 收到数据只进环形缓冲并打日志，不回写插件，也不干扰 DDCP 的 UART2。 */
     if (axk_ch9438_rx_start(axk_ch9438_mon_cb) == 0) {
-        if (axk_ch9438_rx_enable(0U, true) == 0) {
-            AXK_LOGI("[ch9438] rx monitor started on uart0 (CH1)");
-        } else {
-            AXK_LOGW("[ch9438] rx monitor: uart0 rx enable failed");
+        uint32_t ok = 0U;
+
+        for (uint8_t p = 0U; p < AXK_CH_DDCP_NUM; p++) {
+            if (axk_ch9438_rx_enable(p, true) == 0) {
+                ok++;
+            }
         }
+        AXK_LOGI("[ch9438] rx monitor started on uart0..5 (CH1..CH6) ok=%u",
+                 (unsigned)ok);
     } else {
         AXK_LOGW("[ch9438] rx monitor: rx_start failed");
     }
