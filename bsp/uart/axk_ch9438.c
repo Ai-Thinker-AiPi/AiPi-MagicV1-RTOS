@@ -455,6 +455,26 @@ int32_t axk_ch9438_uart_config(uint8_t port, uint32_t baud, uint8_t data_bits, a
     return 0;
 }
 
+int32_t axk_ch9438_uart_soft_reset(uint8_t port)
+{
+    uint8_t lcr = 0U;
+    uint8_t ier = 0U;
+
+    if (port >= AXK_CH9438_PORTS) {
+        return -1;
+    }
+    /* IER 的 bit7 = RESET（写 1 软复位，自动清 0）；DLAB 必须为 0 才写得到 IER */
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR), &lcr);
+    if ((lcr & 0x80U) != 0U) {
+        (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR),
+                                   (uint8_t)(lcr & 0x7FU));
+    }
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IER), 0x80U);
+    bflb_mtimer_delay_ms(2U);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IER), &ier);
+    return (ier == 0U) ? 0 : -1;
+}
+
 int32_t axk_ch9438_uart_write(uint8_t port, const uint8_t *data, uint32_t len)
 {
     if ((port >= AXK_CH9438_PORTS) || (data == NULL)) {

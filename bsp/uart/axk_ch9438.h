@@ -120,6 +120,15 @@ int32_t axk_ch9438_uart_config(uint8_t port, uint32_t baud, uint8_t data_bits, a
                                uint8_t stop_bits);
 
 /**
+ * @brief 软复位单路串口（手册：IER bit7 RESET 写 1，自动清零；复位 FIFO/TSR/RSR/IER/LCR/MCR）
+ *
+ * @param[in] port 串口号 0..7
+ * @return int32_t 0 = 复位后 IER 已回 0；-1 = 参数非法或复位后 IER 仍非 0
+ * @note 复位后 LCR=0（5 位/停止位等默认），必须重新 uart_config + rx_enable。
+ */
+int32_t axk_ch9438_uart_soft_reset(uint8_t port);
+
+/**
  * @brief 发送数据（写 THR）
  *
  * @param[in] port 串口号

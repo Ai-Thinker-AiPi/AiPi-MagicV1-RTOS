@@ -1665,6 +1665,18 @@ static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, ch
     double scale = 1.0;
     int prec;
 
+    /* enum 字段：value 是 options 的下标（如 0=无人 1=有人） */
+    if (f->options_count > 0U) {
+        int16_t v = slot->value[fi];
+
+        if ((v >= 0) && (v < (int16_t)f->options_count)) {
+            (void)snprintf(out, n, "%s", f->options[v]);
+        } else {
+            (void)snprintf(out, n, "?");
+        }
+        return;
+    }
+
     if (f->scale[0] != '\0') {
         scale = strtod(f->scale, NULL);
         if (scale == 0.0) {

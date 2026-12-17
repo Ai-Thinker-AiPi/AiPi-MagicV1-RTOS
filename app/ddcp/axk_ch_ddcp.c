@@ -85,6 +85,18 @@ static int32_t axk_ch_ddcp_tx(void *ctx, const uint8_t *buf, uint16_t len)
     }
     n = axk_ch9438_uart_write(port, buf, (uint32_t)len);
     if (n != (int32_t)len) {
+        /* UART 发送器 THRE 卡死（LSR=0x00）的软件恢复：手册 IER bit7 RESET 软复位该串口，
+         * 然后按开机同样的参数重配 + rx_enable，再重试一次本次发送 */
+        if (axk_ch9438_uart_soft_reset(port) == 0) {
+            (void)axk_ch9438_uart_pins_enable(port);
+            (void)axk_ch9438_uart_config(port, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+            (void)axk_ch9438_rx_enable(port, true);
+            n = axk_ch9438_uart_write(port, buf, (uint32_t)len);
+            AXK_LOGI("[chddcp] uart%u tx stuck -> soft reset + retry %d/%u", (unsigned)port,
+                     (int)n, (unsigned)len);
+        }
+    }
+    if (n != (int32_t)len) {
         AXK_LOGW("[chddcp] ch%u tx short: %d/%u", (unsigned)(port + 1U), (int)n, (unsigned)len);
         return (n < 0) ? -1 : n;
     }
@@ -201,6 +213,21 @@ static void axk_ch_ddcp_task(void *arg)
                          slot->manifest.card, slot->manifest.title,
                          (unsigned)slot->manifest.field_cnt);
                 for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
+                    const axk_ddcp_manifest_field_t *ff = &slot->manifest.fields[fi];
+
+                    AXK_LOGI("[chddcp] ch%u f%u key=%s name=%s unit=%s scale=%s dc=%s opts=%u [%s|%s|%s|%s] sum=%u/%u prec=%u/%u cap=%u arg=%d",
+                             (unsigned)(ch + 1U), (unsigned)fi, ff->key, ff->name,
+                             ff->unit_of_measurement, ff->scale, ff->device_class,
+                             (unsigned)ff->options_count,
+                             (ff->options_count > 0U) ? ff->options[0] : "",
+                             (ff->options_count > 1U) ? ff->options[1] : "",
+                             (ff->options_count > 2U) ? ff->options[2] : "",
+                             (ff->options_count > 3U) ? ff->options[3] : "",
+                             (unsigned)ff->has_summary, (unsigned)ff->summary,
+                             (unsigned)ff->has_precision, (unsigned)ff->precision,
+                             (unsigned)ff->cap, (int)ff->arg);
+                }
+                for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
                     axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
 
                     if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
@@ -213,6 +240,11 @@ static void axk_ch_ddcp_task(void *arg)
                                                 AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
                         slot->value[fi] = out16;
                         slot->value_valid |= (uint8_t)(1U << fi);
+                    } else {
+                        AXK_LOGW("[chddcp] ch%u f%u (%s) call fail ret=%d err=%d", (unsigned)(ch + 1U),
+                                 (unsigned)fi, f->key,
+                                 (int)axk_ddcp_transport_last_reason(&s_tp[ch]),
+                                 (int)axk_ddcp_transport_error_code(&s_tp[ch]));
                     }
                 }
                 AXK_LOGI("[chddcp] ch%u manifest value mask=0x%02x", (unsigned)(ch + 1U),
@@ -318,16 +350,15 @@ static void axk_ch_ddcp_poll_values(void)
         if (ok_any != 0U) {
             slot->updated_ms = bflb_mtimer_get_time_ms();
             slot->fail_cnt = 0U;
-        } else if (slot->fail_cnt < 3U) {
+        } else {
             slot->fail_cnt++;
         }
-        if (slot->fail_cnt >= 3U) {
-            slot->state = AXK_CH_DDCP_SLOT_EMPTY;   /* 连续失败：掉线，等下一次扫描/重插 */
-            AXK_LOGW("[chddcp] ch%u poll failed x3 -> EMPTY", (unsigned)(ch + 1U));
-        }
+        /* 插拔判定只听 Power 的 notification/event；tools/call 失败不清 READY 状态
+         * （例如雷达这类插件 tools/call 读不到值时仍应保持 READY，值显示 --） */
         slot->seq++;
-        AXK_LOGI("[chddcp] poll ch%u mask=0x%02x ok=%u", (unsigned)(ch + 1U),
-                 (unsigned)valid, (unsigned)ok_any);
+        if ((ok_any == 0U) && (slot->fail_cnt == 1U)) {
+            AXK_LOGW("[chddcp] ch%u poll tools/call all fail (keep READY)", (unsigned)(ch + 1U));
+        }
         s_active_port = AXK_CH_DDCP_NONE;
     }
 }

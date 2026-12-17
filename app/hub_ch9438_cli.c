@@ -209,6 +209,27 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
+    if ((strcmp(argv[1], "ureset") == 0) && (argc >= 3)) {
+        int32_t port = atoi(argv[2]);
+        axk_ch9438_uart_state_t st;
+
+        if ((port < 0) || (port >= (int32_t)AXK_CH9438_PORTS)) {
+            AXK_LOGW("ch9438 ureset <port 0..7>");
+            return 0;
+        }
+        AXK_LOGI("ch9438 ureset uart%d -> ret=%d", (int)port,
+                 (int)axk_ch9438_uart_soft_reset((uint8_t)port));
+        (void)axk_ch9438_uart_pins_enable((uint8_t)port);
+        (void)axk_ch9438_uart_config((uint8_t)port, 115200U, 8U, AXK_CH9438_PARITY_NONE, 1U);
+        (void)axk_ch9438_rx_enable((uint8_t)port, true);
+        if (axk_ch9438_uart_get_state((uint8_t)port, &st) == 0) {
+            AXK_LOGI("ch9438 ureset uart%d: LCR=0x%02x IER=0x%02x LSR=0x%02x IIR=0x%02x",
+                     (int)port, (unsigned)st.lcr, (unsigned)st.ier, (unsigned)st.lsr,
+                     (unsigned)st.iir);
+        }
+        return 0;
+    }
+
     if (strcmp(argv[1], "uart") == 0) {
         uint32_t port = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 0U;
         axk_ch9438_uart_state_t st;
