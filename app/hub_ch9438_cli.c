@@ -186,10 +186,19 @@ static void axk_ch9438_lp_task(void *arg)
  * @param[in] argv 参数
  * @return int 0
  */
+extern void axk_ch9438_request_init(void);
+
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | irqtest | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "init") == 0) {
+        /* 绕过 Power 在位门控强制初始化：CH1 不在位时也能验证 CH9438 自身（TX 自测） */
+        AXK_LOGI("ch9438 init requested by CLI");
+        axk_ch9438_request_init();
         return 0;
     }
 
@@ -225,6 +234,66 @@ static int cmd_ch9438(int argc, char **argv)
                  ((st.lsr & 0x08U) != 0U) ? " FE(帧错)" : "",
                  ((st.lsr & 0x10U) != 0U) ? " BI(break)" : "",
                  ((st.lsr & 0x60U) == 0x60U) ? " THRE+TEMT(发送空闲)" : "");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "txtest") == 0) {
+        static const uint8_t msg[] = "CH9438-TX-TEST-0123456789abcdefghijklmnopqrstuvwxyz\r\n";
+        const uint32_t n = (uint32_t)(sizeof(msg) - 1U);
+        axk_ch9438_uart_state_t st;
+        uint16_t free_before = 0U;
+        uint16_t free_after = 0U;
+        uint64_t t0, t1, t2;
+        uint32_t raw;
+        uint32_t baud;
+        uint8_t lsr = 0U;
+        int32_t sent;
+
+        (void)axk_ch9438_uart_get_state(0U, &st);
+        raw = ((uint32_t)st.dlm << 8) | (uint32_t)st.dll;
+        baud = (raw != 0U) ? (192000000U / raw) : 0U;
+        (void)axk_ch9438_fifo_count(0U, true, &free_before);
+
+        t0 = bflb_mtimer_get_time_us();
+        sent = axk_ch9438_uart_write(0U, msg, n);
+        t1 = bflb_mtimer_get_time_us();
+        (void)axk_ch9438_fifo_count(0U, true, &free_after);
+
+        /* 等发送完全空（TEMT=0x40，THR+TSR 均空）；1 ms 轮询上限 200 ms */
+        t2 = t1;
+        for (uint32_t i = 0U; i < 200U; i++) {
+            (void)axk_ch9438_reg_read(0x05U, &lsr);
+            t2 = bflb_mtimer_get_time_us();
+            if ((lsr & 0x40U) != 0U) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1U));
+        }
+        /* SeaHi 的 WSL 分栏会把过长日志截断 → 拆成短行 */
+        AXK_LOGI("txtest sent %d/%u", (int)sent, (unsigned)n);
+        AXK_LOGI("txtest wr%lu temt%lu us", (unsigned long)(t1 - t0), (unsigned long)(t2 - t0));
+        AXK_LOGI("txtest raw%u baud%u", (unsigned)raw, (unsigned)baud);
+        AXK_LOGI("txtest free %u->%u lsr%02x", (unsigned)free_before, (unsigned)free_after, (unsigned)lsr);
+        AXK_LOGI("txtest exp%lu us",
+                 (unsigned long)((n * 10U * 1000000U + baud / 2U) / (baud != 0U ? baud : 1U)));
+        return 0;
+    }
+
+    if (strcmp(argv[1], "spitest") == 0) {
+        uint8_t v = 0U;
+        uint64_t t0, t1, t2;
+
+        t0 = bflb_mtimer_get_time_us();
+        for (uint32_t i = 0U; i < 200U; i++) {
+            (void)axk_ch9438_reg_read(0x05U, &v);   /* 读 LSR（无副作用） */
+        }
+        t1 = bflb_mtimer_get_time_us();
+        for (uint32_t i = 0U; i < 200U; i++) {
+            (void)axk_ch9438_reg_write(0x07U, (uint8_t)i); /* SCR：用户寄存器，无副作用 */
+        }
+        t2 = bflb_mtimer_get_time_us();
+        AXK_LOGI("spitest rd200 %lu us", (unsigned long)(t1 - t0));
+        AXK_LOGI("spitest wr200 %lu us", (unsigned long)(t2 - t1));
         return 0;
     }
 
@@ -501,11 +570,11 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | irqtest | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|baud|probe|irqtest|sleep|lp|alllp|auto");
+SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|baud|probe|txtest|irqtest|sleep|lp|alllp|auto");
 
 int32_t axk_ch9438_cli_start(void)
 {

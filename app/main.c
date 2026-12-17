@@ -67,6 +67,8 @@ static volatile uint8_t s_axk_display_started;
 static volatile uint8_t s_axk_display_done;
 /** @brief CH9438 是否已按 Power 的在位汇报完成初始化 */
 static volatile uint8_t s_axk_ch9438_inited;
+/** @brief CLI 请求强制初始化 CH9438（CH1 不在位也能做 TX 自测） */
+static volatile uint8_t s_axk_ch9438_force;
 
 extern int axk_osal_selftest_run(void);
 
@@ -284,6 +286,17 @@ static void axk_display_early_sysinit(const void *arg)
 SYSINIT(axk_display_first, SI_SUB_EVENTS, SI_ORDER_LAST, axk_display_early_sysinit, NULL);
 
 /**
+ * @brief CLI 强制 CH9438 初始化入口（不依赖 Power 在位汇报）
+ *
+ * @return void
+ * @note 用于 CH1 不在位时验证 CH9438 芯片自身（如 TX 自测）：主循环下一轮 try_init 执行。
+ */
+void axk_ch9438_request_init(void)
+{
+    s_axk_ch9438_force = 1U;
+}
+
+/**
  * @brief 按 Power 的在位汇报懒初始化 CH9438
  *
  * @return void
@@ -297,7 +310,7 @@ static void axk_ch9438_try_init(void)
     if (s_axk_ch9438_inited != 0U) {
         return;
     }
-    if (axk_ddcp_app_power_insert_mask() == 0U) {
+    if ((axk_ddcp_app_power_insert_mask() == 0U) && (s_axk_ch9438_force == 0U)) {
         return;
     }
     if (axk_ch9438_init() != 0) {
