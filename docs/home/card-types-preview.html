@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MagicV1 插件卡片类型预览 · 460×460</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin:0; padding:0; background:#141414; }
+  body { font-family:"Noto Sans SC","Microsoft YaHei",sans-serif; color:#ddd; padding:26px 0 40px; }
+  h1 { text-align:center; font-size:22px; font-weight:500; margin:0 0 6px; }
+  .sub { text-align:center; color:#888; font-size:14px; margin:0 0 22px; }
+  .wrap { display:flex; flex-wrap:wrap; justify-content:center; gap:30px 26px; }
+  .panel { width:460px; }
+  .cap { font-size:14px; color:#9a9a9a; margin:0 0 8px 6px; letter-spacing:.4px; }
+  .cap b { color:#ddd; font-weight:500; }
+
+  .stage { position:relative; width:460px; height:460px; background:#050505; border-radius:22px; overflow:hidden; }
+  .stage .bgtitle { position:absolute; left:24px; top:16px; font-size:16px; color:#757475; letter-spacing:1px; }
+  .stage .clock { position:absolute; left:0; top:8px; width:460px; text-align:center; color:#FEFEFE;
+                  font-size:44px; font-weight:300; letter-spacing:2px; }
+  .stage .date { position:absolute; left:0; top:56px; width:460px; text-align:center; color:#757475; font-size:13px; }
+  .stage.home .clock { top:2px; font-size:38px; }
+  .stage.home .date { top:42px; font-size:12px; }
+
+  .cards { position:absolute; left:11px; top:66px; width:438px; display:grid;
+           grid-template-columns:213px 213px; column-gap:12px; row-gap:8px; }
+  .card { position:relative; height:101px; border-radius:10px; background:#0B0B0B;
+          border:1px solid #161616; padding:9px 13px 8px 17px; overflow:hidden; }
+  .card.empty { border:1px dashed #2b2b2b; background:#070707; }
+  .card .ct { display:flex; align-items:center; justify-content:space-between; height:22px; }
+  .ch { font-size:17px; color:#A8A7A7; letter-spacing:.5px; }
+  .nm { font-size:17px; color:#FEFEFE; max-width:170px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .nm.nc { color:#757475; }
+
+  .one { margin-top:4px; }
+  .lab { font-size:13px; color:#A8A7A7; letter-spacing:.5px; height:16px; line-height:16px; }
+  .big { display:flex; align-items:baseline; gap:5px; margin-top:1px; }
+  .val { font-size:42px; line-height:44px; font-weight:300; color:#FEFEFE; letter-spacing:.5px; }
+  .unit { font-size:17px; color:#B0AFAF; }
+  .two { display:flex; margin-top:3px; }
+  .two .cell { flex:1; min-width:0; }
+  .two .cell + .cell { border-left:1px solid #1B1A1A; padding-left:14px; }
+  .two .val { font-size:36px; line-height:38px; }
+
+  .state { margin-top:12px; display:flex; align-items:center; gap:10px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#0C81EA; flex:none; }
+  .dot.off { background:transparent; border:2px solid #757475; }
+  .state .val { font-size:40px; }
+  .gen { margin-top:2px; }
+  .gen .ver { color:#A8A7A7; font-size:13px; }
+  .gen .raw { font-size:34px; color:#FEFEFE; font-weight:300; line-height:38px; }
+  .plus { margin-top:2px; font-size:12px; color:#757475; }
+
+  /* detail page */
+  .detail { padding:26px 26px 0; }
+  .dhead .dch { font-size:15px; color:#757475; letter-spacing:1px; }
+  .dhead .dname { font-size:30px; color:#FEFEFE; margin-top:2px; }
+  .dhead .dsub { font-size:14px; color:#8d8d8d; margin-top:4px; }
+  .dlist { margin-top:16px; border-top:1px solid #1B1A1A; }
+  .drow { display:flex; align-items:center; justify-content:space-between; padding:11px 0;
+          border-bottom:1px solid #1B1A1A; }
+  .drow .k { font-size:16px; color:#A8A7A7; }
+  .drow .k b { color:#FEFEFE; font-weight:500; }
+  .drow .v { font-size:24px; color:#FEFEFE; font-weight:300; }
+  .drow .v small { font-size:14px; color:#9a9a9a; margin-left:3px; }
+  .dnote { font-size:12px; color:#757475; margin-top:10px; }
+  .btns { display:flex; gap:12px; margin-top:16px; }
+  .btn { padding:10px 26px; border-radius:10px; font-size:18px; border:1px solid #2b2b2b; color:#9a9a9a; }
+  .btn.on { background:#0C81EA; border-color:#0C81EA; color:#fff; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; justify-content:center; margin-top:24px;
+            font-size:13px; color:#8d8d8d; }
+  .legend span b { color:#ccc; font-weight:500; }
+</style>
+</head>
+<body>
+<h1>MagicV1 主页 · 插件卡片类型预览</h1>
+<p class="sub">数据源：DDCP v1.6.3 manifest/get · card = HA platform · 字段值 = tools/call(cap,arg) × scale · 标签用 field.key（英文）</p>
+
+<div class="wrap">
+
+  <!-- ① 全部空槽 -->
+  <div class="panel">
+    <div class="cap"><b>① 全部空槽</b> · 无插件 → 右上角 N/C（灰），不显示数值/单位</div>
+    <div class="stage home">
+      <div class="clock">17:09</div>
+      <div class="date">12月17日 星期四</div>
+      <div class="cards">
+        <div class="card empty"><div class="ct"><span class="ch">CH1</span><span class="nm nc">N/C</span></div></div>
+        <div class="card empty"><div class="ct"><span class="ch">CH2</span><span class="nm nc">N/C</span></div></div>
+        <div class="card empty"><div class="ct"><span class="ch">CH3</span><span class="nm nc">N/C</span></div></div>
+        <div class="card empty"><div class="ct"><span class="ch">CH4</span><span class="nm nc">N/C</span></div></div>
+        <div class="card empty"><div class="ct"><span class="ch">CH5</span><span class="nm nc">N/C</span></div></div>
+        <div class="card empty"><div class="ct"><span class="ch">CH6</span><span class="nm nc">N/C</span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 混合示例 -->
+  <div class="panel">
+    <div class="cap"><b>② 混合示例</b> · CH1 双值 sensor；CH2 单值 sensor；CH3 binary_sensor；CH4 switch；CH5 generic；CH6 空槽 N/C</div>
+    <div class="stage home">
+      <div class="clock">17:09</div>
+      <div class="date">12月17日 星期四</div>
+      <div class="cards">
+        <div class="card">
+          <div class="ct"><span class="ch">CH1</span><span class="nm">aipi-aht20</span></div>
+          <div class="two">
+            <div class="cell"><div class="lab">T</div><div class="big"><span class="val">29.8</span><span class="unit">°C</span></div></div>
+            <div class="cell"><div class="lab">H</div><div class="big"><span class="val">39.4</span><span class="unit">%</span></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="ct"><span class="ch">CH2</span><span class="nm">aipi-ds18b20</span></div>
+          <div class="one"><div class="lab">T</div><div class="big"><span class="val">26.3</span><span class="unit">°C</span></div></div>
+        </div>
+        <div class="card">
+          <div class="ct"><span class="ch">CH3</span><span class="nm">aipi-pir</span></div>
+          <div class="state"><span class="dot"></span><span class="val">ON</span></div>
+        </div>
+        <div class="card">
+          <div class="ct"><span class="ch">CH4</span><span class="nm">aipi-relay</span></div>
+          <div class="one"><div class="lab">SW</div><div class="big"><span class="val">ON</span></div></div>
+        </div>
+        <div class="card">
+          <div class="ct"><span class="ch">CH5</span><span class="nm">aipi-foo</span></div>
+          <div class="gen"><div class="ver">v0.1.0 · 2 caps</div><div class="raw">--</div></div>
+        </div>
+        <div class="card empty"><div class="ct"><span class="ch">CH6</span><span class="nm nc">N/C</span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ CH1 sensor 详情 -->
+  <div class="panel">
+    <div class="cap"><b>③ 卡片详情 · sensor（CH1）</b> · 全字段；summary:false 的 S 只在这里</div>
+    <div class="stage detail">
+      <div class="dhead">
+        <div class="dch">CH1 · aipi-aht20</div>
+        <div class="dname">温湿度</div>
+        <div class="dsub">version 0.1.0 · manifest.card = sensor</div>
+      </div>
+      <div class="dlist">
+        <div class="drow"><span class="k"><b>T</b> · temperature</span><span class="v">29.8<small>°C</small></span></div>
+        <div class="drow"><span class="k"><b>H</b> · humidity</span><span class="v">39.4<small>%</small></span></div>
+        <div class="drow"><span class="k"><b>S</b> · status</span><span class="v">3</span></div>
+      </div>
+      <div class="dnote">cap 1.1 · read 0=T 1=H 2=S　·　summary 字段上卡面，其余只进详情</div>
+    </div>
+  </div>
+
+  <!-- ④ CH4 switch 详情 -->
+  <div class="panel">
+    <div class="cap"><b>④ 卡片详情 · switch（CH4）</b> · 操作只在详情页（tools/call）</div>
+    <div class="stage detail">
+      <div class="dhead">
+        <div class="dch">CH4 · aipi-relay</div>
+        <div class="dname">开关</div>
+        <div class="dsub">version 0.1.0 · manifest.card = switch</div>
+      </div>
+      <div class="dlist">
+        <div class="drow"><span class="k"><b>SW</b> · 当前值</span><span class="v">ON</span></div>
+      </div>
+      <div class="btns">
+        <div class="btn on">ON</div>
+        <div class="btn">OFF</div>
+      </div>
+      <div class="dnote">点 ON/OFF → tools/call(value=1/0) → 成功后刷新当前值；卡面本身只显示</div>
+    </div>
+  </div>
+
+</div>
+
+<div class="legend">
+  <span><b>N/C</b> 灰 #757475（未插入 / 未 READY）</span>
+  <span><b>插件名</b> 右上角 serverInfo.name</span>
+  <span><b>字段标签</b> field.key（T/H/S，英文）</span>
+  <span><b>单位</b> unit_of_measurement（°C / % / mA）</span>
+  <span><b>读数失败</b> 显示 --</span>
+</div>
+</body>
+</html>
