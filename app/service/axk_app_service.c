@@ -18,6 +18,10 @@
 
 #include "shell.h"
 
+#include "bflb_core.h"
+#include "bflb_flash.h"
+#include "partition.h"
+
 #include "axk/common/axk_errcode.h"
 #include "axk/common/axk_log.h"
 #include "axk/platform/axk_port.h"
@@ -1078,3 +1082,35 @@ static int cmd_m6(int argc, char **argv)
 }
 
 SHELL_CMD_EXPORT_ALIAS(cmd_m6, m6, "console/logdump 测试：run|log|status|con|selftest");
+
+/**
+ * @brief ptshow：打印当前生效的分区表（FW 地址/大小/active_index）
+ *
+ * @return int 0 = 成功；1 = 读分区表失败
+ */
+static int cmd_ptshow(int argc, char **argv)
+{
+    pt_table_stuff_config pt[2];
+    pt_table_id_type active;
+    uint32_t i;
+
+    (void)argc;
+    (void)argv;
+    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    active = pt_table_get_active_partition_need_lock(pt);
+    if (active == PT_TABLE_ID_INVALID) {
+        AXK_LOGI("[pt] invalid table");
+        return 1;
+    }
+    AXK_LOGI("[pt] active=%d cnt=%u", (int)active, (unsigned)pt[active].pt_table.entryCnt);
+    for (i = 0U; i < pt[active].pt_table.entryCnt; i++) {
+        pt_table_entry_config *e = &pt[active].pt_entries[i];
+
+        AXK_LOGI("[pt] %s a0=%x l0=%x a1=%x l1=%x idx=%u", (char *)e->name,
+                 (unsigned)e->start_address[0], (unsigned)e->max_len[0],
+                 (unsigned)e->start_address[1], (unsigned)e->max_len[1], (unsigned)e->active_index);
+    }
+    return 0;
+}
+
+SHELL_CMD_EXPORT_ALIAS(cmd_ptshow, ptshow, "打印当前分区表：地址/大小/active_index");
