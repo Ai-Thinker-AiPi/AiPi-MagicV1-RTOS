@@ -169,3 +169,63 @@ int32_t axk_ch_ddcp_start(void)
     }
     return AXK_OK;
 }
+
+/**
+ * @brief 对指定 CH 做一次 DDCP 握手并调用一个能力（tools/call）
+ *
+ * @param[in]  ch        逻辑通道号 0..5（0=CH1）
+ * @param[in]  plugin_id 插件编号
+ * @param[in]  cap_id    能力编号
+ * @param[in]  value     入参 value
+ * @param[out] out_value 返回值
+ * @return int32_t AXK_OK 成功；否则失败
+ */
+int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t value,
+                         int16_t *out_value)
+{
+    uint8_t port;
+    uint32_t cap_count = 0U;
+    uint32_t dropped = 0U;
+    const char *sname = NULL;
+    const char *sver = NULL;
+    int32_t ret;
+
+    if ((ch >= AXK_CH_DDCP_NUM) || (out_value == NULL) || (s_inited == 0U)) {
+        return AXK_ERROR;
+    }
+    /* 等正在跑的扫描结束，避免共用 transport 冲突 */
+    for (uint32_t i = 0U; (i < 200U) && (s_running != 0U); i++) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (s_running != 0U) {
+        AXK_LOGW("[chcall] scan still running");
+        return AXK_ERROR;
+    }
+    port = axk_ch9438_channel_port(ch);
+    if (port >= AXK_CH9438_PORTS) {
+        return AXK_ERROR;
+    }
+
+    s_active_port = port;
+    (void)axk_ddcp_transport_reset(&s_tp);
+    (void)memset(&s_reg, 0, sizeof(s_reg));
+    AXK_LOGI("[chcall] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
+    ret = axk_ddcp_transport_handshake(&s_tp, &s_reg, &cap_count, &dropped,
+                                        AXK_CH_DDCP_TIMEOUT_MS);
+    if (ret != AXK_OK) {
+        AXK_LOGW("[chcall] ch%u FAIL ret=%d reason=%d rx=%u", (unsigned)(ch + 1U), (int)ret,
+                 (int)axk_ddcp_transport_last_reason(&s_tp), (unsigned)s_rx_bytes[port]);
+        s_active_port = AXK_CH_DDCP_NONE;
+        return ret;
+    }
+    (void)axk_ddcp_transport_server_info(&s_tp, &sname, &sver);
+    AXK_LOGI("[chcall] ch%u READY server=%s/%s caps=%u", (unsigned)(ch + 1U),
+             (sname != NULL) ? sname : "?", (sver != NULL) ? sver : "?", (unsigned)cap_count);
+
+    *out_value = 0;
+    ret = axk_ddcp_transport_call(&s_tp, plugin_id, cap_id, value, out_value, 500U);
+    AXK_LOGI("[chcall] ch%u call %u.%u v=%d ret=%d out=%d", (unsigned)(ch + 1U),
+             (unsigned)plugin_id, (unsigned)cap_id, (int)value, (int)ret, (int)(*out_value));
+    s_active_port = AXK_CH_DDCP_NONE;
+    return ret;
+}

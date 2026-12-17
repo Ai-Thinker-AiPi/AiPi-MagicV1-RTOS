@@ -189,7 +189,7 @@ extern void axk_ch9438_request_init(void);
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | chscan | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | chscan | chread <CH> <plugin> <cap> [val] | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
         return 0;
     }
 
@@ -208,6 +208,23 @@ static int cmd_ch9438(int argc, char **argv)
     if (strcmp(argv[1], "chscan") == 0) {
         (void)axk_ch_ddcp_start();
         AXK_LOGI("ch9438 chscan: CH1..CH6 DDCP handshake requested");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "chread") == 0 && argc >= 5) {
+        uint32_t ch = (uint32_t)atoi(argv[2]);
+        int16_t val = (int16_t)((argc >= 6) ? atoi(argv[5]) : 0);
+        int16_t out = 0;
+        int32_t ret;
+
+        if ((ch < 1U) || (ch > AXK_CH_DDCP_NUM)) {
+            AXK_LOGW("ch9438 chread <CH1..CH6> <plugin> <cap> [value]");
+            return 0;
+        }
+        ret = axk_ch_ddcp_call((uint8_t)(ch - 1U), (uint8_t)atoi(argv[3]),
+                               (uint8_t)atoi(argv[4]), val, &out);
+        AXK_LOGI("ch9438 chread CH%u %s.%s v=%d -> ret=%d out=%d", (unsigned)ch, argv[3],
+                 argv[4], (int)val, (int)ret, (int)out);
         return 0;
     }
 
@@ -579,7 +596,7 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | chscan | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | baud <p> <rate> | probe | chscan | chread <CH> <plugin> <cap> [val] | txtest | spitest | irqtest | init | sleep | recover | lp | alllp | auto");
     return 0;
 }
 

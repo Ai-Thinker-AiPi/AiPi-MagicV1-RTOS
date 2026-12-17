@@ -32,4 +32,18 @@ int32_t axk_ch_ddcp_start(void);
  */
 void axk_ch_ddcp_feed(uint8_t port, const uint8_t *data, uint32_t len);
 
+/**
+ * @brief 对指定 CH 做一次 DDCP 握手并调用一个能力（tools/call）
+ *
+ * @param[in]  ch        逻辑通道号 0..5（0=CH1）
+ * @param[in]  plugin_id 插件编号（如 aipi-aht20 的 2）
+ * @param[in]  cap_id    能力编号（如 1 = read）
+ * @param[in]  value     入参 value（int16）
+ * @param[out] out_value 返回值
+ * @return int32_t AXK_OK 成功；否则握手/调用失败（AXK_ERROR）
+ * @note 与扫描任务共用 transport，会等扫描结束；调用期间只有该通道的 RX 进 transport。
+ */
+int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t value,
+                         int16_t *out_value);
+
 #endif /* AXK_CH_DDCP_H */
