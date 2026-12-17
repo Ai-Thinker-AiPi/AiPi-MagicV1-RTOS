@@ -1117,11 +1117,7 @@ static void axk_home_card_modal_open(uint32_t idx)
         uint32_t now = bflb_mtimer_get_time_ms();
         uint32_t age = (now > slot->updated_ms) ? ((now - slot->updated_ms) / 1000U) : 0U;
 
-        if (age <= 1U) {
-            (void)snprintf(agebuf, sizeof(agebuf), "刚刚更新");
-        } else {
-            (void)snprintf(agebuf, sizeof(agebuf), "%u 秒前更新", (unsigned)age);
-        }
+        (void)snprintf(agebuf, sizeof(agebuf), "%u 秒前更新", (unsigned)age);
     }
     if (agebuf[0] != '\0') {
         lv_obj_t *al = axk_home_label(panel, agebuf, 0x7D8590U, &axk_home_font16, 0, 104);
