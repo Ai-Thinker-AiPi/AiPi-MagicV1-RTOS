@@ -111,15 +111,6 @@ static const uint8_t s_dot_w[6] = {16, 16, 16, 16, 15, 15};
 static const uint8_t s_dot_h[6] = {16, 16, 16, 15, 16, 15};
 static const uint8_t s_status_rel_x[6] = {38, 38, 39, 38, 38, 38};
 static const uint8_t s_status_rel_y[6] = {79, 78, 75, 73, 77, 77};
-static const uint8_t s_bar_rel_y[6] = {84, 84, 81, 81, 84, 84};
-static const int16_t s_bar_rel_x[6][3] = {
-    {127, 154, 181}, {126, 154, 181}, {126, 153, 180},
-    {123, 151, 178}, {122, 150, 178}, {123, 151, 178}
-};
-static const uint8_t s_bar_w[6][3] = {
-    {22, 23, 23}, {23, 22, 23}, {22, 23, 23},
-    {22, 22, 23}, {22, 23, 23}, {22, 22, 23}
-};
 static lv_obj_t *s_home_screen;
 static lv_obj_t *s_decor;
 static lv_obj_t *s_wifi_modal;
@@ -144,14 +135,11 @@ static lv_obj_t *s_card_accent[6];
 static lv_obj_t *s_card_name[6];
 static lv_obj_t *s_card_value[6];
 static lv_obj_t *s_card_unit[6];
-/** @brief 双值 sensor 的两列：key / value / unit（summary 字段 >= 2 时用） */
-static lv_obj_t *s_card_dk[6][2];
-static lv_obj_t *s_card_dv[6][2];
-static lv_obj_t *s_card_du[6][2];
+/** @brief 次参数标签（summary 字段 >= 2 时显示在卡片右下角，原三段横杆的位置） */
+static lv_obj_t *s_card_sec[6];
 static lv_obj_t *s_card_badge[6];
 static lv_obj_t *s_card_dot[6];
 static lv_obj_t *s_card_status[6];
-static lv_obj_t *s_card_bar[6][3];
 static uint8_t s_card_state[6];
 /** @brief 卡片大读数当前文本（安培字符串；避免重复刷同一文本） */
 static char s_card_value_text[6][12];
@@ -1375,34 +1363,28 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
     lv_obj_t *dot = s_card_dot[idx];
     uint32_t accent;
     const char *text;
-    uint32_t barcolor;
     uint32_t namecolor;
 
     s_card_state[idx] = state;
     if (state == AXK_HOME_PORT_NORMAL) {
         text = "正常";
         accent = AXK_HOME_COLOR_ACCENT;
-        barcolor = AXK_HOME_COLOR_ACCENT;
         namecolor = AXK_HOME_COLOR_TEXT;
     } else if (state == AXK_HOME_PORT_STANDBY) {
         text = "无设备";
         accent = AXK_HOME_COLOR_GRAY;
-        barcolor = AXK_HOME_COLOR_TILE;
         namecolor = AXK_HOME_COLOR_DIM2;
     } else if (state == AXK_HOME_PORT_ABNORMAL) {
         text = "故障";
         accent = AXK_HOME_COLOR_DANGER;
-        barcolor = AXK_HOME_COLOR_DANGER;
         namecolor = AXK_HOME_COLOR_TEXT;
     } else if (state == AXK_HOME_PORT_WARNING) {
         text = "偏高";
         accent = AXK_HOME_COLOR_WARN;
-        barcolor = AXK_HOME_COLOR_WARN;
         namecolor = AXK_HOME_COLOR_TEXT;
     } else {
         text = "未知";
         accent = AXK_HOME_COLOR_UNKNOWN;
-        barcolor = AXK_HOME_COLOR_UNKNOWN;
         namecolor = AXK_HOME_COLOR_UNKNOWN;
     }
 
@@ -1459,10 +1441,6 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
         lv_obj_set_style_border_width(dot, 0, 0);
     }
 
-    for (uint32_t b = 0; b < 3U; b++) {
-        lv_obj_set_style_bg_color(s_card_bar[idx][b], lv_color_hex(barcolor), 0);
-    }
-
     /* 异常/警告改用参考图的组合样式（图标+文字位图），隐藏原来的圆点与文字标签 */
     if ((state == AXK_HOME_PORT_ABNORMAL) || (state == AXK_HOME_PORT_WARNING)) {
         lv_image_set_src(s_card_badge[idx], (state == AXK_HOME_PORT_ABNORMAL)
@@ -1508,16 +1486,6 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
                                        s_value_rel_x[idx], s_value_rel_y[idx]);
     s_card_unit[idx] = axk_home_label(card, AXK_HOME_PORT_UNIT, AXK_HOME_COLOR_TEXT, &axk_home_unit24,
                                       s_unit_rel_x[idx], s_unit_rel_y[idx]);
-    for (b = 0U; b < 2U; b++) {
-        int32_t dx = 20 + (int32_t)b * 92;
-
-        s_card_dk[idx][b] = axk_home_label(card, "", AXK_HOME_COLOR_DIM, &axk_home_font16, dx, 29);
-        s_card_dv[idx][b] = axk_home_label(card, "", AXK_HOME_COLOR_TEXT, &axk_home_font20, dx, 45);
-        s_card_du[idx][b] = axk_home_label(card, "", AXK_HOME_COLOR_TEXT, &axk_home_unit24, dx + 46, 42);
-        lv_obj_add_flag(s_card_dk[idx][b], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_card_dv[idx][b], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_card_du[idx][b], LV_OBJ_FLAG_HIDDEN);
-    }
 
     s_card_dot[idx] = axk_home_box(card, s_dot_rel_x[idx], s_dot_rel_y[idx], s_dot_w[idx], s_dot_h[idx],
                                    LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -1527,10 +1495,11 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
     s_card_badge[idx] = axk_home_pic(card, &axk_home_icon_fault, s_dot_rel_x[idx], s_dot_rel_y[idx] + 1);
     lv_obj_add_flag(s_card_badge[idx], LV_OBJ_FLAG_HIDDEN);
 
-    for (b = 0; b < 3U; b++) {
-        s_card_bar[idx][b] = axk_home_box(card, s_bar_rel_x[idx][b], s_bar_rel_y[idx], s_bar_w[idx][b], 8, 2,
-                                          AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    }
+    /* 次参数：卡片右下角（原三段横杆的位置），summary 字段 >= 2 时显示 */
+    s_card_sec[idx] = axk_home_label(card, "", AXK_HOME_COLOR_DIM, &axk_home_font16, 0, 0);
+    lv_obj_align(s_card_sec[idx], LV_ALIGN_TOP_RIGHT, -10, 76);
+    lv_obj_add_flag(s_card_sec[idx], LV_OBJ_FLAG_HIDDEN);
+
     s_card_state[idx] = AXK_HOME_PORT_UNKNOWN;
 }
 
@@ -1774,7 +1743,6 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             char logval[48];
             uint8_t name_changed;
             uint8_t value_changed;
-            uint8_t dual;
             uint32_t sf[2] = {0U, 0U};
             uint32_t sfc = 0U;
             uint32_t j;
@@ -1792,7 +1760,6 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                     }
                 }
             }
-            dual = ((ready != 0U) && (sfc >= 2U)) ? 1U : 0U;
 
             /* 卡面名称：无设备/未 READY → N/C；READY → 实际插件名 serverInfo.name */
             if ((ready != 0U) && (nm[0] == '\0')) {
@@ -1809,63 +1776,18 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
             vb[0] = '\0';
             logval[0] = '\0';
-            if (dual != 0U) {
-                /* 双值：两列（key / value / unit），隐藏单值大字 */
-                lv_obj_add_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
-                lv_obj_add_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
-                for (j = 0U; j < 2U; j++) {
-                    const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[sf[j]];
-                    char tv[16];
-                    const char *tu = "";
+            {
+                int32_t fi = ((ready != 0U) && (sfc >= 1U)) ? (int32_t)sf[0] : -1;
 
-                    (void)snprintf(tv, sizeof(tv), "--");
-                    if (((slot->value_valid >> (uint32_t)sf[j]) & 1U) != 0U) {
-                        axk_home_plugin_fmt_value(slot, sf[j], tv, sizeof(tv));
-                        tu = f->unit_of_measurement;
-                    }
-                    axk_home_label_set_if_changed(s_card_dk[i][j], f->key);
-                    axk_home_label_set_if_changed(s_card_dv[i][j], tv);
-                    axk_home_label_set_if_changed(s_card_du[i][j], tu);
-                    lv_obj_remove_flag(s_card_dk[i][j], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_remove_flag(s_card_dv[i][j], LV_OBJ_FLAG_HIDDEN);
-                    if (tu[0] != '\0') {
-                        lv_obj_remove_flag(s_card_du[i][j], LV_OBJ_FLAG_HIDDEN);
-                    } else {
-                        lv_obj_add_flag(s_card_du[i][j], LV_OBJ_FLAG_HIDDEN);
-                    }
-                    if (j == 0U) {
-                        (void)snprintf(logval, sizeof(logval), "%s=%s%s", f->key, tv, tu);
-                    } else {
-                        size_t ln = strlen(logval);
-                        (void)snprintf(logval + ln, sizeof(logval) - ln, " %s=%s%s", f->key, tv, tu);
-                    }
-                }
-                value_changed = (strcmp(logval, s_card_dual_text[i]) != 0) ? 1U : 0U;
-                if (value_changed != 0U) {
-                    (void)snprintf(s_card_dual_text[i], sizeof(s_card_dual_text[i]), "%s", logval);
-                }
-                s_card_value_text[i][0] = '\0';
-            } else {
-                for (j = 0U; j < 2U; j++) {
-                    lv_obj_add_flag(s_card_dk[i][j], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_add_flag(s_card_dv[i][j], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_add_flag(s_card_du[i][j], LV_OBJ_FLAG_HIDDEN);
-                }
                 if (ready != 0U) {
-                    int32_t fi = (sfc == 1U) ? (int32_t)sf[0] : -1;
-
                     lv_obj_remove_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
                     lv_obj_remove_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
-                    if ((fi >= 0) && ((slot->value_valid >> (uint32_t)fi) & 1U) != 0U) {
-                        axk_home_plugin_fmt_value(slot, (uint32_t)fi, vb, sizeof(vb));
-                        unit = slot->manifest.fields[fi].unit_of_measurement;
-                    } else {
-                        (void)snprintf(vb, sizeof(vb), "--");
-                    }
-                    (void)snprintf(logval, sizeof(logval), "%s%s", vb, unit);
+                }
+                if ((fi >= 0) && ((slot->value_valid >> (uint32_t)fi) & 1U) != 0U) {
+                    axk_home_plugin_fmt_value(slot, (uint32_t)fi, vb, sizeof(vb));
+                    unit = slot->manifest.fields[fi].unit_of_measurement;
                 } else {
                     (void)snprintf(vb, sizeof(vb), "--");
-                    (void)snprintf(logval, sizeof(logval), "--");
                 }
                 value_changed = (strcmp(vb, s_card_value_text[i]) != 0) ? 1U : 0U;
                 if (value_changed != 0U) {
@@ -1873,10 +1795,41 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                     lv_label_set_text(s_card_value[i], vb);
                 }
                 axk_home_label_set_if_changed(s_card_unit[i], unit);
-            }
+                (void)snprintf(logval, sizeof(logval), "%s%s", vb, unit);
 
-            if ((name_changed != 0U) || (value_changed != 0U)) {
-                AXK_LOGI("[ui] ch%u card=%s value=%s", (unsigned)(i + 1U), nm, logval);
+                /* 次参数：卡片右下角（原三段横杆的位置），不占主读数位 */
+                if ((ready != 0U) && (sfc >= 2U)) {
+                    const axk_ddcp_manifest_field_t *f2 = &slot->manifest.fields[sf[1]];
+                    char sv[16];
+                    char stext[48];
+                    const char *su = "";
+
+                    (void)snprintf(sv, sizeof(sv), "--");
+                    if (((slot->value_valid >> (uint32_t)sf[1]) & 1U) != 0U) {
+                        axk_home_plugin_fmt_value(slot, sf[1], sv, sizeof(sv));
+                        su = f2->unit_of_measurement;
+                    }
+                    (void)snprintf(stext, sizeof(stext), "%s %s%s%s", f2->key, sv,
+                                   (su[0] != '\0') ? " " : "", su);
+                    axk_home_label_set_if_changed(s_card_sec[i], stext);
+                    lv_obj_remove_flag(s_card_sec[i], LV_OBJ_FLAG_HIDDEN);
+                    {
+                        size_t ln = strlen(logval);
+                        (void)snprintf(logval + ln, sizeof(logval) - ln, " %s", stext);
+                    }
+                } else {
+                    lv_obj_add_flag(s_card_sec[i], LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+            {
+                uint8_t log_changed = (strcmp(logval, s_card_dual_text[i]) != 0) ? 1U : 0U;
+
+                if (log_changed != 0U) {
+                    (void)snprintf(s_card_dual_text[i], sizeof(s_card_dual_text[i]), "%s", logval);
+                }
+                if ((name_changed != 0U) || (value_changed != 0U) || (log_changed != 0U)) {
+                    AXK_LOGI("[ui] ch%u card=%s value=%s", (unsigned)(i + 1U), nm, logval);
+                }
             }
         }
         if (diff != 0U) {
