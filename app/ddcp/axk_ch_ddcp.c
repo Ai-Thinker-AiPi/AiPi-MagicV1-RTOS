@@ -305,13 +305,17 @@ void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted)
 void axk_ch_ddcp_request_poll(void)
 {
     s_poll_force = 1U;
+    AXK_LOGI("[chddcp] request_poll (manual)");
 }
 
 /**
  * @brief 对已 READY 的通道只发 tools/call（不重新握手），刷新 summary 字段值
  */
-static void axk_ch_ddcp_poll_values(void)
+static void axk_ch_ddcp_poll_values(uint8_t manual)
 {
+    if (manual != 0U) {
+        AXK_LOGI("[chddcp] manual poll: %s", "start");
+    }
     for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
         axk_ch_slot_t *slot = &s_slots[ch];
         uint8_t port = axk_ch9438_channel_port(ch);
@@ -360,6 +364,10 @@ static void axk_ch_ddcp_poll_values(void)
         if ((ok_any == 0U) && (slot->fail_cnt == 1U)) {
             AXK_LOGW("[chddcp] ch%u poll tools/call all fail (keep READY)", (unsigned)(ch + 1U));
         }
+        if (manual != 0U) {
+            AXK_LOGI("[chddcp] ch%u manual poll: mask=0x%02x ok=%u", (unsigned)(ch + 1U),
+                     (unsigned)valid, (unsigned)ok_any);
+        }
         s_active_port = AXK_CH_DDCP_NONE;
     }
 }
@@ -387,13 +395,21 @@ static void axk_ch_ddcp_poll_task(void *arg)
             (void)axk_ch_ddcp_start();   /* 插入事件：立刻握手（含 manifest + 读数） */
             continue;
         }
-        now = bflb_mtimer_get_time_ms();
-        if ((s_poll_force == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {
-            continue;
+        {
+            uint8_t manual = s_poll_force;
+            uint32_t now2;
+
+            now = bflb_mtimer_get_time_ms();
+            if ((manual == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {
+                continue;
+            }
+            s_poll_force = 0U;
+            last = now;
+            if (manual != 0U) {
+                AXK_LOGI("[chddcp] manual poll: dispatch");
+            }
+            axk_ch_ddcp_poll_values(manual);
         }
-        s_poll_force = 0U;
-        last = now;
-        axk_ch_ddcp_poll_values();
     }
 }
 
