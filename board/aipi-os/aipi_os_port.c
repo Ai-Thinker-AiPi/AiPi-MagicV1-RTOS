@@ -33,6 +33,14 @@
 
 static struct bflb_device_s *s_axk_plugin_uart;
 
+/** @brief DDCP(UART2) 发送报文逐行抓包打印开关
+ *  @note  默认 0 关闭（每 2 s 遥测要发 28 条请求，逐条打印会刷屏并拖慢日志/串口）；
+ *         需要抓主控发给 Power 的 JSON 时改成 1 重编即可（抓包代码保留）。 */
+#ifndef AXK_PORT_PLUGIN_TX_LOG_ENABLE
+#define AXK_PORT_PLUGIN_TX_LOG_ENABLE 0
+#endif
+
+#if AXK_PORT_PLUGIN_TX_LOG_ENABLE
 /* 发送抓包：DDCP 是行式 JSON，按 '\n' 拼成整行再打印，日志才可读 */
 #define AXK_PORT_TXLINE_MAX 128U  /* 截断打印：过长会把日志栈撑爆 */
 static char s_axk_tx_line[AXK_PORT_TXLINE_MAX];
@@ -44,6 +52,7 @@ static volatile uint8_t s_axk_tx_busy;
 #define AXK_PORT_TX_SAME_MAX 96U
 static char s_axk_tx_last[AXK_PORT_TX_SAME_MAX];
 static uint32_t s_axk_tx_repeat;
+#endif /* AXK_PORT_PLUGIN_TX_LOG_ENABLE */
 
 /* UART2 接收走中断 + 环形缓冲：chan_recv 只从内存取，不再轮询硬件寄存器。
  * 单生产者（ISR 写 head）/单消费者（任务读 tail），无需加锁。 */
@@ -285,43 +294,48 @@ static int32_t axk_port_chan_send(uint8_t chan, const uint8_t *buf, uint16_t len
 
     if ((chan == (uint8_t)AXK_CHAN_PLUGIN) && (s_axk_plugin_uart != NULL)) {
         int32_t ret = (bflb_uart_put_block(s_axk_plugin_uart, (uint8_t *)buf, len) >= 0) ? AXK_OK : AXK_ERROR;
-        const uint8_t *p = (const uint8_t *)buf;
 
-        /* 行缓冲是全局的：并发调用（多个任务同时发）时只让一个进来拼行，
-         * 其余跳过打印，避免两条报文交错成乱码。 */
-        if (s_axk_tx_busy != 0U) {
-            return ret;
-        }
-        s_axk_tx_busy = 1U;
+#if AXK_PORT_PLUGIN_TX_LOG_ENABLE
+        {
+            const uint8_t *p = (const uint8_t *)buf;
 
-        /* 把发往 UART2 的字节按行拼接后打印：一行就是一条完整的 DDCP 报文 */
-        for (uint32_t i = 0U; i < len; i++) {
-            if (p[i] == (uint8_t)'\n') {
-                s_axk_tx_line[s_axk_tx_len] = '\0';
-
-                /* 与上一行相同 → 只累加计数，不打日志；换内容时补一条"repeat xN" */
-                if (strcmp(s_axk_tx_line, s_axk_tx_last) == 0) {
-                    s_axk_tx_repeat++;
-                } else {
-                    if (s_axk_tx_repeat != 0U) {
-                        AXK_LOGI("[uart2] TX (same as previous x%u)", (unsigned)s_axk_tx_repeat);
-                        s_axk_tx_repeat = 0U;
-                    }
-                    AXK_LOGI("[uart2] TX %s%s", s_axk_tx_line, (s_axk_tx_ovf != 0U) ? "..." : "");
-                    (void)strncpy(s_axk_tx_last, s_axk_tx_line, sizeof(s_axk_tx_last) - 1U);
-                    s_axk_tx_last[sizeof(s_axk_tx_last) - 1U] = '\0';
-                }
-                s_axk_tx_len = 0U;
-                s_axk_tx_ovf = 0U;
-            } else if (s_axk_tx_len < (AXK_PORT_TXLINE_MAX - 1U)) {
-                char c = (char)p[i];
-
-                s_axk_tx_line[s_axk_tx_len++] = ((c >= 0x20) && (c < 0x7F)) ? c : '.';
-            } else {
-                s_axk_tx_ovf = 1U; /* 只标记溢出，继续吞字节，避免超长打印 */
+            /* 行缓冲是全局的：并发调用（多个任务同时发）时只让一个进来拼行，
+             * 其余跳过打印，避免两条报文交错成乱码。 */
+            if (s_axk_tx_busy != 0U) {
+                return ret;
             }
+            s_axk_tx_busy = 1U;
+
+            /* 把发往 UART2 的字节按行拼接后打印：一行就是一条完整的 DDCP 报文 */
+            for (uint32_t i = 0U; i < len; i++) {
+                if (p[i] == (uint8_t)'\n') {
+                    s_axk_tx_line[s_axk_tx_len] = '\0';
+
+                    /* 与上一行相同 → 只累加计数，不打日志；换内容时补一条"repeat xN" */
+                    if (strcmp(s_axk_tx_line, s_axk_tx_last) == 0) {
+                        s_axk_tx_repeat++;
+                    } else {
+                        if (s_axk_tx_repeat != 0U) {
+                            AXK_LOGI("[uart2] TX (same as previous x%u)", (unsigned)s_axk_tx_repeat);
+                            s_axk_tx_repeat = 0U;
+                        }
+                        AXK_LOGI("[uart2] TX %s%s", s_axk_tx_line, (s_axk_tx_ovf != 0U) ? "..." : "");
+                        (void)strncpy(s_axk_tx_last, s_axk_tx_line, sizeof(s_axk_tx_last) - 1U);
+                        s_axk_tx_last[sizeof(s_axk_tx_last) - 1U] = '\0';
+                    }
+                    s_axk_tx_len = 0U;
+                    s_axk_tx_ovf = 0U;
+                } else if (s_axk_tx_len < (AXK_PORT_TXLINE_MAX - 1U)) {
+                    char c = (char)p[i];
+
+                    s_axk_tx_line[s_axk_tx_len++] = ((c >= 0x20) && (c < 0x7F)) ? c : '.';
+                } else {
+                    s_axk_tx_ovf = 1U; /* 只标记溢出，继续吞字节，避免超长打印 */
+                }
+            }
+            s_axk_tx_busy = 0U;
         }
-        s_axk_tx_busy = 0U;
+#endif /* AXK_PORT_PLUGIN_TX_LOG_ENABLE */
         return ret;
     }
 
