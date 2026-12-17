@@ -371,6 +371,17 @@ void axk_backlight_wake(void)
     s_bl_wake_request = true;
 }
 
+/**
+ * @brief 当前是否处于熄屏（OFF/SLEEP，或正在向 OFF/SLEEP 渐暗）
+ *
+ * @return bool true=熄屏或熄屏动画中；false=亮屏或仅调暗（DIM）
+ * @note 触摸回调在 LVGL 任务上下文调用；s_bl_state/s_bl_target_state 也只在该上下文改。
+ */
+bool axk_backlight_is_off(void)
+{
+    return (s_bl_state >= AXK_BL_STATE_OFF) || (s_bl_target_state >= AXK_BL_STATE_OFF);
+}
+
 int32_t axk_backlight_start(void)
 {
     if (lv_timer_create(axk_bl_timer_cb, 300U, NULL) == NULL) {

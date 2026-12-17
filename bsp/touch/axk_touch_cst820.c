@@ -27,6 +27,7 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
+#include "axk_backlight.h"
 
 /** @brief touch 日志开关：0=关掉（代码保留，改 1 恢复） */
 #define AXK_TOUCH_LOG_ENABLE 1
@@ -64,6 +65,8 @@ static volatile bool s_axk_touch_irq;
 static volatile bool s_axk_touch_pressed;
 /** @brief 最近一次按下的时间戳（ms），用于空闲自动调光 */
 static volatile uint32_t s_axk_touch_last_ms;
+/** @brief 熄屏唤醒的那一下：从按下到抬手整段吞掉，不交给 LVGL（避免点亮瞬间误点控件） */
+static bool s_axk_touch_wake_swallow;
 
 /**
  * @brief 触摸 INT 中断回调（IO43 下降沿）
@@ -318,6 +321,19 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
         s_axk_touch_pressed = true;
         s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+
+        /* 熄屏（OFF/SLEEP，或正在渐暗到熄屏）时的触摸：只负责唤醒屏幕。
+         * 这一按从按下到抬手都不上报 PRESSED（只回 RELEASED），否则亮屏之后
+         * 同一按的坐标会被 LVGL 当成一次点击，误触控件。抬手后的下一次触摸才正常。 */
+        if (s_axk_touch_wake_swallow || axk_backlight_is_off()) {
+            if (!s_axk_touch_wake_swallow) {
+                s_axk_touch_wake_swallow = true;
+                axk_backlight_wake();
+                AXK_TOUCH_LOG("[touch] screen off: wake only (swallow gesture)");
+            }
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
         {
             uint32_t tx = (uint32_t)p.x;
             uint32_t ty = (uint32_t)p.y;
@@ -335,6 +351,10 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
         }
     } else {
         s_axk_touch_pressed = false;
+        if (s_axk_touch_wake_swallow) {
+            s_axk_touch_wake_swallow = false;
+            AXK_TOUCH_LOG("[touch] wake gesture released; next press is normal");
+        }
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }

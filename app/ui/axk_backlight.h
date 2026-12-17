@@ -7,6 +7,7 @@
 #ifndef AXK_BACKLIGHT_H
 #define AXK_BACKLIGHT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -23,5 +24,13 @@ int32_t axk_backlight_start(void);
  * @note 会重置触摸空闲计时并让下一次亮度定时器按唤醒路径恢复点亮。
  */
 void axk_backlight_wake(void);
+
+/**
+ * @brief 当前是否处于熄屏（OFF/SLEEP，或正在向 OFF/SLEEP 渐暗）
+ *
+ * @return bool true=熄屏或熄屏动画中；false=亮屏或仅调暗（DIM）
+ * @note 供触摸输入层判断：熄屏时的第一下触摸只唤醒屏幕，不交给 LVGL 产生点击。
+ */
+bool axk_backlight_is_off(void);
 
 #endif /* AXK_BACKLIGHT_H */
