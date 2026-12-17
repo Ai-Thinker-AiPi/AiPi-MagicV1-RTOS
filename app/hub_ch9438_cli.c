@@ -9,9 +9,12 @@
  *   单串口 IER.bit6 LOWPOWER：关该路内部基准时钟
  * 唤醒源：SPI 的 CS 下降沿（任意寄存器访问都会先唤醒芯片）。
  *
- * 命令：ch9438 status | sleep <0-3> | lp <port> on|off | alllp on|off | auto on|off
+ * 命令：ch9438 status | link | pins | sspi | rx | uart [0-7] | probe [0-7] | sleep <0-3> |
+ *       recover | lp <port> on|off | alllp on|off | auto on|off
+ * CH1 串口监视：rx 看计数/hex（UART0），uart 看寄存器状态，probe 发 DDCP initialize 探针。
  */
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +30,60 @@
 #define AXK_CH9438_IDLE_MS 10000U
 /** @brief 低功耗期间的唤醒探测间隔（靠 CS 唤醒 + 读 FIFO） */
 #define AXK_CH9438_POLL_MS 500U
+
+/** @brief CH9438 接收监视环形缓冲（保留最近收到的字节；CH1 = UART0） */
+#define AXK_CH9438_MON_BUF     128U
+/** @brief 监视回调每次日志最多附带的原始字节数 */
+#define AXK_CH9438_MON_LOG_MAX 32U
+
+static uint8_t s_axk_mon_buf[AXK_CH9438_MON_BUF];
+/** @brief 已收总字节（只增） */
+static volatile uint32_t s_axk_mon_total;
+/** @brief 环形写指针（取模 AXK_CH9438_MON_BUF） */
+static volatile uint32_t s_axk_mon_head;
+/** @brief 收到过数据的 port 位图 */
+static volatile uint32_t s_axk_mon_ports;
+
+/**
+ * @brief CH9438 接收回调：只记录/打印收到的字节，不回写插件（只读监视）
+ *
+ * @param[in] port 串口号（0 = CH1）
+ * @param[in] data 收到数据
+ * @param[in] len  字节数
+ * @return void
+ */
+static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
+{
+    char hex[AXK_CH9438_MON_LOG_MAX * 3U + 1U];
+
+    if ((port >= AXK_CH9438_PORTS) || (data == NULL) || (len == 0U)) {
+        return;
+    }
+    for (uint32_t i = 0U; i < len; i++) {
+        s_axk_mon_buf[s_axk_mon_head % AXK_CH9438_MON_BUF] = data[i];
+        s_axk_mon_head++;
+    }
+    s_axk_mon_total += len;
+    s_axk_mon_ports |= (1U << port);
+
+    hex[0] = '\0';
+    if (port == 0U) {
+        uint32_t hn = 0U;
+
+        for (uint32_t i = 0U; (i < len) && (i < AXK_CH9438_MON_LOG_MAX); i++) {
+            int w = snprintf(hex + hn, sizeof(hex) - hn, "%02x ", (unsigned)data[i]);
+
+            if ((w <= 0) || ((uint32_t)w >= (sizeof(hex) - hn))) {
+                break;
+            }
+            hn += (uint32_t)w;
+        }
+    }
+    AXK_LOGI("[ch9438] rx uart%u +%u bytes (uart0=%u uart1=%u)%s%s",
+             (unsigned)port, (unsigned)len,
+             (unsigned)axk_ch9438_rx_bytes(0U), (unsigned)axk_ch9438_rx_bytes(1U),
+             (port == 0U) ? " hex=" : "", (port == 0U) ? hex : "");
+}
 
 static volatile bool s_ch_auto;
 static TaskHandle_t s_ch_task;
@@ -128,7 +185,92 @@ static void axk_ch9438_lp_task(void *arg)
 static int cmd_ch9438(int argc, char **argv)
 {
     if (argc < 2) {
-        AXK_LOGI("ch9438 status | link | pins | sspi | sleep | recover | lp | alllp | auto");
+        AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | sleep | recover | lp | alllp | auto");
+        return 0;
+    }
+
+    if (axk_ch9438_is_ready() == 0U) {
+        AXK_LOGW("ch9438 未初始化（Power 未汇报设备接入时不会访问 CH9438），先等接入或稍后重试");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "uart") == 0) {
+        uint32_t port = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 0U;
+        axk_ch9438_uart_state_t st;
+        uint32_t div;
+
+        if (port >= AXK_CH9438_PORTS) {
+            port = 0U;
+        }
+        if (axk_ch9438_uart_get_state((uint8_t)port, &st) != 0) {
+            AXK_LOGE("ch9438 uart%u: get_state failed", (unsigned)port);
+            return 0;
+        }
+        div = ((uint32_t)st.dlm << 8) | (uint32_t)st.dll;
+        AXK_LOGI("ch9438 uart%u: LCR=0x%02x IER=0x%02x MCR=0x%02x LSR=0x%02x IIR=0x%02x "
+                 "DLL/DLM=%u (div=%u, baud≈%u) fifo rx=%u tx=%u",
+                 (unsigned)port, (unsigned)st.lcr, (unsigned)st.ier, (unsigned)st.mcr,
+                 (unsigned)st.lsr, (unsigned)st.iir, (unsigned)div, (unsigned)div,
+                 (div != 0U) ? (unsigned)(192000000U / (16U * div)) : 0U,
+                 (unsigned)st.rx_fifo, (unsigned)st.tx_fifo);
+        AXK_LOGI("ch9438 uart%u: lsr%s%s%s%s%s%s", (unsigned)port,
+                 ((st.lsr & 0x01U) != 0U) ? " DR(可读)" : "",
+                 ((st.lsr & 0x02U) != 0U) ? " OE(溢出)" : "",
+                 ((st.lsr & 0x04U) != 0U) ? " PE(校验错)" : "",
+                 ((st.lsr & 0x08U) != 0U) ? " FE(帧错)" : "",
+                 ((st.lsr & 0x10U) != 0U) ? " BI(break)" : "",
+                 ((st.lsr & 0x60U) == 0x60U) ? " THRE+TEMT(发送空闲)" : "");
+        return 0;
+    }
+
+    if (strcmp(argv[1], "probe") == 0) {
+        static const char init_line[] =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+            "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":"
+            "{\"name\":\"aipi-os\",\"version\":\"0.1.0\"}}}\r\n";
+        uint32_t port = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 0U;
+        int32_t sent;
+
+        if (port >= AXK_CH9438_PORTS) {
+            port = 0U;
+        }
+        /* 只发送一条 DDCP initialize 探针（与主控对 Power 板握手同形），送完等回复由 RX 监视打印 */
+        sent = axk_ch9438_uart_write((uint8_t)port, (const uint8_t *)init_line,
+                                     (uint32_t)(sizeof(init_line) - 1U));
+        AXK_LOGI("ch9438 probe uart%u: sent %d/%u bytes (DDCP initialize), wait 1.2s for reply",
+                 (unsigned)port, (int)sent, (unsigned)(sizeof(init_line) - 1U));
+        vTaskDelay(pdMS_TO_TICKS(1200));
+        AXK_LOGI("ch9438 probe uart%u: rx=%u bytes after probe",
+                 (unsigned)port, (unsigned)axk_ch9438_rx_bytes((uint8_t)port));
+        return 0;
+    }
+
+    if (strcmp(argv[1], "rx") == 0) {
+        uint32_t irq = 0U;
+        uint32_t b0 = 0U;
+        uint32_t b1 = 0U;
+        uint32_t head = s_axk_mon_head;
+        uint32_t start = (head > AXK_CH9438_MON_BUF) ? (head - AXK_CH9438_MON_BUF) : 0U;
+
+        axk_ch9438_rx_stats(&irq, &b0, &b1);
+        AXK_LOGI("ch9438 rx: irq=%u uart0(CH1)=%u uart1=%u total=%u ports=0x%02x",
+                 (unsigned)irq, (unsigned)b0, (unsigned)b1, (unsigned)s_axk_mon_total,
+                 (unsigned)s_axk_mon_ports);
+        for (uint32_t off = start; off < head; off += 32U) {
+            char hex[32U * 3U + 2U];
+            uint32_t hn = 0U;
+
+            for (uint32_t i = off; (i < head) && (i < off + 32U); i++) {
+                int w = snprintf(hex + hn, sizeof(hex) - hn, "%02x ",
+                                 (unsigned)s_axk_mon_buf[i % AXK_CH9438_MON_BUF]);
+
+                if ((w <= 0) || ((uint32_t)w >= (sizeof(hex) - hn))) {
+                    break;
+                }
+                hn += (uint32_t)w;
+            }
+            AXK_LOGI("ch9438 rx hex[%u]: %s", (unsigned)off, hex);
+        }
         return 0;
     }
 
@@ -302,11 +444,11 @@ static int cmd_ch9438(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("ch9438 status | link | pins | sspi | sleep | recover | lp | alllp | auto");
+    AXK_LOGI("ch9438 status | link | pins | sspi | rx | uart | probe | sleep | recover | lp | alllp | auto");
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438 low power: status|sleep|lp|alllp|auto");
+SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|probe|sleep|lp|alllp|auto");
 
 int32_t axk_ch9438_cli_start(void)
 {
@@ -317,6 +459,17 @@ int32_t axk_ch9438_cli_start(void)
                     tskIDLE_PRIORITY + 1U, &s_ch_task) != pdPASS) {
         s_ch_task = NULL;
         return -1;
+    }
+    /* CH1 = UART0（Hub 网表：5V_CH1/USB5 ↔ TX0/RX0）。打开接收中断做只读监视：
+     * 收到数据只进环形缓冲并打日志，不回写插件，也不干扰 DDCP 的 UART2。 */
+    if (axk_ch9438_rx_start(axk_ch9438_mon_cb) == 0) {
+        if (axk_ch9438_rx_enable(0U, true) == 0) {
+            AXK_LOGI("[ch9438] rx monitor started on uart0 (CH1)");
+        } else {
+            AXK_LOGW("[ch9438] rx monitor: uart0 rx enable failed");
+        }
+    } else {
+        AXK_LOGW("[ch9438] rx monitor: rx_start failed");
     }
     return 0;
 }

@@ -140,20 +140,6 @@ static void on_timer_tick(void *arg)
     s_axk_timer_hits++;
 }
 
-/**
- * @brief CH9438 接收回调：把收到的数据原样发回（回环测试）
- *
- * @param[in] port 串口号
- * @param[in] data 数据
- * @param[in] len  长度
- * @return void
- */
-static void axk_ch9438_echo_cb(uint8_t port, const uint8_t *data, uint32_t len)
-{
-    AXK_LOGI("[ch9438] rx uart%u %u bytes", (unsigned)port, (unsigned)len);
-    (void)axk_ch9438_uart_write(port, data, len);
-}
-
 /** @brief 显示初始化任务栈（字节）：display_init + lv_init + boot splash 调用链较深 */
 #define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
 /** @brief 显示初始化任务优先级：高于 osboot（AXK_PRIO_NORM→10），让屏幕尽早出画面；LVGL 任务（30）再高于它 */

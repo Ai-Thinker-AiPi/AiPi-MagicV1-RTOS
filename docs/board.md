@@ -127,3 +127,35 @@ I2C 初始化必须带 `GPIO_ALTERNATE`，只写 `GPIO_FUNC_I2C1` 引脚不会�
 ```
 
 坑：**不带 token 会 404/400**；端口 51854 是另一个服务（回 `{"error":"未握手"}`），不是 MCP。
+
+## CH9438 UART 与六个 Type-C 插件口（Hub 网表推导，2026-12-17）
+
+| 通道 | USB 连接器 | CH9438 UART |
+|---|---|---|
+| CH1 | USB5 | UART0（TX0/RX0） |
+| CH2 | USB1 | UART1 |
+| CH3 | USB2 | UART2 |
+| CH4 | USB7 | UART3 |
+| CH5 | USB3 | UART4 |
+| CH6 | USB4 | UART5 |
+
+（推导：`5V_CHn` 网络 → USB 连接器 → `TXn/RXn` 网络。UART6/7 未接这 6 口。）
+
+### CH1（UART0）串口读取：诊断命令与实测
+
+- 懒初始化完成后（Power 汇报在位才 init）：UART0/UART1 配 115200 8N1，并自动在 UART0（CH1）打开
+  只读接收监视（`axk_ch9438_rx_start()` + `rx_enable(0,true)`；回调只入 128B 环形缓冲/打日志，不回写插件）。
+- CLI（未初始化时由 `axk_ch9438_is_ready()` 安全拒绝，不会访问未初始化的 SPI）：
+  - `ch9438 rx`：打印 irq / uart0(CH1) / uart1 字节计数与 ports 位图，hex dump 最近监视缓冲；
+  - `ch9438 uart [0-7]`：打印 LCR/IER/MCR/LSR/IIR、DLL/DLM（波特率 ≈192M/(16*div)）与 FIFO 计数；
+  - `ch9438 probe [port]`：发一条 DDCP `initialize` 探针（158 B + CRLF，同对 Power 板握手的 JSON 形状），等 1.2 s 看回包。
+- **注意**：CH9438 手册 V1.1 的 MCR 位4 保留=0，**没有 16C550 的 loopback 位**，不能用 MCR 回环做芯片自测
+  （历史 `axk_ch9438_loopback()` 实现因此无验收意义，别用它判 PASS/FAIL）。
+- 实测（2026-12-17，CH1 在位 mask=0x01，约 12 mA）：
+  - `ch9438 uart 0`：LCR=0x03（8N1）、IER=0x01（RX 中断已开）、LSR=0x60（THRE+TEMT，无 DR/无 FE/PE/OE 错误）、
+    DLL/DLM=104（192M/(16×104)=115384，+0.16% 误差）、rx FIFO=0；
+  - 开机 + CH1 断电重上电（`pwr off 1`→`pwr on 1`，Power 事件报拔出/接入）后：`irq=0`、`uart0(CH1)=0`、`total=0`；
+  - 发 `ch9438 probe 0`：158/158 字节发出，1.2 s 后 `rx=0` —— **CH1 模块没有任何数据或应答**；
+    CH9438 本身的 SPI/版本（0100/check01）/INT 空闲电平均正常。
+  - 结论：9438 侧与 UART0 配置正确、监听已开，但 CH1 侧 0 字节 → 不能判定「通讯正常」；
+    需要 CH1 模块的串口协议/波特率/接线确认，或做外部 TX↔RX 回环对照。

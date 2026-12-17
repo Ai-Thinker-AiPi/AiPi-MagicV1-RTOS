@@ -43,6 +43,36 @@ typedef struct {
  */
 int32_t axk_ch9438_init(void);
 
+/** @brief 单路 UART 的配置/线路状态快照（UART0 = CH1；诊断只读查询用） */
+typedef struct {
+    uint8_t lcr;        /**< 线路控制（数据位/校验/停止位；DLAB 已清） */
+    uint8_t ier;        /**< 中断使能（bit0 = RX 中断） */
+    uint8_t mcr;        /**< MODEM 控制（bit4 = 内部回环） */
+    uint8_t lsr;        /**< 线路状态：bit0 DR、bit1 OE、bit2 PE、bit3 FE、bit4 BI、bit5 THRE、bit6 TEMT */
+    uint8_t iir;        /**< 中断标识（bit0=0 有中断；bit0=1 无中断） */
+    uint16_t dll;       /**< 波特率分频低字节（baud = 192M / (16 * div)） */
+    uint16_t dlm;       /**< 波特率分频高字节 */
+    uint16_t rx_fifo;   /**< 接收 FIFO 当前字节数 */
+    uint16_t tx_fifo;   /**< 发送 FIFO 当前字节数 */
+} axk_ch9438_uart_state_t;
+
+/**
+ * @brief 读单路 UART 的配置与线路状态（诊断用；会临时置 DLAB 读分频后恢复）
+ *
+ * @param[in]  port 串口号 0..7
+ * @param[out] out  状态快照，不可为空
+ * @return     int32_t 0 成功；-1 参数非法
+ */
+int32_t axk_ch9438_uart_get_state(uint8_t port, axk_ch9438_uart_state_t *out);
+
+/**
+ * @brief 查询 CH9438 驱动是否已初始化（未初始化时不能做任何 SPI 访问）
+ *
+ * @return uint8_t 1 = 已初始化；0 = 未初始化
+ * @note 用于 CLI/诊断在 Power 尚未汇报接入（懒初始化还没执行）时安全拒绝。
+ */
+uint8_t axk_ch9438_is_ready(void);
+
 /**
  * @brief 读芯片版本（VER[3] 必须为 0x7C，VER[2] 必须等于 VER[0]+VER[1]）
  *

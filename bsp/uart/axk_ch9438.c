@@ -248,6 +248,44 @@ int32_t axk_ch9438_init(void)
     return 0;
 }
 
+int32_t axk_ch9438_uart_get_state(uint8_t port, axk_ch9438_uart_state_t *out)
+{
+    uint8_t lcr = 0U;
+    uint8_t dll = 0U;
+    uint8_t dlm = 0U;
+
+    if ((port >= AXK_CH9438_PORTS) || (out == NULL)) {
+        return -1;
+    }
+    (void)memset(out, 0, sizeof(*out));
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR), &lcr);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IER), &out->ier);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_MCR), &out->mcr);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LSR), &out->lsr);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_IIR), &out->iir);
+    /* 读分频：DLAB=1 时偏移 0/1 为 DLL/DLM；读完立刻恢复原 LCR */
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR), (uint8_t)(lcr | 0x80U));
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_DLL), &dll);
+    (void)axk_ch9438_reg_read(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_DLM), &dlm);
+    (void)axk_ch9438_reg_write(AXK_CH9438_REG_SP(port, AXK_CH9438_SP_LCR), lcr);
+    out->lcr = lcr;
+    out->dll = dll;
+    out->dlm = dlm;
+    (void)axk_ch9438_fifo_count(port, false, &out->rx_fifo);
+    (void)axk_ch9438_fifo_count(port, true, &out->tx_fifo);
+    return 0;
+}
+
+/**
+ * @brief 查询 CH9438 驱动是否已初始化（未初始化时不能做任何 SPI 访问）
+ *
+ * @return uint8_t 1 = 已初始化；0 = 未初始化
+ */
+uint8_t axk_ch9438_is_ready(void)
+{
+    return (s_ch_spi != NULL) ? 1U : 0U;
+}
+
 void axk_ch9438_debug_dump(void)
 {
     static const uint32_t freqs[] = { 1000000U, 3000000U, 6000000U };
