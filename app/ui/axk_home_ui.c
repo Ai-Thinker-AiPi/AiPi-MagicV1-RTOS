@@ -2008,7 +2008,7 @@ static void axk_home_cc_create(lv_obj_t *s)
         lv_obj_set_style_text_align(s_cc_tile_name[k], LV_TEXT_ALIGN_CENTER, 0);
     }
 
-    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 14, 154);
+    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 14, 157);
 
     for (i = 0U; i < 6U; i++) {
         int32_t col = (int32_t)(i % 2U);
@@ -2027,7 +2027,7 @@ static void axk_home_cc_create(lv_obj_t *s)
 
         (void)snprintf(nb, sizeof(nb), "CH%u", (unsigned)(i + 1U));
         s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_cc_font_ch, 13, 0);
-        lv_obj_align(s_cc_chname[i], LV_ALIGN_LEFT_MID, 13, 0);
+        lv_obj_align(s_cc_chname[i], LV_ALIGN_LEFT_MID, 13, 2);
 
         s_cc_chval[i] = axk_home_label(rw, "--", 0xE6EAF0U, &axk_cc_num, 95, 18);
         s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_cc_font_unit, 129, 30);
