@@ -14,6 +14,7 @@
  */
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 #include "bflb_mtimer.h"
 
 #include <string.h>
@@ -41,6 +42,23 @@ static TaskHandle_t s_poll_task;
 
 /** @brief 开机首次扫描前的稳定等待是否还没做过（只做一次） */
 static uint8_t s_first_scan_wait = 1U;
+
+/** @brief CH 侧 transport 总线互斥：scan / poll / chread 三者串行，避免 s_active_port 与 s_tp[ch] 踩踏 */
+static SemaphoreHandle_t s_bus_lock;
+
+static void axk_ch_ddcp_bus_take(void)
+{
+    if (s_bus_lock != NULL) {
+        (void)xSemaphoreTake(s_bus_lock, portMAX_DELAY);
+    }
+}
+
+static void axk_ch_ddcp_bus_give(void)
+{
+    if (s_bus_lock != NULL) {
+        (void)xSemaphoreGive(s_bus_lock);
+    }
+}
 
 static axk_ddcp_transport_t s_tp[AXK_CH_DDCP_NUM];
 static axk_cap_reg_t s_reg;
@@ -141,6 +159,7 @@ static void axk_ch_ddcp_task(void *arg)
         s_first_scan_wait = 0U;
         vTaskDelay(pdMS_TO_TICKS(1500));     /* 仅开机首扫前等稳定；事件触发的扫描不等 */
     }
+    axk_ch_ddcp_bus_take();
     for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
         uint8_t port = axk_ch9438_channel_port(ch);
         uint32_t cap_count = 0U;
@@ -263,6 +282,7 @@ static void axk_ch_ddcp_task(void *arg)
     }
     AXK_LOGI("[chddcp] scan done (CH1..CH6)");
     s_running = 0U;
+    axk_ch_ddcp_bus_give();
     vTaskDelete(NULL);
 }
 
@@ -426,7 +446,9 @@ static void axk_ch_ddcp_poll_task(void *arg)
                 AXK_LOGI("[chddcp] manual poll: dispatch mask=0x%02x", (unsigned)fmask);
             }
             last = now;
+            axk_ch_ddcp_bus_take();
             axk_ch_ddcp_poll_values(manual, (manual != 0U) ? fmask : (uint8_t)0x3FU);
+            axk_ch_ddcp_bus_give();
         }
     }
 }
@@ -471,6 +493,13 @@ int32_t axk_ch_ddcp_start(void)
         }
         s_inited = 1U;
     }
+    if (s_bus_lock == NULL) {
+        s_bus_lock = xSemaphoreCreateMutex();
+        if (s_bus_lock == NULL) {
+            AXK_LOGW("[chddcp] bus mutex create failed");
+            return AXK_ERROR;
+        }
+    }
     s_active_port = AXK_CH_DDCP_NONE;
     s_running = 1U;
     if (xTaskCreate(axk_ch_ddcp_task, "chddcp", AXK_CH_DDCP_STACK / sizeof(StackType_t), NULL,
@@ -513,16 +542,11 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     if ((ch >= AXK_CH_DDCP_NUM) || (out_value == NULL) || (s_inited == 0U)) {
         return AXK_ERROR;
     }
-    /* 等正在跑的扫描结束，避免共用 transport 冲突 */
-    for (uint32_t i = 0U; (i < 200U) && (s_running != 0U); i++) {
-        vTaskDelay(pdMS_TO_TICKS(50));
-    }
-    if (s_running != 0U) {
-        AXK_LOGW("[chcall] scan still running");
-        return AXK_ERROR;
-    }
+    /* 与自动轮询/扫描串行：整个 chread（reset→handshake→call）独占 transport */
+    axk_ch_ddcp_bus_take();
     port = axk_ch9438_channel_port(ch);
     if (port >= AXK_CH9438_PORTS) {
+        axk_ch_ddcp_bus_give();
         return AXK_ERROR;
     }
 
@@ -536,6 +560,7 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
         AXK_LOGW("[chcall] ch%u FAIL ret=%d reason=%d rx=%u", (unsigned)(ch + 1U), (int)ret,
                  (int)axk_ddcp_transport_last_reason(&s_tp[ch]), (unsigned)s_rx_bytes[port]);
         s_active_port = AXK_CH_DDCP_NONE;
+        axk_ch_ddcp_bus_give();
         return ret;
     }
     (void)axk_ddcp_transport_server_info(&s_tp[ch], &sname, &sver);
@@ -547,5 +572,6 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     AXK_LOGI("[chcall] ch%u call %u.%u v=%d ret=%d out=%d", (unsigned)(ch + 1U),
              (unsigned)plugin_id, (unsigned)cap_id, (int)value, (int)ret, (int)(*out_value));
     s_active_port = AXK_CH_DDCP_NONE;
+    axk_ch_ddcp_bus_give();
     return ret;
 }
