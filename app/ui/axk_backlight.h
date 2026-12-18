@@ -33,4 +33,12 @@ void axk_backlight_wake(void);
  */
 bool axk_backlight_is_off(void);
 
+/**
+ * @brief 当前是否处于暗屏（DIM，或正在向 DIM 渐暗）
+ *
+ * @return bool true=暗屏/渐暗中；false=全亮、熄屏或深睡
+ * @note 暗屏时触摸也只负责亮屏：吞咽该次手势，不产生点击。
+ */
+bool axk_backlight_is_dim(void);
+
 #endif /* AXK_BACKLIGHT_H */

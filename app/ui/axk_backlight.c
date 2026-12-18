@@ -407,6 +407,17 @@ bool axk_backlight_is_off(void)
     return (s_bl_state >= AXK_BL_STATE_OFF) || (s_bl_target_state >= AXK_BL_STATE_OFF);
 }
 
+/**
+ * @brief 当前是否处于暗屏（DIM，或正在向 DIM 渐暗）
+ *
+ * @return bool true=暗屏/渐暗中；false=全亮、熄屏或深睡
+ * @note 与 axk_backlight_is_off() 一起供触摸层判断“第一下只亮屏”。
+ */
+bool axk_backlight_is_dim(void)
+{
+    return (s_bl_state == AXK_BL_STATE_DIM) || (s_bl_target_state == AXK_BL_STATE_DIM);
+}
+
 int32_t axk_backlight_start(void)
 {
     if (lv_timer_create(axk_bl_timer_cb, 300U, NULL) == NULL) {

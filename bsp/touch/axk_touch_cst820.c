@@ -351,14 +351,14 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
         s_axk_touch_pressed = true;
         s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
 
-        /* 熄屏（OFF/SLEEP，或正在渐暗到熄屏）时的触摸：只负责唤醒屏幕。
-         * 这一按从按下到抬手都不上报 PRESSED（只回 RELEASED），否则亮屏之后
-         * 同一按的坐标会被 LVGL 当成一次点击，误触控件。抬手后的下一次触摸才正常。 */
-        if (s_axk_touch_wake_swallow || axk_backlight_is_off()) {
+        /* 熄屏（OFF/SLEEP，或正在渐暗到熄屏）与暗屏（DIM，或正向 DIM 渐暗）时的触摸：
+         * 都只负责唤醒屏幕（回全亮）。这一按从按下到抬手都不上报 PRESSED（只回 RELEASED），
+         * 否则亮屏之后同一按的坐标会被 LVGL 当成一次点击，误触控件。抬手后的下一次触摸才正常。 */
+        if (s_axk_touch_wake_swallow || axk_backlight_is_off() || axk_backlight_is_dim()) {
             if (!s_axk_touch_wake_swallow) {
                 s_axk_touch_wake_swallow = true;
                 axk_backlight_wake();
-                AXK_TOUCH_LOG("[touch] screen off: wake only (swallow gesture)");
+                AXK_TOUCH_LOG("[touch] screen off/dim: wake only (swallow gesture)");
             }
             data->state = LV_INDEV_STATE_RELEASED;
             return;
