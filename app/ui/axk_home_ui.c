@@ -1777,6 +1777,10 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 
 static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
+static uint8_t s_cc_drag;          /* 1 = 顶部下拉跟随触摸中 */
+static uint8_t s_cc_drag_shown;
+static int32_t s_cc_drag_start_y;
+static int32_t s_cc_drag_dy;
 static uint8_t s_cc_time_on;
 static uint8_t s_cc_led_on;
 static lv_obj_t *s_cc_tile[3];
@@ -2192,6 +2196,9 @@ static void axk_home_cc_open(void)
         return;
     }
     s_cc_open = 1U;
+    s_cc_drag = 0U;
+    s_cc_drag_shown = 0U;
+    lv_obj_set_pos(s_cc, 0, 0);
     lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_cc);
     axk_home_cc_refresh();
@@ -2204,28 +2211,95 @@ static void axk_home_cc_close(void)
         return;
     }
     s_cc_open = 0U;
+    s_cc_drag = 0U;
+    s_cc_drag_shown = 0U;
+    lv_obj_set_pos(s_cc, 0, 0);
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
     AXK_LOGI("[ui] cc close");
 }
 
-/** @brief 手势：主页顶部下滑呼出控制中心；控制中心内上滑收起 */
+/**
+ * @brief 顶部下拉：实时跟随触摸（PRESSED/PRESSING/RELEASED 冒泡到 screen）
+ *        y = dy - 460；dy 到 230（屏高 50%）→ 直接展开；未到 50% 松手 → 收回。
+ */
+static void axk_home_cc_press_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    lv_point_t p;
+
+    if ((indev == NULL) || (s_cc == NULL)) {
+        return;
+    }
+    lv_indev_get_point(indev, &p);
+
+    if (code == LV_EVENT_PRESSED) {
+        s_cc_drag = 0U;
+        s_cc_drag_shown = 0U;
+        s_cc_drag_dy = 0;
+        if ((s_cc_open == 0U) && (s_card_modal == NULL) && (s_wifi_modal == NULL) &&
+            (s_alert_modal == NULL) && (p.y <= 60)) {
+            s_cc_drag = 1U;
+            s_cc_drag_start_y = p.y;
+        }
+        return;
+    }
+    if (code == LV_EVENT_PRESSING) {
+        int32_t dy;
+
+        if (s_cc_drag == 0U) {
+            return;
+        }
+        dy = p.y - s_cc_drag_start_y;
+        if (dy < 8) {
+            return;               /* 小于 8px：普通点击，不显示面板 */
+        }
+        if (dy > 460) {
+            dy = 460;
+        }
+        s_cc_drag_dy = dy;
+        if (s_cc_drag_shown == 0U) {
+            lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(s_cc, 0, 0);
+            axk_home_cc_refresh();
+            s_cc_drag_shown = 1U;
+        }
+        if (dy >= 230) {
+            /* 下拉到 50% → 直接展开（不等松手） */
+            s_cc_drag = 0U;
+            s_cc_drag_shown = 0U;
+            axk_home_cc_open();
+            lv_obj_set_pos(s_cc, 0, 0);
+            AXK_LOGI("[ui] cc snap open at dy=%d", (int)dy);
+        } else {
+            lv_obj_set_y(s_cc, dy - 460);
+        }
+        return;
+    }
+    if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
+        if (s_cc_drag != 0U) {
+            s_cc_drag = 0U;
+            if (s_cc_drag_shown != 0U) {
+                s_cc_drag_shown = 0U;
+                lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_pos(s_cc, 0, 0);
+                AXK_LOGI("[ui] cc drag cancel dy=%d", (int)s_cc_drag_dy);
+            }
+        }
+    }
+}
+
+/** @brief 手势：控制中心内上滑收起（下拉呼出已改由 axk_home_cc_press_cb 跟随触摸） */
 static void axk_home_gesture_cb(lv_event_t *e)
 {
     lv_indev_t *indev = lv_indev_active();
     lv_dir_t dir;
-    lv_point_t p;
 
     if (indev == NULL) {
         return;
     }
     dir = lv_indev_get_gesture_dir(indev);
-    lv_indev_get_point(indev, &p);
-    if (s_cc_open == 0U) {
-        if ((s_card_modal == NULL) && (s_wifi_modal == NULL) && (s_alert_modal == NULL) &&
-            (dir == LV_DIR_BOTTOM) && (p.y < 170)) {
-            axk_home_cc_open();
-        }
-    } else if (dir == LV_DIR_TOP) {
+    if ((s_cc_open != 0U) && (dir == LV_DIR_TOP)) {
         axk_home_cc_close();
     }
 }
@@ -2239,6 +2313,7 @@ static void axk_home_gesture_bubble(lv_obj_t *o)
         lv_obj_t *c = lv_obj_get_child(o, i);
 
         lv_obj_add_flag(c, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_EVENT_BUBBLE);
         axk_home_gesture_bubble(c);
     }
 }
@@ -2603,6 +2678,10 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     }
     axk_home_gesture_bubble(s);
     lv_obj_add_event_cb(s, axk_home_gesture_cb, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESS_LOST, NULL);
     s_refresh_timer = lv_timer_create(axk_home_refresh_cb, 1000U, NULL);
     axk_home_refresh_cb(NULL);
     AXK_LOGI("[ui] home built (V7 narrow clock / stretched cards, blue)");
