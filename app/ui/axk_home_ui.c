@@ -56,6 +56,17 @@ extern const lv_image_dsc_t axk_home_icon_fault;
 extern const lv_image_dsc_t axk_home_icon_high;
 extern const lv_image_dsc_t axk_home_icon_fault_icon;
 extern const lv_image_dsc_t axk_home_icon_high_icon;
+/* 控制中心：微软雅黑 / Bahnschrift 缩放字号 + HTML SVG 渲染的位图图标 */
+extern const lv_font_t axk_cc_font_title;
+extern const lv_font_t axk_cc_font_section;
+extern const lv_font_t axk_cc_font_tile;
+extern const lv_font_t axk_cc_font_ch;
+extern const lv_font_t axk_cc_font_unit;
+extern const lv_font_t axk_cc_num;
+extern const lv_image_dsc_t axk_cc_icon_wifi;
+extern const lv_image_dsc_t axk_cc_icon_clock;
+extern const lv_image_dsc_t axk_cc_icon_lamp;
+extern const lv_image_dsc_t axk_cc_icon_chevron;
 
 static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n);
 
@@ -1787,8 +1798,7 @@ static uint8_t s_cc_led_on;
 static lv_obj_t *s_cc_tile[3];
 static lv_obj_t *s_cc_tile_circ[3];
 static lv_obj_t *s_cc_tile_name[3];
-static lv_obj_t *s_cc_icon_part[3][6];
-static uint8_t s_cc_icon_part_n[3];
+static lv_obj_t *s_cc_icon_img[3];
 static lv_obj_t *s_cc_row[6];
 static lv_obj_t *s_cc_bar[6];
 static lv_obj_t *s_cc_chname[6];
@@ -1955,17 +1965,8 @@ static void axk_home_cc_close_cb(lv_event_t *e)
 
 static void axk_home_cc_create(lv_obj_t *s)
 {
-    static const lv_point_precise_t wifi_a[] = {{2, 12}, {5, 8}, {10, 6}, {15, 8}, {18, 12}};
-    static const lv_point_precise_t wifi_b[] = {{4, 13}, {6, 10}, {10, 9}, {14, 10}, {16, 13}};
-    static const lv_point_precise_t wifi_c[] = {{6, 14}, {8, 12}, {10, 11}, {12, 12}, {14, 14}};
-    static const lv_point_precise_t clk_h1[] = {{10, 4}, {10, 10}};
-    static const lv_point_precise_t clk_h2[] = {{10, 10}, {13, 12}};
-    static const lv_point_precise_t lamp_bar[] = {{3, 12}, {17, 12}};
-    static const lv_point_precise_t lamp_r1[] = {{5, 7}, {4, 5}};
-    static const lv_point_precise_t lamp_r2[] = {{10, 5}, {10, 3}};
-    static const lv_point_precise_t lamp_r3[] = {{15, 7}, {16, 5}};
-    static const lv_point_precise_t chev_pts[] = {{4, 11}, {9, 6}, {14, 11}};
     static const char *const tnames[3] = {"WiFi", "时间", "灯条"};
+    const lv_image_dsc_t *const icons[3] = {&axk_cc_icon_wifi, &axk_cc_icon_clock, &axk_cc_icon_lamp};
     uint32_t k;
     uint32_t i;
 
@@ -1974,51 +1975,40 @@ static void axk_home_cc_create(lv_obj_t *s)
     lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_SCROLLABLE);
 
     (void)axk_home_box(s_cc, 211, 10, 38, 4, 2, 0x3A4049U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_home_font20, 13, 21);
+    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 13, 21);
 
     for (k = 0U; k < 3U; k++) {
         lv_obj_t *t = axk_home_box(s_cc, 11 + (int32_t)k * 149, 56, 140, 84, 13,
                                    AXK_CC_COL_TILE_BG, LV_OPA_COVER, AXK_CC_COL_TILE_BD,
                                    LV_OPA_COVER, 1);
         lv_obj_t *circ;
-        lv_obj_t *ib;
 
         s_cc_tile[k] = t;
         lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(t, 0x152131U, 0U);
         lv_obj_add_event_cb(t, axk_home_cc_tile_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)k);
 
-        circ = axk_home_box(t, 53, 10, 33, 33, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
+        /* 圆底 34→32.6：tile 高 84 中内容 (34+8+17) 居中 → top 14 */
+        circ = axk_home_box(t, 53, 14, 33, 33, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
                             LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_tile_circ[k] = circ;
-        ib = axk_home_cc_iconbox(circ);
-        if (k == 0U) {
-            s_cc_icon_part[0][0] = axk_home_cc_line(ib, wifi_a, 5, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[0][1] = axk_home_cc_line(ib, wifi_b, 5, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[0][2] = axk_home_cc_line(ib, wifi_c, 5, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[0][3] = axk_home_box(ib, 8, 13, 4, 4, LV_RADIUS_CIRCLE,
-                                                AXK_CC_COL_ICON_DIM, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-            s_cc_icon_part_n[0] = 4U;
-        } else if (k == 1U) {
-            s_cc_icon_part[1][0] = axk_home_box(ib, 1, 1, 18, 18, 9, 0, LV_OPA_TRANSP,
-                                                AXK_CC_COL_ICON_DIM, LV_OPA_COVER, 2);
-            s_cc_icon_part[1][1] = axk_home_cc_line(ib, clk_h1, 2, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[1][2] = axk_home_cc_line(ib, clk_h2, 2, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part_n[1] = 3U;
-        } else {
-            s_cc_icon_part[2][0] = axk_home_cc_line(ib, lamp_bar, 2, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[2][1] = axk_home_cc_line(ib, lamp_r1, 2, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[2][2] = axk_home_cc_line(ib, lamp_r2, 2, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part[2][3] = axk_home_cc_line(ib, lamp_r3, 2, 2, AXK_CC_COL_ICON_DIM);
-            s_cc_icon_part_n[2] = 4U;
+        {
+            /* SVG 图标：18×18 位图，recolor 着色（与 HTML 同 path/线宽） */
+            lv_obj_t *im = lv_image_create(circ);
+
+            lv_image_set_src(im, icons[k]);
+            lv_obj_center(im);
+            lv_obj_set_style_image_recolor(im, lv_color_hex(AXK_CC_COL_ICON_DIM), 0);
+            lv_obj_set_style_image_recolor_opa(im, LV_OPA_COVER, 0);
+            s_cc_icon_img[k] = im;
         }
 
-        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_home_font16, 0, 50);
+        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_cc_font_tile, 0, 54);
         lv_obj_set_width(s_cc_tile_name[k], 140);
         lv_obj_set_style_text_align(s_cc_tile_name[k], LV_TEXT_ALIGN_CENTER, 0);
     }
 
-    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_home_font16, 13, 153);
+    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 13, 154);
 
     for (i = 0U; i < 6U; i++) {
         int32_t col = (int32_t)(i % 2U);
@@ -2036,19 +2026,16 @@ static void axk_home_cc_create(lv_obj_t *s)
         s_cc_bar[i] = axk_home_box(rw, 0, 9, 3, 45, 2, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
         (void)snprintf(nb, sizeof(nb), "CH%u", (unsigned)(i + 1U));
-        s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_home_font16, 12, 0);
+        s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_cc_font_ch, 12, 0);
         lv_obj_align(s_cc_chname[i], LV_ALIGN_LEFT_MID, 12, 0);
 
-        s_cc_chval[i] = axk_home_label(rw, "--", 0xE6EAF0U, &axk_home_sec30, 55, 16);
-        lv_obj_set_width(s_cc_chval[i], 70);
-        lv_obj_set_style_text_align(s_cc_chval[i], LV_TEXT_ALIGN_RIGHT, 0);
+        s_cc_chval[i] = axk_home_label(rw, "--", 0xE6EAF0U, &axk_cc_num, 94, 17);
+        s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_cc_font_unit, 124, 32);
 
-        s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_home_font16, 132, 0);
-        lv_obj_align(s_cc_chunit[i], LV_ALIGN_LEFT_MID, 132, 4);
-
-        sw = axk_home_box(rw, 157, 16, 50, 30, 15, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        /* 50×30→47.9×28.75，x=159（padding 7.67 + 该宽度）；旋钮 24→23，开态 left 23→22 */
+        sw = axk_home_box(rw, 159, 17, 48, 29, LV_RADIUS_CIRCLE, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_sw[i] = sw;
-        s_cc_knob[i] = axk_home_box(sw, 3, 3, 24, 24, LV_RADIUS_CIRCLE, 0x8A929EU,
+        s_cc_knob[i] = axk_home_box(sw, 3, 3, 23, 23, LV_RADIUS_CIRCLE, 0x8A929EU,
                                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(sw, 0x152131U, 0U);
@@ -2063,7 +2050,10 @@ static void axk_home_cc_create(lv_obj_t *s)
         lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(btn, 0x1C2430U, 0U);
         lv_obj_add_event_cb(btn, axk_home_cc_close_cb, LV_EVENT_CLICKED, NULL);
-        chev = axk_home_cc_line(btn, chev_pts, 3, 2, 0x9AA2AEU);
+        chev = lv_image_create(btn);
+        lv_image_set_src(chev, &axk_cc_icon_chevron);
+        lv_obj_set_style_image_recolor(chev, lv_color_hex(0x9AA2AEU), 0);
+        lv_obj_set_style_image_recolor_opa(chev, LV_OPA_COVER, 0);
         lv_obj_center(chev);
     }
 
@@ -2107,13 +2097,7 @@ static void axk_home_cc_refresh(void)
         lv_obj_set_style_text_color(s_cc_tile_name[i], lv_color_hex(namec), 0);
         lv_obj_set_style_border_color(s_cc_tile[i], lv_color_hex(bd), 0);
         lv_obj_set_style_bg_color(s_cc_tile[i], lv_color_hex(tbg), 0);
-        for (j = 0U; j < s_cc_icon_part_n[i]; j++) {
-            lv_obj_t *o = s_cc_icon_part[i][j];
-
-            lv_obj_set_style_line_color(o, lv_color_hex(col), 0);
-            lv_obj_set_style_bg_color(o, lv_color_hex(col), 0);
-            lv_obj_set_style_border_color(o, lv_color_hex(col), 0);
-        }
+        lv_obj_set_style_image_recolor(s_cc_icon_img[i], lv_color_hex(col), 0);
     }
 
     for (i = 0U; i < 6U; i++) {
@@ -2179,11 +2163,25 @@ static void axk_home_cc_refresh(void)
         lv_obj_set_style_text_color(s_cc_chval[i], lv_color_hex(valc), 0);
         lv_obj_set_style_text_color(s_cc_chunit[i], lv_color_hex(unitc), 0);
         axk_home_label_set_if_changed(s_cc_chval[i], vt);
+        {
+            lv_point_t sn, su;
+            int32_t tw, xs;
+
+            lv_text_get_size(&sn, vt, &axk_cc_num, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_text_get_size(&su, "mA", &axk_cc_font_unit, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            tw = sn.x + 2 + su.x;
+            xs = 94 + (60 - tw) / 2;
+            if (xs < 80) {
+                xs = 80;
+            }
+            lv_obj_set_pos(s_cc_chval[i], xs, 17);
+            lv_obj_set_pos(s_cc_chunit[i], xs + sn.x + 2, 32);
+        }
 
         sw_on = ((st == AXK_CC_ST_ON) || (st == AXK_CC_ST_WARN)) ? 1U : 0U;
         lv_obj_set_style_bg_color(s_cc_sw[i], lv_color_hex((sw_on != 0U) ? AXK_CC_COL_BLUE : 0x252B33U), 0);
         lv_obj_set_style_bg_color(s_cc_knob[i], lv_color_hex((sw_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
-        lv_obj_set_pos(s_cc_knob[i], (sw_on != 0U) ? 23 : 3, 3);
+        lv_obj_set_pos(s_cc_knob[i], (sw_on != 0U) ? 22 : 3, 3);
         lv_obj_set_style_opa(s_cc_sw[i], (st == AXK_CC_ST_EMPTY) ? LV_OPA_40 : LV_OPA_COVER, 0);
 
         if (first_time != 0U) {
