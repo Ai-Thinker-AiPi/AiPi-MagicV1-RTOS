@@ -1790,6 +1790,7 @@ static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
 static uint8_t s_cc_closing;       /* 1 = 上滑折叠动画进行中 */
 static uint8_t s_cc_drag;          /* 1 = 顶部下拉跟随触摸中 */
+static uint8_t s_cc_drag_up;       /* 1 = 已展开时上滑跟手 */
 static uint8_t s_cc_drag_shown;
 static int32_t s_cc_drag_start_y;
 static int32_t s_cc_drag_dy;
@@ -1860,7 +1861,7 @@ static void axk_home_cc_row_draw_cb(lv_event_t *e)
     base.border_width = 0;
     base.shadow_width = 0;
     base.outline_width = 0;
-    axk_home_draw_dashed_frame(layer, &base, 0, 0, 215, 63, AXK_CC_COL_ROW_BD_EMPTY);
+    axk_home_draw_dashed_frame(layer, &base, 0, 0, 214, 63, AXK_CC_COL_ROW_BD_EMPTY);
 }
 
 /** @brief 时间磁贴：主页时钟显示开关（隐藏/显示底部时钟、日期、星期） */
@@ -1978,7 +1979,7 @@ static void axk_home_cc_create(lv_obj_t *s)
     (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 14, 26);   /* ink top 27 对齐基准 */
 
     for (k = 0U; k < 3U; k++) {
-        lv_obj_t *t = axk_home_box(s_cc, 12 + (int32_t)k * 148, 57, 139, 84, 13,
+        lv_obj_t *t = axk_home_box(s_cc, 12 + (int32_t)k * 148, 57, 139, 104, 13,
                                    AXK_CC_COL_TILE_BG, LV_OPA_COVER, AXK_CC_COL_TILE_BD,
                                    LV_OPA_COVER, 1);
         lv_obj_t *circ;
@@ -1989,7 +1990,7 @@ static void axk_home_cc_create(lv_obj_t *s)
         lv_obj_add_event_cb(t, axk_home_cc_tile_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)k);
 
         /* html2lvgl DOM 实测: qi x 66/214/362, y70, 33×33 → tile y57 时 rel y13, dx54 */
-        circ = axk_home_box(t, 54, 13, 33, 33, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
+        circ = axk_home_box(t, 45, 28, 48, 48, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
                             LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_tile_circ[k] = circ;
         {
@@ -1997,23 +1998,22 @@ static void axk_home_cc_create(lv_obj_t *s)
             lv_obj_t *im = lv_image_create(circ);
 
             lv_image_set_src(im, icons[k]);
+            lv_image_set_scale(im, 369U);   /* 18→26px，随 33→48 的圆底等比放大 */
             lv_obj_center(im);
             lv_obj_set_style_image_recolor(im, lv_color_hex(AXK_CC_COL_ICON_DIM), 0);
             lv_obj_set_style_image_recolor_opa(im, LV_OPA_COVER, 0);
             s_cc_icon_img[k] = im;
         }
 
-        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_cc_font_tile, 0, 56);
-        lv_obj_set_width(s_cc_tile_name[k], 139);
-        lv_obj_set_style_text_align(s_cc_tile_name[k], LV_TEXT_ALIGN_CENTER, 0);
+        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_cc_font_tile, 10, 8);
     }
 
-    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 14, 157);
+    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 14, 177);
 
     for (i = 0U; i < 6U; i++) {
         int32_t col = (int32_t)(i % 2U);
         int32_t row = (int32_t)(i / 2U);
-        lv_obj_t *rw = axk_home_box(s_cc, 12 + col * 221, 177 + row * 71, 214, 63, 11,
+        lv_obj_t *rw = axk_home_box(s_cc, 12 + col * 221, 197 + row * 71, 214, 63, 11,
                                      AXK_CC_COL_ROW_BG, LV_OPA_COVER, AXK_CC_COL_ROW_BD,
                                      LV_OPA_COVER, 1);
         lv_obj_t *sw;
@@ -2198,6 +2198,7 @@ static void axk_home_cc_open(void)
     s_cc_open = 1U;
     s_cc_closing = 0U;
     s_cc_drag = 0U;
+    s_cc_drag_up = 0U;
     s_cc_drag_shown = 0U;
     (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
     lv_obj_set_pos(s_cc, 0, 0);
@@ -2233,6 +2234,7 @@ static void axk_home_cc_close(void)
     }
     s_cc_open = 0U;
     s_cc_drag = 0U;
+    s_cc_drag_up = 0U;
     s_cc_drag_shown = 0U;
     s_cc_closing = 1U;
     (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
@@ -2270,12 +2272,28 @@ static void axk_home_cc_press_cb(lv_event_t *e)
             (s_wifi_modal == NULL) && (s_alert_modal == NULL) && (p.y <= 60)) {
             s_cc_drag = 1U;
             s_cc_drag_start_y = p.y;
+        } else if ((s_cc_open != 0U) && (s_cc_closing == 0U)) {
+            s_cc_drag_up = 1U;
+            s_cc_drag_start_y = p.y;
+            s_cc_drag_dy = 0;
         }
         return;
     }
     if (code == LV_EVENT_PRESSING) {
         int32_t dy;
 
+        if (s_cc_drag_up != 0U) {
+            dy = p.y - s_cc_drag_start_y;
+            if (dy > 0) {
+                dy = 0;
+            }
+            if (dy < -460) {
+                dy = -460;
+            }
+            s_cc_drag_dy = dy;
+            lv_obj_set_y(s_cc, dy);     /* 上滑：面板 y = dy 跟手 */
+            return;
+        }
         if (s_cc_drag == 0U) {
             return;
         }
@@ -2298,6 +2316,18 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         return;
     }
     if (code == LV_EVENT_RELEASED) {
+        if (s_cc_drag_up != 0U) {
+            int32_t dyu = s_cc_drag_dy;
+
+            s_cc_drag_up = 0U;
+            if (dyu < 0) {
+                axk_home_cc_close();     /* 从当前 y 动画滑出 -460 */
+                AXK_LOGI("[ui] cc drag close dy=%d", (int)dyu);
+            } else {
+                lv_obj_set_y(s_cc, 0);   /* 没上滑：复位 */
+            }
+            return;
+        }
         if (s_cc_drag != 0U) {
             int32_t dy = s_cc_drag_dy;
 
@@ -2316,6 +2346,10 @@ static void axk_home_cc_press_cb(lv_event_t *e)
             }
         }
     } else if (code == LV_EVENT_PRESS_LOST) {
+        if (s_cc_drag_up != 0U) {
+            s_cc_drag_up = 0U;
+            lv_obj_set_y(s_cc, 0);
+        }
         if (s_cc_drag != 0U) {
             s_cc_drag = 0U;
             if (s_cc_drag_shown != 0U) {
@@ -2328,19 +2362,10 @@ static void axk_home_cc_press_cb(lv_event_t *e)
     }
 }
 
-/** @brief 手势：控制中心内上滑收起（下拉呼出已改由 axk_home_cc_press_cb 跟随触摸） */
+/** @brief 手势：已改由 press 跟手处理（下拉呼出 / 上滑收起），此处不再一滑即关 */
 static void axk_home_gesture_cb(lv_event_t *e)
 {
-    lv_indev_t *indev = lv_indev_active();
-    lv_dir_t dir;
-
-    if (indev == NULL) {
-        return;
-    }
-    dir = lv_indev_get_gesture_dir(indev);
-    if ((s_cc_open != 0U) && (dir == LV_DIR_TOP)) {
-        axk_home_cc_close();
-    }
+    (void)e;
 }
 
 /** @brief 给整棵对象树打开 GESTURE_BUBBLE：手势事件冒泡到 screen 统一处理 */
