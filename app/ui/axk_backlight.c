@@ -294,6 +294,7 @@ static int cmd_cshot(int argc, char **argv)
     uint32_t runs = 0U;
     char hex[64];
     uint32_t hp = 0U;
+    uint32_t cs = 0U;   /* 行校验和：Σ(2 bytes value + 1 byte count) */
 
     if (argc >= 2) {
         y0 = (uint32_t)atoi(argv[1]);
@@ -325,19 +326,21 @@ static int cmd_cshot(int argc, char **argv)
         }
         hp += (uint32_t)sprintf(hex + hp, "%02x%02x%02x", (unsigned)(v & 0xFFU),
                                 (unsigned)((v >> 8) & 0xFFU), (unsigned)c);
+        cs = (cs + (v & 0xFFU) + ((v >> 8) & 0xFFU) + c) & 0xFFFFU;
         i += c;
         runs++;
         if (hp >= 48U) {
             hex[hp] = '\0';
-            AXK_LOGI("CS%05u %s", (unsigned)seq, hex);
+            AXK_LOGI("CS%05u %s %04x", (unsigned)seq, hex, (unsigned)cs);
             seq++;
             hp = 0U;
+            cs = 0U;
             vTaskDelay(pdMS_TO_TICKS(1));   /* 节流：避免日志 burst 丢行 */
         }
     }
     if (hp > 0U) {
         hex[hp] = '\0';
-        AXK_LOGI("CS%05u %s", (unsigned)seq, hex);
+        AXK_LOGI("CS%05u %s %04x", (unsigned)seq, hex, (unsigned)cs);
         seq++;
     }
     AXK_LOGI("CSHOT END %u", (unsigned)runs);
