@@ -1088,8 +1088,12 @@ static void axk_home_card_modal_open(uint32_t idx)
     if (ready != 0U) {
         title_text = (slot->manifest.title[0] != '\0') ? slot->manifest.title
                      : ((slot->name[0] != '\0') ? slot->name : "plugin");
+    } else if (pwr_off != 0U) {
+        /* 关闭的设备保留原名称（无名称才回退 “关闭”） */
+        title_text = (slot->manifest.title[0] != '\0') ? slot->manifest.title
+                     : ((slot->name[0] != '\0') ? slot->name : "关闭");
     } else {
-        title_text = (pwr_off != 0U) ? "关闭" : "N/C";
+        title_text = "N/C";
     }
     (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), title_text);
     (void)axk_home_label(panel, titlebuf, 0xFFFFFFU, &axk_home_font18, 18, 12);
@@ -1835,8 +1839,10 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                                                  : (uint8_t)AXK_HOME_PORT_STANDBY);
             const char *nm = "N/C";
 
-            if (ready != 0U) {
-                nm = (slot->manifest.title[0] != '\0') ? slot->manifest.title : slot->name;
+            if ((slot != NULL) && ((ready != 0U) || (pwr_off != 0U))) {
+                /* READY 或“关闭”（通道电源被关）：都保留原设备名，不显示 N/C */
+                nm = (slot->manifest.title[0] != '\0') ? slot->manifest.title
+                     : ((slot->name[0] != '\0') ? slot->name : nm);
             }
             const char *unit = "";
             char vb[16];

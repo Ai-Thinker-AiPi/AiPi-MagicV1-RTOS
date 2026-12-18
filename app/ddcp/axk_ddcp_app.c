@@ -63,6 +63,8 @@ static axk_queue_t s_evt_queue;
 static volatile uint32_t s_evt_drop;
 /** @brief Power 上报的负载在位位图（bit0..5 = CH1..6） */
 static volatile uint8_t s_power_insert_mask;
+/** @brief 已用 power_event 同步给 CH 槽位的在位位图（与 s_power_insert_mask 一起更新） */
+static uint8_t s_power_mask_applied;
 
 /** @brief Power 遥测采样周期（ms）：复用事件任务串行一问一答，不占 LVGL 上下文也不另建任务 */
 #define DDCP_POWER_POLL_MS   2000U
@@ -145,6 +147,7 @@ static void ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t 
         } else {
             s_power_insert_mask &= (uint8_t)(~bit);
         }
+        s_power_mask_applied = s_power_insert_mask;
         /* 立刻通知 CH 侧：拔出→停 tools/call；插入→置待探测位触发握手 */
         axk_ch_ddcp_power_event((uint8_t)(cap_id - 1U), (value != 0) ? 1U : 0U);
     }
@@ -343,6 +346,30 @@ static uint8_t ddcp_power_read(int16_t index, int16_t *out)
 }
 
 /**
+ * @brief 在位位图变化 → 驱动 CH 槽位（与 ddcp_on_event 同路径）
+ *
+ * @param[in] mask 新读到的在位位图
+ * @note 只在 ddcp_power_sample 发布含 cmd_mask 的新快照之后调用；
+ *       Power 被 tools/call 控制过电源后不再发事件，这是唯一兜底。
+ */
+static void ddcp_power_apply_insert_mask(uint8_t mask)
+{
+    uint8_t diff = (uint8_t)(s_power_mask_applied ^ mask);
+
+    s_power_mask_applied = mask;
+    if (diff == 0U) {
+        return;
+    }
+    for (uint8_t i = 0U; i < 6U; i++) {
+        uint8_t bit = (uint8_t)(1U << i);
+
+        if ((diff & bit) != 0U) {
+            axk_ch_ddcp_power_event(i, ((mask & bit) != 0U) ? 1U : 0U);
+        }
+    }
+}
+
+/**
  * @brief 采一轮 Power 遥测并发布快照（掩码 + 6 路瞬时/平均/最大/最小）
  *
  * @return void
@@ -407,6 +434,8 @@ static void ddcp_power_sample(void)
         }
     }
     ddcp_power_publish(&t);
+    /* 先发布带新 cmd_mask 的快照，再驱动槽位 → UI 一步从 正常 到 关闭（不闪 N/C） */
+    ddcp_power_apply_insert_mask(t.insert_mask);
     AXK_LOGI("[pwr] tel#%u mask=0x%02x over=0x%02x health=0x%02x cmd=0x%02x "
              "avg=%d/%d/%d/%d/%d/%d inst=%d/%d/%d/%d/%d/%d",
              (unsigned)t.seq, (unsigned)t.insert_mask, (unsigned)t.over_mask,
@@ -536,23 +565,10 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
     ret = axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
     if (ret == AXK_OK) {
         /* Power 1.7 read index8 是负载在位位图；每次读取成功后同步跟踪掩码。
-         * 兜底：Power 经 tools/call 控制过通道电源后不再主动上报 notifications/event，
-         * 所以位图变化时按 ddcp_on_event 同样方式驱动 CH 槽位（只在变化位上调）。 */
+         * （位图变化驱动 CH 槽位推迟到 ddcp_power_sample 发布新快照之后，
+         *   避免 slot 先 EMPTY、cmd_mask 还是旧的 → UI 闪现一帧“无设备/N/C”） */
         if ((plugin_id == 1U) && (cap_id == 7U) && (in == 8)) {
-            uint8_t prev = s_power_insert_mask;
-            uint8_t now = (uint8_t)((uint16_t)*out & 0x3FU);
-            uint8_t diff = (uint8_t)(prev ^ now);
-
-            s_power_insert_mask = now;
-            if (diff != 0U) {
-                for (uint8_t i = 0U; i < 6U; i++) {
-                    uint8_t bit = (uint8_t)(1U << i);
-
-                    if ((diff & bit) != 0U) {
-                        axk_ch_ddcp_power_event(i, ((now & bit) != 0U) ? 1U : 0U);
-                    }
-                }
-            }
+            s_power_insert_mask = (uint8_t)((uint16_t)*out & 0x3FU);
         }
         return AXK_OK;
     }
