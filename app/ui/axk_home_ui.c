@@ -1777,6 +1777,7 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 
 static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
+static uint8_t s_cc_closing;       /* 1 = 上滑折叠动画进行中 */
 static uint8_t s_cc_drag;          /* 1 = 顶部下拉跟随触摸中 */
 static uint8_t s_cc_drag_shown;
 static int32_t s_cc_drag_start_y;
@@ -1800,6 +1801,7 @@ static uint8_t s_cc_chstate[6];
 static void axk_home_cc_refresh(void);
 static void axk_home_cc_open(void);
 static void axk_home_cc_close(void);
+static void axk_home_cc_close_exec(void *var, int32_t v);
 
 static lv_obj_t *axk_home_cc_line(lv_obj_t *parent, const lv_point_precise_t *pts, uint32_t n,
                                   int32_t width, uint32_t color)
@@ -2196,8 +2198,10 @@ static void axk_home_cc_open(void)
         return;
     }
     s_cc_open = 1U;
+    s_cc_closing = 0U;
     s_cc_drag = 0U;
     s_cc_drag_shown = 0U;
+    (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
     lv_obj_set_pos(s_cc, 0, 0);
     lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_cc);
@@ -2205,17 +2209,44 @@ static void axk_home_cc_open(void)
     AXK_LOGI("[ui] cc open");
 }
 
+/** @brief 折叠动画：y 从当前值滑到 -460 */
+static void axk_home_cc_close_exec(void *var, int32_t v)
+{
+    lv_obj_set_y((lv_obj_t *)var, v);
+}
+
+static void axk_home_cc_close_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_cc == NULL) {
+        return;
+    }
+    lv_obj_set_pos(s_cc, 0, 0);
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    s_cc_closing = 0U;
+}
+
 static void axk_home_cc_close(void)
 {
+    lv_anim_t a;
+
     if ((s_cc == NULL) || (s_cc_open == 0U)) {
         return;
     }
     s_cc_open = 0U;
     s_cc_drag = 0U;
     s_cc_drag_shown = 0U;
-    lv_obj_set_pos(s_cc, 0, 0);
-    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
-    AXK_LOGI("[ui] cc close");
+    s_cc_closing = 1U;
+    (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_cc);
+    lv_anim_set_values(&a, lv_obj_get_y(s_cc), -460);
+    lv_anim_set_time(&a, 350U);                 /* 折叠动画 350ms（放慢） */
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, axk_home_cc_close_exec);
+    lv_anim_set_completed_cb(&a, axk_home_cc_close_done);
+    (void)lv_anim_start(&a);
+    AXK_LOGI("[ui] cc close (anim 350ms)");
 }
 
 /**
@@ -2237,8 +2268,8 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         s_cc_drag = 0U;
         s_cc_drag_shown = 0U;
         s_cc_drag_dy = 0;
-        if ((s_cc_open == 0U) && (s_card_modal == NULL) && (s_wifi_modal == NULL) &&
-            (s_alert_modal == NULL) && (p.y <= 60)) {
+        if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
+            (s_wifi_modal == NULL) && (s_alert_modal == NULL) && (p.y <= 60)) {
             s_cc_drag = 1U;
             s_cc_drag_start_y = p.y;
         }
@@ -2642,6 +2673,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_card_modal_age = NULL;
     s_cc = NULL;
     s_cc_open = 0U;
+    s_cc_closing = 0U;
     s_cc_time_on = 1U;
     s_cc_led_on = 1U;
     s_decor = NULL;
