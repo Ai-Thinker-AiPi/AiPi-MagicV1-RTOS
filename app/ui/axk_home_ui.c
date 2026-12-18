@@ -87,7 +87,8 @@ typedef enum {
     AXK_HOME_PORT_STANDBY = 1,
     AXK_HOME_PORT_NORMAL = 2,
     AXK_HOME_PORT_ABNORMAL = 3,
-    AXK_HOME_PORT_WARNING = 4
+    AXK_HOME_PORT_WARNING = 4,
+    AXK_HOME_PORT_OFF = 5      /* 通道电源被 Power 命令关闭（1.7 index9 cmd_mask 位=0） */
 } axk_home_port_state_t;
 
 /* 6 路：2 列 x 3 行（CH1/CH2 顶行，CH3/CH4 中行，CH5/CH6 底行）
@@ -490,6 +491,15 @@ static void axk_home_alert_click_cb(lv_event_t *e)
             tagbg = 0x14171CU;
             tagborder = 0x272C34U;
             sub = "未检测到负载 · 接入阈值 7 mA";
+        } else if (st == AXK_HOME_PORT_OFF) {
+            accent = 0x3A4049U;
+            rowbg = 0x07080AU;
+            rowborder = 0x22272EU;
+            tagtext = "关闭";
+            tagcolor = 0x9AA2ADU;
+            tagbg = 0x14171CU;
+            tagborder = 0x272C34U;
+            sub = "通道电源已关闭（Power 命令）";
         } else {
             accent = 0x3A4049U;
             rowbg = 0x07080AU;
@@ -1033,6 +1043,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     uint32_t chip_color;
     uint32_t chip_bg;
     const char *title_text;
+    uint8_t pwr_off = 0U;
 
     if ((s_home_screen == NULL) || (s_card_modal != NULL) || (idx >= 6U)) {
         return;
@@ -1041,6 +1052,8 @@ static void axk_home_card_modal_open(uint32_t idx)
     slot = axk_ch_ddcp_slot((uint8_t)idx);
     ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
     (void)axk_ddcp_app_power_telemetry(&tel);
+    pwr_off = ((ready == 0U) && (tel.cmd_valid != 0U) &&
+               (((tel.cmd_mask >> idx) & 1U) == 0U)) ? 1U : 0U;
 
     if (ready != 0U) {
         for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
@@ -1076,7 +1089,7 @@ static void axk_home_card_modal_open(uint32_t idx)
         title_text = (slot->manifest.title[0] != '\0') ? slot->manifest.title
                      : ((slot->name[0] != '\0') ? slot->name : "plugin");
     } else {
-        title_text = "N/C";
+        title_text = (pwr_off != 0U) ? "关闭" : "N/C";
     }
     (void)snprintf(titlebuf, sizeof(titlebuf), "CH%u · %s", (unsigned)(idx + 1U), title_text);
     (void)axk_home_label(panel, titlebuf, 0xFFFFFFU, &axk_home_font18, 18, 12);
@@ -1103,7 +1116,8 @@ static void axk_home_card_modal_open(uint32_t idx)
         (void)axk_home_box(chip, 15, 10, 8, 8, LV_RADIUS_CIRCLE, 0x000000, LV_OPA_TRANSP,
                            chip_color, LV_OPA_COVER, 1);
     }
-    (void)axk_home_label(chip, (ready != 0U) ? "正常" : "无设备", chip_color, &axk_home_font16, 30, 4);
+    (void)axk_home_label(chip, (ready != 0U) ? "正常" : ((pwr_off != 0U) ? "关闭" : "无设备"),
+                         chip_color, &axk_home_font16, 30, 4);
 
     /* hero-sub：次参数字段（如 湿度 42.5 %RH）+ 更新时间（右） */
     sub1[0] = '\0';
@@ -1120,7 +1134,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     } else if (ready != 0U) {
         (void)snprintf(sub1, sizeof(sub1), "%s", slot->name);
     } else {
-        (void)snprintf(sub1, sizeof(sub1), "未接入插件");
+        (void)snprintf(sub1, sizeof(sub1), "%s", (pwr_off != 0U) ? "已关闭" : "未接入插件");
     }
     if (sub1[0] != '\0') {
         (void)axk_home_label(panel, sub1, 0xD7DCE3U, &axk_home_font16, 18, 104);
@@ -1156,6 +1170,8 @@ static void axk_home_card_modal_open(uint32_t idx)
                        (double)slot->range_min * sc, prec, (double)slot->range_max * sc, ubuf);
     } else if (ready != 0U) {
         (void)snprintf(note, sizeof(note), "%s · %s", slot->name, slot->version);
+    } else if (pwr_off != 0U) {
+        (void)snprintf(note, sizeof(note), "该通道电源已关闭（Power 命令）");
     } else {
         (void)snprintf(note, sizeof(note), "该通道未接入插件（N/C）");
     }
@@ -1317,7 +1333,8 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
             axk_home_draw_frame(layer, cx, cy, 213, ch, 10, AXK_HOME_COLOR_WARN, 2);
         } else {
             axk_home_draw_dashed_frame(layer, &base, cx, cy, 213, ch,
-                                       (s_card_state[i] == AXK_HOME_PORT_STANDBY) ? AXK_HOME_COLOR_TILE
+                                       ((s_card_state[i] == AXK_HOME_PORT_STANDBY) ||
+                                        (s_card_state[i] == AXK_HOME_PORT_OFF)) ? AXK_HOME_COLOR_TILE
                                                                                    : AXK_HOME_COLOR_UNKNOWN);
         }
     }
@@ -1448,6 +1465,10 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
         text = "无设备";
         accent = AXK_HOME_COLOR_GRAY;
         namecolor = AXK_HOME_COLOR_DIM2;
+    } else if (state == AXK_HOME_PORT_OFF) {
+        text = "关闭";
+        accent = AXK_HOME_COLOR_GRAY;
+        namecolor = AXK_HOME_COLOR_DIM2;
     } else if (state == AXK_HOME_PORT_ABNORMAL) {
         text = "故障";
         accent = AXK_HOME_COLOR_DANGER;
@@ -1481,7 +1502,7 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
             valuecolor = AXK_HOME_COLOR_WARN;
         } else if (state == AXK_HOME_PORT_ABNORMAL) {
             valuecolor = AXK_HOME_COLOR_DANGER;
-        } else if (state == AXK_HOME_PORT_STANDBY) {
+        } else if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
             valuecolor = AXK_HOME_COLOR_DIM;
         } else if (state == AXK_HOME_PORT_UNKNOWN) {
             valuecolor = AXK_HOME_COLOR_UNKNOWN;
@@ -1491,8 +1512,8 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
             lv_obj_set_style_text_color(s_card_unit[idx], lv_color_hex(valuecolor), 0);
         }
     }
-    /* 无设备的端口不显示任何读数（大数值与单位都隐藏）；其它状态显示（无效时文本为 --） */
-    if (state == AXK_HOME_PORT_STANDBY) {
+    /* 无设备 / 已关闭的端口不显示任何读数（大数值与单位都隐藏）；其它状态显示（无效时文本为 --） */
+    if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
         lv_obj_add_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
         if (s_card_unit[idx] != NULL) {
             lv_obj_add_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
@@ -1504,7 +1525,7 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
         }
     }
 
-    if (state == AXK_HOME_PORT_STANDBY) {
+    if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
         lv_obj_set_style_bg_opa(dot, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(dot, 2, 0);
         lv_obj_set_style_border_color(dot, lv_color_hex(AXK_HOME_COLOR_GRAY), 0);
@@ -1807,7 +1828,11 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         for (i = 0; i < 6U; i++) {
             const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
             uint8_t ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
-            uint8_t state = (ready != 0U) ? (uint8_t)AXK_HOME_PORT_NORMAL : (uint8_t)AXK_HOME_PORT_STANDBY;
+            uint8_t pwr_off = ((ready == 0U) && (ddcp_ok != 0) && (tel.cmd_valid != 0U) &&
+                               (((tel.cmd_mask >> i) & 1U) == 0U)) ? 1U : 0U;
+            uint8_t state = (ready != 0U) ? (uint8_t)AXK_HOME_PORT_NORMAL
+                              : ((pwr_off != 0U) ? (uint8_t)AXK_HOME_PORT_OFF
+                                                 : (uint8_t)AXK_HOME_PORT_STANDBY);
             const char *nm = "N/C";
 
             if (ready != 0U) {
@@ -1846,6 +1871,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             }
             if (state != s_card_state[i]) {
                 axk_home_card_apply(i, state);
+                AXK_LOGI("[ui] ch%u state=%u", (unsigned)(i + 1U), (unsigned)state);
                 diff = 1U;
             }
 
