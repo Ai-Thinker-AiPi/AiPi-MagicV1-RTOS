@@ -2003,7 +2003,7 @@ static void axk_home_cc_create(lv_obj_t *s)
             s_cc_icon_img[k] = im;
         }
 
-        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_cc_font_tile, 0, 54);
+        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_cc_font_tile, 0, 56);
         lv_obj_set_width(s_cc_tile_name[k], 139);
         lv_obj_set_style_text_align(s_cc_tile_name[k], LV_TEXT_ALIGN_CENTER, 0);
     }
