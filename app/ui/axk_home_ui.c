@@ -1978,7 +1978,7 @@ static void axk_home_cc_create(lv_obj_t *s)
     (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 13, 21);
 
     for (k = 0U; k < 3U; k++) {
-        lv_obj_t *t = axk_home_box(s_cc, 11 + (int32_t)k * 149, 56, 140, 84, 13,
+        lv_obj_t *t = axk_home_box(s_cc, 12 + (int32_t)k * 148, 56, 140, 84, 13,
                                    AXK_CC_COL_TILE_BG, LV_OPA_COVER, AXK_CC_COL_TILE_BD,
                                    LV_OPA_COVER, 1);
         lv_obj_t *circ;
@@ -1988,8 +1988,9 @@ static void axk_home_cc_create(lv_obj_t *s)
         axk_home_press_feedback(t, 0x152131U, 0U);
         lv_obj_add_event_cb(t, axk_home_cc_tile_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)k);
 
-        /* 圆底 34→32.6：tile 高 84 中内容 (34+8+17) 居中 → top 14 */
-        circ = axk_home_box(t, 53, 14, 33, 33, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
+        /* 圆底实测 bbox: x 66/214/361, y 71..102（tile y56 → +15） */
+        static const int8_t circ_dx[3] = {54, 54, 53};
+        circ = axk_home_box(t, circ_dx[k], 15, 33, 32, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
                             LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_tile_circ[k] = circ;
         {
@@ -2013,7 +2014,7 @@ static void axk_home_cc_create(lv_obj_t *s)
     for (i = 0U; i < 6U; i++) {
         int32_t col = (int32_t)(i % 2U);
         int32_t row = (int32_t)(i / 2U);
-        lv_obj_t *rw = axk_home_box(s_cc, 11 + col * 223, 176 + row * 71, 215, 63, 11,
+        lv_obj_t *rw = axk_home_box(s_cc, 12 + col * 221, 177 + row * 71, 215, 63, 11,
                                      AXK_CC_COL_ROW_BG, LV_OPA_COVER, AXK_CC_COL_ROW_BD,
                                      LV_OPA_COVER, 1);
         lv_obj_t *sw;
@@ -2023,7 +2024,7 @@ static void axk_home_cc_create(lv_obj_t *s)
         s_cc_chstate[i] = 0xFFU;
         lv_obj_add_event_cb(rw, axk_home_cc_row_draw_cb, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)i);
 
-        s_cc_bar[i] = axk_home_box(rw, 0, 9, 3, 45, 2, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        s_cc_bar[i] = axk_home_box(rw, 2, 10, 3, 44, 2, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
         (void)snprintf(nb, sizeof(nb), "CH%u", (unsigned)(i + 1U));
         s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_cc_font_ch, 12, 0);
@@ -2033,9 +2034,9 @@ static void axk_home_cc_create(lv_obj_t *s)
         s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_cc_font_unit, 124, 32);
 
         /* 50×30→47.9×28.75，x=159（padding 7.67 + 该宽度）；旋钮 24→23，开态 left 23→22 */
-        sw = axk_home_box(rw, 159, 17, 48, 29, LV_RADIUS_CIRCLE, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        sw = axk_home_box(rw, 158, 18, 47, 28, LV_RADIUS_CIRCLE, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_sw[i] = sw;
-        s_cc_knob[i] = axk_home_box(sw, 3, 3, 23, 23, LV_RADIUS_CIRCLE, 0x8A929EU,
+        s_cc_knob[i] = axk_home_box(sw, 3, 3, 22, 22, LV_RADIUS_CIRCLE, 0x8A929EU,
                                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(sw, 0x152131U, 0U);
