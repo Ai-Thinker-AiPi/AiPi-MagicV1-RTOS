@@ -274,6 +274,78 @@ static int cmd_bl(int argc, char **argv)
 
 SHELL_CMD_EXPORT_ALIAS(cmd_bl, bl, "Panel brightness: bl <0-255> | bl auto on|off | bl status");
 
+/**
+ * @brief 调试：把 LVGL DIRECT 逻辑帧缓冲 RLE 成 hex 行打到串口（像素 diff 用）
+ *
+ * @note  cshot [y0 [y1]]：默认整屏 0..460。每 run 3 字节：rgb565(LE,2B) + count(1B)。
+ *        行格式 "CS<seq> <hex>"，结束 "CSHOT END <runs>"。
+ */
+static int cmd_cshot(int argc, char **argv)
+{
+    void *f0 = NULL;
+    void *f1 = NULL;
+    uint32_t bytes = 0U;
+    const uint16_t *px;
+    uint32_t y0 = 0U;
+    uint32_t y1 = 460U;
+    uint32_t end;
+    uint32_t i;
+    uint32_t seq = 0U;
+    uint32_t runs = 0U;
+    char hex[64];
+    uint32_t hp = 0U;
+
+    if (argc >= 2) {
+        y0 = (uint32_t)atoi(argv[1]);
+    }
+    if (argc >= 3) {
+        y1 = (uint32_t)atoi(argv[2]);
+    }
+    if (y1 > 460U) {
+        y1 = 460U;
+    }
+    if (y0 >= y1) {
+        return 0;
+    }
+    axk_lcd_get_frames(&f0, &f1, &bytes);
+    if ((f0 == NULL) || (bytes < (460U * 460U * 2U))) {
+        AXK_LOGW("[cshot] no frame buffer");
+        return 0;
+    }
+    px = (const uint16_t *)f0;
+    end = y1 * 460U;
+    i = y0 * 460U;
+    AXK_LOGI("CSHOT BEG %u %u", (unsigned)y0, (unsigned)y1);
+    while (i < end) {
+        uint16_t v = px[i];
+        uint32_t c = 1U;
+
+        while (((i + c) < end) && (px[i + c] == v) && (c < 255U)) {
+            c++;
+        }
+        hp += (uint32_t)sprintf(hex + hp, "%02x%02x%02x", (unsigned)(v & 0xFFU),
+                                (unsigned)((v >> 8) & 0xFFU), (unsigned)c);
+        i += c;
+        runs++;
+        if (hp >= 48U) {
+            hex[hp] = '\0';
+            AXK_LOGI("CS%05u %s", (unsigned)seq, hex);
+            seq++;
+            hp = 0U;
+            vTaskDelay(pdMS_TO_TICKS(1));   /* 节流：避免日志 burst 丢行 */
+        }
+    }
+    if (hp > 0U) {
+        hex[hp] = '\0';
+        AXK_LOGI("CS%05u %s", (unsigned)seq, hex);
+        seq++;
+    }
+    AXK_LOGI("CSHOT END %u", (unsigned)runs);
+    return 0;
+}
+
+SHELL_CMD_EXPORT_ALIAS(cmd_cshot, cshot, "dump LVGL frame (RLE hex) for pixel diff: cshot [y0 y1]");
+
 
 /**
  * @brief 按休眠等级设置 LVGL 刷新周期
