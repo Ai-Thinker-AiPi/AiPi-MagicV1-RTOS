@@ -232,25 +232,6 @@ static int cmd_bl(int argc, char **argv)
         return 0;
     }
 
-    if ((strcmp(argv[1], "sim") == 0) && (argc >= 3)) {
-        if (argc >= 5) {
-            axk_touch_debug_sim_point((uint16_t)atoi(argv[3]), (uint16_t)atoi(argv[4]));
-        }
-        axk_touch_debug_sim(strcmp(argv[2], "1") == 0);
-        AXK_LOGI("[bl] touch sim %s", (strcmp(argv[2], "1") == 0) ? "down" : "up");
-        return 0;
-    }
-
-    /* 调试：模拟一次短按（同命令内按下→60ms→抬起），串口往返延迟下也能产生 TAP */
-    if ((strcmp(argv[1], "tap") == 0) && (argc >= 4)) {
-        axk_touch_debug_sim_point((uint16_t)atoi(argv[2]), (uint16_t)atoi(argv[3]));
-        axk_touch_debug_sim(true);
-        vTaskDelay(pdMS_TO_TICKS(60));
-        axk_touch_debug_sim(false);
-        AXK_LOGI("[bl] touch sim tap (%s,%s)", argv[2], argv[3]);
-        return 0;
-    }
-
     if ((strcmp(argv[1], "auto") == 0) && (argc >= 3)) {
         s_bl_auto = (strcmp(argv[2], "on") == 0);
         AXK_LOGI("bl auto %s", s_bl_auto ? "on" : "off");

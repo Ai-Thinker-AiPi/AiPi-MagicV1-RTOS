@@ -107,14 +107,6 @@ bool axk_touch_last_release_was_tap(void);
  */
 void axk_touch_debug_sim(bool down);
 
-/**
- * @brief 调试：设置模拟触摸的逻辑坐标
- *
- * @param[in] x 逻辑 x
- * @param[in] y 逻辑 y
- * @return void
- */
-void axk_touch_debug_sim_point(uint16_t x, uint16_t y);
 
 /**
  * @brief 调试：把空闲计时往前调（快速触发 DIM/OFF）

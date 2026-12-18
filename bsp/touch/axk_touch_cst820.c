@@ -85,9 +85,6 @@ static uint32_t s_axk_touch_gesture_max_d2;
 static volatile bool s_axk_touch_last_tap;
 
 /** @brief 调试用模拟触摸状态 */
-static volatile bool s_axk_touch_sim_down;
-static int32_t s_axk_touch_sim_x = 230;
-static int32_t s_axk_touch_sim_y = 230;
 
 /**
  * @brief 触摸 INT 中断回调（IO43 下降沿）
@@ -326,14 +323,13 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     static uint32_t s_last_poll_ms;
     axk_touch_point_t p;
     uint32_t now = bflb_mtimer_get_time_ms();
-    bool sim_down = s_axk_touch_sim_down;
 
     (void)indev;
 
     /* 读取条件：INT 触发 / 正在按住 / 轮询兜底到期。
      * 兜底必须有：一旦 TP_INT 没接或没触发，纯 INT 方案会让触摸彻底失效
      * （实测就是这样：自动变暗后触摸无反应，屏幕亮度也回不来）。 */
-    if (!sim_down && !s_axk_touch_irq && !s_axk_touch_pressed &&
+    if (!s_axk_touch_irq && !s_axk_touch_pressed &&
         ((now - s_last_poll_ms) < AXK_TOUCH_FALLBACK_MS)) {
         data->state = LV_INDEV_STATE_RELEASED;
         return;
@@ -341,13 +337,7 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     s_last_poll_ms = now;
     s_axk_touch_irq = false;
 
-    if (sim_down) {
-        p.points = 1U;
-        p.x = (uint16_t)s_axk_touch_sim_x;
-        p.y = (uint16_t)s_axk_touch_sim_y;
-    }
-
-    if (sim_down || ((axk_touch_read(&p) == 0) && (p.points > 0U))) {
+    if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
         s_axk_touch_pressed = true;
         s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
 
@@ -460,33 +450,6 @@ void axk_touch_mark_activity(void)
 bool axk_touch_last_release_was_tap(void)
 {
     return s_axk_touch_last_tap;
-}
-
-/**
- * @brief 调试：模拟触摸按下/抬起（无物理触摸时验证点击过滤）
- *
- * @param[in] down true=按下 false=抬起
- * @return void
- */
-void axk_touch_debug_sim(bool down)
-{
-    if (down) {
-        s_axk_touch_last_tap = false;
-    }
-    s_axk_touch_sim_down = down;
-}
-
-/**
- * @brief 调试：设置模拟触摸的逻辑坐标
- *
- * @param[in] x 逻辑 x
- * @param[in] y 逻辑 y
- * @return void
- */
-void axk_touch_debug_sim_point(uint16_t x, uint16_t y)
-{
-    s_axk_touch_sim_x = (int32_t)x;
-    s_axk_touch_sim_y = (int32_t)y;
 }
 
 /**
