@@ -1791,6 +1791,11 @@ static uint8_t s_cc_open;
 static uint8_t s_cc_closing;       /* 1 = 上滑折叠动画进行中 */
 static uint8_t s_cc_drag;          /* 1 = 顶部下拉跟随触摸中 */
 static uint8_t s_cc_drag_up;       /* 1 = 已展开时上滑跟手 */
+static volatile uint8_t s_cc_pwr_opt[6];     /* 0xFF=无；否则期望 cmd 态（点击后乐观显示） */
+static uint8_t s_cc_pwr_req_ch;
+static uint8_t s_cc_pwr_req_val;
+static volatile uint8_t s_cc_pwr_req_busy;
+static TaskHandle_t s_cc_pwr_task_h;
 static uint8_t s_cc_drag_shown;
 static int32_t s_cc_drag_start_y;
 static int32_t s_cc_drag_dy;
@@ -1922,13 +1927,41 @@ static void axk_home_cc_tile_cb(lv_event_t *e)
 }
 
 /** @brief 通道电源开关：tools/call 1.(CH) 写 0/1（Power 通道电源） */
+/** @brief 开关点击的电源调用工作线程：把 transport 重试移出 LVGL 回调（原来最多阻塞 600ms） */
+static void axk_home_cc_pwr_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint8_t i;
+        uint8_t val;
+        int16_t out = 0;
+        int32_t ret = -1;
+
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        i = s_cc_pwr_req_ch;
+        val = s_cc_pwr_req_val;
+        for (uint32_t k = 0U; k < 5U; k++) {
+            ret = axk_ddcp_app_call(1U, (uint8_t)(i + 1U), (int16_t)val, &out);
+            if (ret == 0) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(120));   /* 遥测采样占用 transport 时重试 */
+        }
+        AXK_LOGI("[ui] cc ch%u power %s ret=%d", (unsigned)(i + 1U),
+                 (val != 0U) ? "on" : "off", (int)ret);
+        if (ret != 0) {
+            s_cc_pwr_opt[i] = 0xFFU;          /* 失败回滚，下一拍 refresh 显示实际状态 */
+        }
+        s_cc_pwr_req_busy = 0U;
+    }
+}
+
 static void axk_home_cc_sw_cb(lv_event_t *e)
 {
     uintptr_t i;
     axk_ddcp_power_telemetry_t tel = {0};
-    int16_t out = 0;
     uint8_t cur_on;
-    int32_t ret;
+    uint8_t tgt;
 
     if (!axk_home_click_is_tap(e)) {
         return;
@@ -1937,23 +1970,30 @@ static void axk_home_cc_sw_cb(lv_event_t *e)
     if (i >= 6U) {
         return;
     }
+    if (s_cc_pwr_req_busy != 0U) {
+        return;   /* 上一笔请求还在跑，忽略连点 */
+    }
     (void)axk_ddcp_app_power_telemetry(&tel);
     if ((tel.cmd_valid == 0U) || (s_cc_chstate[i] == AXK_CC_ST_EMPTY)) {
         AXK_LOGW("[ui] cc ch%u switch ignored (empty/unknown)", (unsigned)(i + 1U));
         return;
     }
     cur_on = (((tel.cmd_mask >> i) & 1U) != 0U) ? 1U : 0U;
-    ret = -1;
-    for (uint32_t k = 0U; k < 5U; k++) {
-        ret = axk_ddcp_app_call(1U, (uint8_t)(i + 1U), (cur_on != 0U) ? 0 : 1, &out);
-        if (ret == 0) {
-            break;
+    tgt = (cur_on != 0U) ? 0U : 1U;
+
+    if (s_cc_pwr_task_h == NULL) {
+        if (xTaskCreate(axk_home_cc_pwr_task, "ccpwr", (4U * 1024U) / sizeof(StackType_t), NULL,
+                        tskIDLE_PRIORITY + 3U, &s_cc_pwr_task_h) != pdPASS) {
+            s_cc_pwr_task_h = NULL;
+            return;
         }
-        vTaskDelay(pdMS_TO_TICKS(120));   /* 遥测采样占用 transport 时重试（同 pwr_call） */
     }
-    AXK_LOGI("[ui] cc ch%u power %s ret=%d", (unsigned)(i + 1U),
-             (cur_on != 0U) ? "off" : "on", (int)ret);
-    axk_home_cc_refresh();
+    s_cc_pwr_req_ch = (uint8_t)i;
+    s_cc_pwr_req_val = tgt;
+    s_cc_pwr_opt[i] = tgt;         /* 乐观 UI */
+    s_cc_pwr_req_busy = 1U;
+    axk_home_cc_refresh();          /* 立即显示新开关态，不等 2s 遥测 */
+    (void)xTaskNotifyGive(s_cc_pwr_task_h);
 }
 
 static void axk_home_cc_close_cb(lv_event_t *e)
@@ -1971,6 +2011,9 @@ static void axk_home_cc_create(lv_obj_t *s)
     uint32_t k;
     uint32_t i;
 
+    for (i = 0U; i < 6U; i++) {
+        s_cc_pwr_opt[i] = 0xFFU;
+    }
     s_cc = axk_home_box(s, 0, 0, 460, 460, 0, AXK_CC_COL_BG, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_SCROLLABLE);
@@ -2175,6 +2218,13 @@ static void axk_home_cc_refresh(void)
             lv_obj_set_pos(s_cc_chunit[i], xs + sn.x + 2, 30);
         }
 
+        if (s_cc_pwr_opt[i] != 0xFFU) {
+            if (s_cc_pwr_opt[i] == cmd_on) {
+                s_cc_pwr_opt[i] = 0xFFU;      /* 遥测已确认，清乐观态 */
+            } else {
+                cmd_on = s_cc_pwr_opt[i];     /* 乐观态：点击后立即显示目标状态 */
+            }
+        }
         sw_on = cmd_on;   /* 开关实际状态跟 Power cmd_mask（与是否有设备无关） */
         lv_obj_set_style_bg_color(s_cc_sw[i], lv_color_hex((sw_on != 0U) ? AXK_CC_COL_BLUE : 0x252B33U), 0);
         lv_obj_set_style_bg_color(s_cc_knob[i], lv_color_hex((sw_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
