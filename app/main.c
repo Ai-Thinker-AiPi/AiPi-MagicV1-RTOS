@@ -246,7 +246,7 @@ static void axk_display_init_task(void *arg)
     (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
 
     /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
-    if (axk_ws2812_init(8U) == 0) {
+    if (axk_ws2812_init(24U) == 0) {
         (void)axk_ws2812_fill(0U, 32U, 0U);
     }
 

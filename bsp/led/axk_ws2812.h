@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 /** @brief 灯环最大灯数 */
-#define AXK_WS2812_MAX_LEDS 16U
+#define AXK_WS2812_MAX_LEDS 24U
 
 /**
  * @brief 初始化（供电使能 + 数据脚）
