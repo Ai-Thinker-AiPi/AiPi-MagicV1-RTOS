@@ -2113,18 +2113,14 @@ static void axk_home_cc_refresh(void)
 
         /* 实际开/关以 Power 的 cmd_mask 为准；未接入设备也走“关闭”灰卡样式 */
         if (cmd_on == 0U) {
-            st = AXK_CC_ST_OFF;
+            st = AXK_CC_ST_OFF;   /* 只有 Power 说关才是灰卡 */
         } else if ((ddcp_ok != 0U) && (((tel.over_mask >> i) & 1U) != 0U)) {
             st = AXK_CC_ST_WARN;
-        } else if (has != 0U) {
-            st = AXK_CC_ST_ON;
         } else {
-            st = AXK_CC_ST_OFF;
+            st = AXK_CC_ST_ON;     /* Power cmd=1 → 开启（与是否有设备无关） */
         }
 
-        if (has == 0U) {
-            (void)snprintf(vt, sizeof(vt), "%s", "--");
-        } else if (cmd_on == 0U) {
+        if (cmd_on == 0U) {
             (void)snprintf(vt, sizeof(vt), "%s", "0");
         } else if ((ddcp_ok != 0U) && (((tel.avg_valid >> i) & 1U) != 0U)) {
             (void)snprintf(vt, sizeof(vt), "%d", (int)tel.avg_ma[i]);
