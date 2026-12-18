@@ -1975,7 +1975,7 @@ static void axk_home_cc_create(lv_obj_t *s)
     lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_SCROLLABLE);
 
     (void)axk_home_box(s_cc, 211, 11, 38, 4, 2, 0x3A4049U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 14, 22);
+    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 14, 26);   /* ink top 27 对齐基准 */
 
     for (k = 0U; k < 3U; k++) {
         lv_obj_t *t = axk_home_box(s_cc, 12 + (int32_t)k * 148, 57, 139, 84, 13,
