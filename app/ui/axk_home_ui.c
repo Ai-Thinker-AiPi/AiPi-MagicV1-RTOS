@@ -2220,7 +2220,7 @@ static void axk_home_cc_close(void)
 
 /**
  * @brief 顶部下拉：实时跟随触摸（PRESSED/PRESSING/RELEASED 冒泡到 screen）
- *        y = dy - 460；dy 到 230（屏高 50%）→ 直接展开；未到 50% 松手 → 收回。
+ *        y = dy - 460 全程跟手（无阈值）；拉到近乎全屏(dy>=420) → 展开；其它松手 → 收回。
  */
 static void axk_home_cc_press_cb(lv_event_t *e)
 {
@@ -2251,8 +2251,8 @@ static void axk_home_cc_press_cb(lv_event_t *e)
             return;
         }
         dy = p.y - s_cc_drag_start_y;
-        if (dy < 8) {
-            return;               /* 小于 8px：普通点击，不显示面板 */
+        if (dy < 0) {
+            dy = 0;
         }
         if (dy > 460) {
             dy = 460;
@@ -2264,15 +2264,15 @@ static void axk_home_cc_press_cb(lv_event_t *e)
             axk_home_cc_refresh();
             s_cc_drag_shown = 1U;
         }
-        if (dy >= 230) {
-            /* 下拉到 50% → 直接展开（不等松手） */
+        /* 不设阈值：全程 y = dy - 460 跟随手指 */
+        lv_obj_set_y(s_cc, dy - 460);
+        if (dy >= 420) {
+            /* 拉满 → 展开（s_cc_open=1，之后的 PRESSING/RELEASED 不再处理） */
             s_cc_drag = 0U;
             s_cc_drag_shown = 0U;
             axk_home_cc_open();
             lv_obj_set_pos(s_cc, 0, 0);
-            AXK_LOGI("[ui] cc snap open at dy=%d", (int)dy);
-        } else {
-            lv_obj_set_y(s_cc, dy - 460);
+            AXK_LOGI("[ui] cc pull open at dy=%d", (int)dy);
         }
         return;
     }
