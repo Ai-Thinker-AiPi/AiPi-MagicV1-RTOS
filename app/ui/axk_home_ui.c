@@ -2220,7 +2220,7 @@ static void axk_home_cc_close(void)
 
 /**
  * @brief 顶部下拉：实时跟随触摸（PRESSED/PRESSING/RELEASED 冒泡到 screen）
- *        y = dy - 460 全程跟手（无阈值）；拉到近乎全屏(dy>=420) → 展开；其它松手 → 收回。
+ *        y = dy - 460 全程跟手；松手（dy>0）→ 展开；纯点击（dy==0）→ 不展开。
  */
 static void axk_home_cc_press_cb(lv_event_t *e)
 {
@@ -2264,26 +2264,36 @@ static void axk_home_cc_press_cb(lv_event_t *e)
             axk_home_cc_refresh();
             s_cc_drag_shown = 1U;
         }
-        /* 不设阈值：全程 y = dy - 460 跟随手指 */
+        /* 不设阈值：全程 y = dy - 460 跟随手指；松手（RELEASED）时再决定展开 */
         lv_obj_set_y(s_cc, dy - 460);
-        if (dy >= 420) {
-            /* 拉满 → 展开（s_cc_open=1，之后的 PRESSING/RELEASED 不再处理） */
-            s_cc_drag = 0U;
-            s_cc_drag_shown = 0U;
-            axk_home_cc_open();
-            lv_obj_set_pos(s_cc, 0, 0);
-            AXK_LOGI("[ui] cc pull open at dy=%d", (int)dy);
-        }
         return;
     }
-    if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
+    if (code == LV_EVENT_RELEASED) {
+        if (s_cc_drag != 0U) {
+            int32_t dy = s_cc_drag_dy;
+
+            s_cc_drag = 0U;
+            if (s_cc_drag_shown != 0U) {
+                s_cc_drag_shown = 0U;
+                if (dy > 0) {
+                    /* 跟随拖动过 → 松手即展开（不设进度阈值） */
+                    axk_home_cc_open();
+                    lv_obj_set_pos(s_cc, 0, 0);
+                    AXK_LOGI("[ui] cc release open dy=%d", (int)dy);
+                } else {
+                    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);   /* 纯点击：不展开 */
+                    lv_obj_set_pos(s_cc, 0, 0);
+                }
+            }
+        }
+    } else if (code == LV_EVENT_PRESS_LOST) {
         if (s_cc_drag != 0U) {
             s_cc_drag = 0U;
             if (s_cc_drag_shown != 0U) {
                 s_cc_drag_shown = 0U;
                 lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_cc, 0, 0);
-                AXK_LOGI("[ui] cc drag cancel dy=%d", (int)s_cc_drag_dy);
+                AXK_LOGI("[ui] cc drag lost dy=%d", (int)s_cc_drag_dy);
             }
         }
     }
