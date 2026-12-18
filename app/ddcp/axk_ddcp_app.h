@@ -57,6 +57,15 @@ uint8_t axk_ddcp_app_has_cap(uint8_t plugin_id, uint8_t cap_id);
  */
 uint8_t axk_ddcp_app_power_insert_mask(void);
 
+/**
+ * @brief 取 Power notifications/event 驱动的在位掩码（仅通知；不是 read8 level）
+ *
+ * @return uint8_t bit0..5 对应 CH1..CH6，1=最近一次通知为接入
+ * @note “插入/拔出提示”的权威（v0.2.15：主机控电不产生通知、不改此掩码）；
+ *       read8 变化只更新供电/负载状态显示，不触发重握手/重新扫描。
+ */
+uint8_t axk_ddcp_app_power_notif_mask(void);
+
 /** @brief Power 遥测快照（6 路电流与状态位图；后台采样任务发布，UI 只读缓存） */
 typedef struct {
     uint32_t seq;            /**< 采样序号：每发布一轮递增（0 表示尚未采样） */
