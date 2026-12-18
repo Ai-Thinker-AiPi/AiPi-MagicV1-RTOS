@@ -535,9 +535,24 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
 
     ret = axk_cap_invoke_id(&s_reg, plugin_id, cap_id, in, out);
     if (ret == AXK_OK) {
-        /* Power 1.7 read index8 是负载在位位图；每次读取成功后同步跟踪掩码 */
+        /* Power 1.7 read index8 是负载在位位图；每次读取成功后同步跟踪掩码。
+         * 兜底：Power 经 tools/call 控制过通道电源后不再主动上报 notifications/event，
+         * 所以位图变化时按 ddcp_on_event 同样方式驱动 CH 槽位（只在变化位上调）。 */
         if ((plugin_id == 1U) && (cap_id == 7U) && (in == 8)) {
-            s_power_insert_mask = (uint8_t)((uint16_t)*out & 0x3FU);
+            uint8_t prev = s_power_insert_mask;
+            uint8_t now = (uint8_t)((uint16_t)*out & 0x3FU);
+            uint8_t diff = (uint8_t)(prev ^ now);
+
+            s_power_insert_mask = now;
+            if (diff != 0U) {
+                for (uint8_t i = 0U; i < 6U; i++) {
+                    uint8_t bit = (uint8_t)(1U << i);
+
+                    if ((diff & bit) != 0U) {
+                        axk_ch_ddcp_power_event(i, ((now & bit) != 0U) ? 1U : 0U);
+                    }
+                }
+            }
         }
         return AXK_OK;
     }
