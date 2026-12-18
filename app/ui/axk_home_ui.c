@@ -1974,11 +1974,11 @@ static void axk_home_cc_create(lv_obj_t *s)
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_SCROLLABLE);
 
-    (void)axk_home_box(s_cc, 211, 10, 38, 4, 2, 0x3A4049U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 13, 21);
+    (void)axk_home_box(s_cc, 211, 11, 38, 4, 2, 0x3A4049U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_cc_font_title, 14, 22);
 
     for (k = 0U; k < 3U; k++) {
-        lv_obj_t *t = axk_home_box(s_cc, 12 + (int32_t)k * 148, 56, 140, 84, 13,
+        lv_obj_t *t = axk_home_box(s_cc, 12 + (int32_t)k * 148, 57, 139, 84, 13,
                                    AXK_CC_COL_TILE_BG, LV_OPA_COVER, AXK_CC_COL_TILE_BD,
                                    LV_OPA_COVER, 1);
         lv_obj_t *circ;
@@ -1988,9 +1988,8 @@ static void axk_home_cc_create(lv_obj_t *s)
         axk_home_press_feedback(t, 0x152131U, 0U);
         lv_obj_add_event_cb(t, axk_home_cc_tile_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)k);
 
-        /* 圆底实测 bbox: x 66/214/361, y 71..102（tile y56 → +15） */
-        static const int8_t circ_dx[3] = {54, 54, 53};
-        circ = axk_home_box(t, circ_dx[k], 15, 33, 32, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
+        /* html2lvgl DOM 实测: qi x 66/214/362, y70, 33×33 → tile y57 时 rel y13, dx54 */
+        circ = axk_home_box(t, 54, 13, 33, 33, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
                             LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_tile_circ[k] = circ;
         {
@@ -2005,16 +2004,16 @@ static void axk_home_cc_create(lv_obj_t *s)
         }
 
         s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_cc_font_tile, 0, 54);
-        lv_obj_set_width(s_cc_tile_name[k], 140);
+        lv_obj_set_width(s_cc_tile_name[k], 139);
         lv_obj_set_style_text_align(s_cc_tile_name[k], LV_TEXT_ALIGN_CENTER, 0);
     }
 
-    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 13, 154);
+    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_cc_font_section, 14, 154);
 
     for (i = 0U; i < 6U; i++) {
         int32_t col = (int32_t)(i % 2U);
         int32_t row = (int32_t)(i / 2U);
-        lv_obj_t *rw = axk_home_box(s_cc, 12 + col * 221, 177 + row * 71, 215, 63, 11,
+        lv_obj_t *rw = axk_home_box(s_cc, 12 + col * 221, 177 + row * 71, 214, 63, 11,
                                      AXK_CC_COL_ROW_BG, LV_OPA_COVER, AXK_CC_COL_ROW_BD,
                                      LV_OPA_COVER, 1);
         lv_obj_t *sw;
@@ -2027,16 +2026,16 @@ static void axk_home_cc_create(lv_obj_t *s)
         s_cc_bar[i] = axk_home_box(rw, 2, 10, 3, 44, 2, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
         (void)snprintf(nb, sizeof(nb), "CH%u", (unsigned)(i + 1U));
-        s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_cc_font_ch, 12, 0);
-        lv_obj_align(s_cc_chname[i], LV_ALIGN_LEFT_MID, 12, 0);
+        s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_cc_font_ch, 13, 0);
+        lv_obj_align(s_cc_chname[i], LV_ALIGN_LEFT_MID, 13, 0);
 
-        s_cc_chval[i] = axk_home_label(rw, "--", 0xE6EAF0U, &axk_cc_num, 94, 17);
-        s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_cc_font_unit, 124, 32);
+        s_cc_chval[i] = axk_home_label(rw, "--", 0xE6EAF0U, &axk_cc_num, 95, 18);
+        s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_cc_font_unit, 129, 30);
 
         /* 50×30→47.9×28.75，x=159（padding 7.67 + 该宽度）；旋钮 24→23，开态 left 23→22 */
-        sw = axk_home_box(rw, 158, 18, 47, 28, LV_RADIUS_CIRCLE, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        sw = axk_home_box(rw, 158, 18, 48, 29, LV_RADIUS_CIRCLE, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_cc_sw[i] = sw;
-        s_cc_knob[i] = axk_home_box(sw, 3, 3, 22, 22, LV_RADIUS_CIRCLE, 0x8A929EU,
+        s_cc_knob[i] = axk_home_box(sw, 3, 2, 23, 23, LV_RADIUS_CIRCLE, 0x8A929EU,
                                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
         axk_home_press_feedback(sw, 0x152131U, 0U);
@@ -2044,7 +2043,7 @@ static void axk_home_cc_create(lv_obj_t *s)
     }
 
     {
-        lv_obj_t *btn = axk_home_box(s_cc, 210, 408, 40, 40, LV_RADIUS_CIRCLE, 0x0D1014U,
+        lv_obj_t *btn = axk_home_box(s_cc, 211, 407, 38, 38, LV_RADIUS_CIRCLE, 0x0D1014U,
                                      LV_OPA_COVER, 0x2B313AU, LV_OPA_COVER, 1);
         lv_obj_t *chev;
 
@@ -2171,18 +2170,18 @@ static void axk_home_cc_refresh(void)
             lv_text_get_size(&sn, vt, &axk_cc_num, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             lv_text_get_size(&su, "mA", &axk_cc_font_unit, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             tw = sn.x + 2 + su.x;
-            xs = 94 + (60 - tw) / 2;
+            xs = 92 + (59 - tw) / 2;
             if (xs < 80) {
                 xs = 80;
             }
-            lv_obj_set_pos(s_cc_chval[i], xs, 17);
-            lv_obj_set_pos(s_cc_chunit[i], xs + sn.x + 2, 32);
+            lv_obj_set_pos(s_cc_chval[i], xs, 18);
+            lv_obj_set_pos(s_cc_chunit[i], xs + sn.x + 2, 30);
         }
 
         sw_on = ((st == AXK_CC_ST_ON) || (st == AXK_CC_ST_WARN)) ? 1U : 0U;
         lv_obj_set_style_bg_color(s_cc_sw[i], lv_color_hex((sw_on != 0U) ? AXK_CC_COL_BLUE : 0x252B33U), 0);
         lv_obj_set_style_bg_color(s_cc_knob[i], lv_color_hex((sw_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
-        lv_obj_set_pos(s_cc_knob[i], (sw_on != 0U) ? 22 : 3, 3);
+        lv_obj_set_pos(s_cc_knob[i], (sw_on != 0U) ? 22 : 3, 2);
         lv_obj_set_style_opa(s_cc_sw[i], (st == AXK_CC_ST_EMPTY) ? LV_OPA_40 : LV_OPA_COVER, 0);
 
         if (first_time != 0U) {
