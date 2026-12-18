@@ -2111,19 +2111,20 @@ static void axk_home_cc_refresh(void)
         uint8_t sw_on;
         uint8_t first_time;
 
-        if (has == 0U) {
-            st = AXK_CC_ST_EMPTY;
-        } else if (cmd_on == 0U) {
+        /* 实际开/关以 Power 的 cmd_mask 为准；未接入设备也走“关闭”灰卡样式 */
+        if (cmd_on == 0U) {
             st = AXK_CC_ST_OFF;
         } else if ((ddcp_ok != 0U) && (((tel.over_mask >> i) & 1U) != 0U)) {
             st = AXK_CC_ST_WARN;
-        } else {
+        } else if (has != 0U) {
             st = AXK_CC_ST_ON;
+        } else {
+            st = AXK_CC_ST_OFF;
         }
 
-        if (st == AXK_CC_ST_EMPTY) {
+        if (has == 0U) {
             (void)snprintf(vt, sizeof(vt), "%s", "--");
-        } else if (st == AXK_CC_ST_OFF) {
+        } else if (cmd_on == 0U) {
             (void)snprintf(vt, sizeof(vt), "%s", "0");
         } else if ((ddcp_ok != 0U) && (((tel.avg_valid >> i) & 1U) != 0U)) {
             (void)snprintf(vt, sizeof(vt), "%d", (int)tel.avg_ma[i]);
@@ -2178,7 +2179,7 @@ static void axk_home_cc_refresh(void)
             lv_obj_set_pos(s_cc_chunit[i], xs + sn.x + 2, 30);
         }
 
-        sw_on = ((st == AXK_CC_ST_ON) || (st == AXK_CC_ST_WARN)) ? 1U : 0U;
+        sw_on = cmd_on;   /* 开关实际状态跟 Power cmd_mask（与是否有设备无关） */
         lv_obj_set_style_bg_color(s_cc_sw[i], lv_color_hex((sw_on != 0U) ? AXK_CC_COL_BLUE : 0x252B33U), 0);
         lv_obj_set_style_bg_color(s_cc_knob[i], lv_color_hex((sw_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
         lv_obj_set_pos(s_cc_knob[i], (sw_on != 0U) ? 22 : 3, 2);
