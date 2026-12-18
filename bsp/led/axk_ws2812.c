@@ -17,6 +17,9 @@
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_wo.h"
+#include "bflb_l1c.h"
+#include "bflb_mtimer.h"
+#include "dma_mgr.h"
 
 #include "axk/common/axk_log.h"
 #include "axk_ws2812.h"
@@ -36,6 +39,14 @@ static uint8_t s_ws_leds;
 /** @brief WO 发送缓冲：每颗灯 24 个 bit，每 bit 一个 16 bit FIFO 项（高 16 位对齐引脚） */
 static uint16_t s_ws_buf[AXK_WS2812_MAX_LEDS * 24U] __attribute__((aligned(32)));
 static struct bflb_wo_cfg_s s_ws_cfg;
+
+/** @brief WO TX DMA 通道（dma_mgr 分配）与 LLI 描述符；DMA 不可用则回退 push_fifo */
+static struct bflb_device_s *s_ws_dma;
+static dma_mgr_periph_info_t s_ws_dma_info;
+static struct bflb_dma_channel_config_s s_ws_dma_cfg;
+static ATTR_NOCACHE_RAM_SECTION struct bflb_dma_channel_lli_pool_s s_ws_lli[4];
+static ATTR_NOCACHE_RAM_SECTION struct bflb_dma_channel_lli_transfer_s s_ws_xfer[1];
+static uint8_t s_ws_dma_ok;
 
 int32_t axk_ws2812_init(uint8_t leds)
 {
@@ -68,7 +79,37 @@ int32_t axk_ws2812_init(uint8_t leds)
     bflb_wo_init(s_ws_wo, &s_ws_cfg);
     bflb_wo_pin_init(s_ws_wo, AXK_WS2812_PIN_DIN, WO_MODE_WRITE);
 
-    AXK_LOGI("[led] ws2812 ready via WO (%u leds, EN=IO%u DIN=IO%u)", (unsigned)leds,
+    /* WO + DMA：申请 WO TX 的 DMA 通道，由它按 WO FIFO 请求喂 bit 流 */
+    s_ws_dma_ok = 0U;
+    s_ws_dma = NULL;
+    {
+        const dma_mgr_request_t req = { .periph = s_ws_wo, .event = DMA_MGR_EVENT_TX };
+
+        if (dma_mgr_request(&req, &s_ws_dma) == 0) {
+            if (dma_mgr_get_periph_info(s_ws_dma, &s_ws_dma_info) == 0) {
+                (void)memset(&s_ws_dma_cfg, 0, sizeof(s_ws_dma_cfg));
+                s_ws_dma_cfg.direction = DMA_MEMORY_TO_PERIPH;
+                s_ws_dma_cfg.src_req = DMA_REQUEST_NONE;
+                s_ws_dma_cfg.dst_req = s_ws_dma_info.request_id;
+                s_ws_dma_cfg.src_addr_inc = DMA_ADDR_INCREMENT_ENABLE;
+                s_ws_dma_cfg.dst_addr_inc = DMA_ADDR_INCREMENT_DISABLE;
+                s_ws_dma_cfg.src_burst_count = DMA_BURST_INCR8;
+                s_ws_dma_cfg.dst_burst_count = DMA_BURST_INCR8;
+                s_ws_dma_cfg.src_width = DMA_DATA_WIDTH_16BIT;
+                s_ws_dma_cfg.dst_width = DMA_DATA_WIDTH_16BIT;
+                bflb_dma_channel_init(s_ws_dma, &s_ws_dma_cfg);
+                bflb_dma_channel_tcint_mask(s_ws_dma, true);
+                bflb_wo_enable_dma(s_ws_wo);
+                s_ws_dma_ok = 1U;
+            } else {
+                (void)dma_mgr_release(s_ws_dma);
+                s_ws_dma = NULL;
+            }
+        }
+    }
+
+    AXK_LOGI("[led] ws2812 ready via WO%s (%u leds, EN=IO%u DIN=IO%u)",
+             (s_ws_dma_ok != 0U) ? "+DMA" : "", (unsigned)leds,
              (unsigned)AXK_WS2812_PIN_EN, (unsigned)AXK_WS2812_PIN_DIN);
     return 0;
 }
@@ -92,6 +133,30 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
             slot[j + 8U] = (uint16_t)(((grb >> (15U - j)) & 1U) << (AXK_WS2812_PIN_DIN % 16U));
             slot[j + 16U] = (uint16_t)(((grb >> (7U - j)) & 1U) << (AXK_WS2812_PIN_DIN % 16U));
         }
+    }
+
+    if (s_ws_dma_ok != 0U) {
+        uint32_t bytes = (uint32_t)s_ws_leds * 24U * 2U;
+        uint32_t t0;
+
+        /* DMA 读的是主存里的缓冲：送之前把 dcache 清干净（CPU 刚写完 bit 展开） */
+        bflb_l1c_dcache_clean_invalidate_range(s_ws_buf, bytes);
+        s_ws_xfer[0].src_addr = (uint32_t)(uintptr_t)s_ws_buf;
+        s_ws_xfer[0].dst_addr = s_ws_dma_info.fifo_addr;
+        s_ws_xfer[0].nbytes = bytes;
+        if (bflb_dma_channel_lli_reload(s_ws_dma, s_ws_lli,
+                                        (uint32_t)(sizeof(s_ws_lli) / sizeof(s_ws_lli[0])),
+                                        s_ws_xfer, 1U) >= 0) {
+            bflb_dma_channel_start(s_ws_dma);
+            /* DMA 把数据写进 WO FIFO 之后，WO 还要把 FIFO 里的波形打完（24 灯 ≈0.72 ms） */
+            t0 = bflb_mtimer_get_time_ms();
+            while (bflb_dma_channel_isbusy(s_ws_dma) &&
+                   ((bflb_mtimer_get_time_ms() - t0) < 100U)) {
+            }
+            bflb_mtimer_delay_us(1500U);
+            return 0;
+        }
+        AXK_LOGW("[led] dma lli reload failed, fallback push_fifo");
     }
 
     (void)bflb_wo_push_fifo(s_ws_wo, s_ws_buf, (uint32_t)s_ws_leds * 24U);
