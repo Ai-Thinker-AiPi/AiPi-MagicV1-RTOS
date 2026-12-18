@@ -47,6 +47,8 @@ static TaskHandle_t s_axk_wifi_task;
 
 /** @brief 运行时配置的 listen_interval（1..100，下次连接生效） */
 static volatile uint8_t s_axk_wifi_listen = AXK_WIFI_LISTEN_INTERVAL;
+/** @brief 控制中心 WiFi 磁贴总开关：false=暂停连接/自动重连并断开 */
+static volatile bool s_axk_wifi_enabled = true;
 
 /** @brief 当前是否处于 PS 模式 */
 static volatile bool s_axk_wifi_ps;
@@ -121,6 +123,17 @@ static void axk_wifi_task(void *arg)
     /* 频段跟随：先自动（跟随 AP），失败再 5G / 2.4G 各试一次；掉线自动重来 */
     for (;;) {
         uint8_t ch = 0U;
+
+        if (!s_axk_wifi_enabled) {
+            /* 控制中心关闭 WiFi：不连接、不自动重连 */
+            if (s_axk_wifi_ip || s_axk_wifi_connecting) {
+                (void)wifi_sta_disconnect();
+            }
+            s_axk_wifi_ip = false;
+            s_axk_wifi_connecting = false;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
         int rssi = 0;
         static const uint8_t band_order[3] = { 0U, 1U, 2U };
         bool online = false;
@@ -436,6 +449,38 @@ int32_t axk_wifi_listen_set(uint8_t interval)
     s_axk_wifi_listen = interval;
     AXK_LOGI("[wifi] listen_interval -> %u（下次连接生效）", (unsigned)interval);
     return 0;
+}
+
+/**
+ * @brief 控制中心 WiFi 磁贴：读取 WiFi 是否开启
+ *
+ * @return bool true=开启（正常连接/重连中）
+ */
+bool axk_wifi_is_enabled(void)
+{
+    return s_axk_wifi_enabled;
+}
+
+/**
+ * @brief 控制中心 WiFi 磁贴：开/关 WiFi
+ *
+ * @param[in] on true=开启并重连；false=断开并暂停自动重连
+ * @return void
+ */
+void axk_wifi_set_enabled(bool on)
+{
+    if (on == s_axk_wifi_enabled) {
+        return;
+    }
+    s_axk_wifi_enabled = on;
+    if (on) {
+        axk_wifi_reconnect();
+    } else {
+        (void)wifi_sta_disconnect();
+        s_axk_wifi_ip = false;
+        s_axk_wifi_connecting = false;
+    }
+    AXK_LOGI("[wifi] enabled=%d", on ? 1 : 0);
 }
 
 void axk_wifi_reconnect(void)

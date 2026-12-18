@@ -15,6 +15,9 @@
  */
 #include "lvgl.h"
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "axk_home_ui.h"
 
 #include <stdio.h>
@@ -33,6 +36,7 @@
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
+#include "axk_ws2812.h"
 
 /* WiFi 连接中/连接错误查询（axk_wifi.c 提供 axk_wifi_is_connecting / axk_wifi_has_error） */
 bool axk_wifi_is_connecting(void);
@@ -1739,6 +1743,506 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 /**
  * @brief 1 s 主页数据刷新（LVGL 定时器上下文）：RTC、WiFi、DDCP 在位位图 → 只更新变化项
  */
+
+/* =====================================================================
+ * 控制中心（主页顶部下滑呼出的「状态栏」）
+ * 依据 AiPi状态栏_预览.html（480×480）→ 460×460 等比缩 0.958
+ *   把手 / 「控制中心」标题 / 三枚快捷磁贴（WiFi·时间·灯条，整块点击切换）
+ *   「接口电源开关」2×3 通道行（CH 编号 + 电流 + 50×30 开关）
+ *   底部向上箭头：点击收起；上滑收起；顶部下滑呼出
+ * =================================================================== */
+#define AXK_CC_COL_BG           0x050607U
+#define AXK_CC_COL_BLUE         0x1F8BFFU
+#define AXK_CC_COL_TILE_BG      0x08090BU
+#define AXK_CC_COL_TILE_BD      0x222730U
+#define AXK_CC_COL_TILE_BG_ON   0x0A0F16U
+#define AXK_CC_COL_TILE_BD_ON   0x1B4F80U
+#define AXK_CC_COL_IC_OFF       0x303640U
+#define AXK_CC_COL_TXT_DIM      0xB6BDC7U
+#define AXK_CC_COL_ICON_DIM     0xB7BEC8U
+#define AXK_CC_COL_ROW_BG       0x0B0D11U
+#define AXK_CC_COL_ROW_BD       0x232C38U
+#define AXK_CC_COL_ROW_BG_OFF   0x07080AU
+#define AXK_CC_COL_ROW_BD_OFF   0x1B2027U
+#define AXK_CC_COL_ROW_BG_EMPTY 0x040506U
+#define AXK_CC_COL_ROW_BD_EMPTY 0x343A43U
+#define AXK_CC_COL_ROW_BG_WARN  0x0D0B06U
+#define AXK_CC_COL_ROW_BD_WARN  0x4D3A13U
+#define AXK_CC_COL_ACCENT_OFF   0x3A4049U
+
+#define AXK_CC_ST_EMPTY 0U
+#define AXK_CC_ST_ON    1U
+#define AXK_CC_ST_OFF   2U
+#define AXK_CC_ST_WARN  3U
+
+static lv_obj_t *s_cc;
+static uint8_t s_cc_open;
+static uint8_t s_cc_time_on;
+static uint8_t s_cc_led_on;
+static lv_obj_t *s_cc_tile[3];
+static lv_obj_t *s_cc_tile_circ[3];
+static lv_obj_t *s_cc_tile_name[3];
+static lv_obj_t *s_cc_icon_part[3][6];
+static uint8_t s_cc_icon_part_n[3];
+static lv_obj_t *s_cc_row[6];
+static lv_obj_t *s_cc_bar[6];
+static lv_obj_t *s_cc_chname[6];
+static lv_obj_t *s_cc_chval[6];
+static lv_obj_t *s_cc_chunit[6];
+static lv_obj_t *s_cc_sw[6];
+static lv_obj_t *s_cc_knob[6];
+static uint8_t s_cc_chstate[6];
+
+static void axk_home_cc_refresh(void);
+static void axk_home_cc_open(void);
+static void axk_home_cc_close(void);
+
+static lv_obj_t *axk_home_cc_line(lv_obj_t *parent, const lv_point_precise_t *pts, uint32_t n,
+                                  int32_t width, uint32_t color)
+{
+    lv_obj_t *l = lv_line_create(parent);
+
+    lv_obj_set_style_line_width(l, width, 0);
+    lv_obj_set_style_line_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+    lv_obj_set_style_bg_opa(l, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(l, 0, 0);
+    lv_obj_set_style_pad_all(l, 0, 0);
+    lv_line_set_points(l, pts, n);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    return l;
+}
+
+static lv_obj_t *axk_home_cc_iconbox(lv_obj_t *parent)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(b, 6, 6);
+    lv_obj_set_size(b, 20, 20);
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_radius(b, 0, 0);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    return b;
+}
+
+/** @brief 空槽行的虚线边框（样式 border 不支持虚线，借绘制回调手画） */
+static void axk_home_cc_row_draw_cb(lv_event_t *e)
+{
+    uintptr_t i = (uintptr_t)lv_event_get_user_data(e);
+    lv_layer_t *layer;
+    lv_draw_rect_dsc_t base;
+
+    if ((i >= 6U) || (s_cc_chstate[i] != AXK_CC_ST_EMPTY)) {
+        return;
+    }
+    layer = lv_event_get_layer(e);
+    lv_draw_rect_dsc_init(&base);
+    base.bg_opa = LV_OPA_COVER;
+    base.border_width = 0;
+    base.shadow_width = 0;
+    base.outline_width = 0;
+    axk_home_draw_dashed_frame(layer, &base, 0, 0, 215, 63, AXK_CC_COL_ROW_BD_EMPTY);
+}
+
+/** @brief 时间磁贴：主页时钟显示开关（隐藏/显示底部时钟、日期、星期） */
+static void axk_home_cc_apply_time(void)
+{
+    uint32_t i;
+
+    for (i = 0U; i < 4U; i++) {
+        if (s_cc_time_on != 0U) {
+            lv_obj_remove_flag(s_clock_digit[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_clock_digit[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    for (i = 0U; i < 2U; i++) {
+        if (s_cc_time_on != 0U) {
+            lv_obj_remove_flag(s_sec_digit[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_sec_digit[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (s_cc_time_on != 0U) {
+        lv_obj_remove_flag(s_date_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_week_label, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_date_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_week_label, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/** @brief 快捷磁贴点击：WiFi / 时间（主页时钟显示） / 灯条 */
+static void axk_home_cc_tile_cb(lv_event_t *e)
+{
+    uintptr_t k;
+
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    k = (uintptr_t)lv_event_get_user_data(e);
+    if (k == 0U) {
+        bool on = !axk_wifi_is_enabled();
+
+        axk_wifi_set_enabled(on);
+        AXK_LOGI("[ui] cc tile WiFi -> %s", on ? "on" : "off");
+    } else if (k == 1U) {
+        s_cc_time_on = (s_cc_time_on != 0U) ? 0U : 1U;
+        axk_home_cc_apply_time();
+        AXK_LOGI("[ui] cc tile time -> %s", (s_cc_time_on != 0U) ? "on" : "off");
+    } else if (k == 2U) {
+        s_cc_led_on = (s_cc_led_on != 0U) ? 0U : 1U;
+        axk_ws2812_power(s_cc_led_on != 0U);
+        if (s_cc_led_on != 0U) {
+            (void)axk_ws2812_fill(0U, 32U, 0U);
+        }
+        AXK_LOGI("[ui] cc tile led -> %s", (s_cc_led_on != 0U) ? "on" : "off");
+    }
+    axk_home_cc_refresh();
+}
+
+/** @brief 通道电源开关：tools/call 1.(CH) 写 0/1（Power 通道电源） */
+static void axk_home_cc_sw_cb(lv_event_t *e)
+{
+    uintptr_t i;
+    axk_ddcp_power_telemetry_t tel = {0};
+    int16_t out = 0;
+    uint8_t cur_on;
+    int32_t ret;
+
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    i = (uintptr_t)lv_event_get_user_data(e);
+    if (i >= 6U) {
+        return;
+    }
+    (void)axk_ddcp_app_power_telemetry(&tel);
+    if ((tel.cmd_valid == 0U) || (s_cc_chstate[i] == AXK_CC_ST_EMPTY)) {
+        AXK_LOGW("[ui] cc ch%u switch ignored (empty/unknown)", (unsigned)(i + 1U));
+        return;
+    }
+    cur_on = (((tel.cmd_mask >> i) & 1U) != 0U) ? 1U : 0U;
+    ret = -1;
+    for (uint32_t k = 0U; k < 5U; k++) {
+        ret = axk_ddcp_app_call(1U, (uint8_t)(i + 1U), (cur_on != 0U) ? 0 : 1, &out);
+        if (ret == 0) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(120));   /* 遥测采样占用 transport 时重试（同 pwr_call） */
+    }
+    AXK_LOGI("[ui] cc ch%u power %s ret=%d", (unsigned)(i + 1U),
+             (cur_on != 0U) ? "off" : "on", (int)ret);
+    axk_home_cc_refresh();
+}
+
+static void axk_home_cc_close_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    axk_home_cc_close();
+}
+
+static void axk_home_cc_create(lv_obj_t *s)
+{
+    static const lv_point_precise_t wifi_a[] = {{2, 12}, {5, 8}, {10, 6}, {15, 8}, {18, 12}};
+    static const lv_point_precise_t wifi_b[] = {{4, 13}, {6, 10}, {10, 9}, {14, 10}, {16, 13}};
+    static const lv_point_precise_t wifi_c[] = {{6, 14}, {8, 12}, {10, 11}, {12, 12}, {14, 14}};
+    static const lv_point_precise_t clk_h1[] = {{10, 4}, {10, 10}};
+    static const lv_point_precise_t clk_h2[] = {{10, 10}, {13, 12}};
+    static const lv_point_precise_t lamp_bar[] = {{3, 12}, {17, 12}};
+    static const lv_point_precise_t lamp_r1[] = {{5, 7}, {4, 5}};
+    static const lv_point_precise_t lamp_r2[] = {{10, 5}, {10, 3}};
+    static const lv_point_precise_t lamp_r3[] = {{15, 7}, {16, 5}};
+    static const lv_point_precise_t chev_pts[] = {{4, 11}, {9, 6}, {14, 11}};
+    static const char *const tnames[3] = {"WiFi", "时间", "灯条"};
+    uint32_t k;
+    uint32_t i;
+
+    s_cc = axk_home_box(s, 0, 0, 460, 460, 0, AXK_CC_COL_BG, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_SCROLLABLE);
+
+    (void)axk_home_box(s_cc, 211, 10, 38, 4, 2, 0x3A4049U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    (void)axk_home_label(s_cc, "控制中心", 0xFFFFFFU, &axk_home_font20, 13, 21);
+
+    for (k = 0U; k < 3U; k++) {
+        lv_obj_t *t = axk_home_box(s_cc, 11 + (int32_t)k * 149, 56, 140, 84, 13,
+                                   AXK_CC_COL_TILE_BG, LV_OPA_COVER, AXK_CC_COL_TILE_BD,
+                                   LV_OPA_COVER, 1);
+        lv_obj_t *circ;
+        lv_obj_t *ib;
+
+        s_cc_tile[k] = t;
+        lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+        axk_home_press_feedback(t, 0x152131U, 0U);
+        lv_obj_add_event_cb(t, axk_home_cc_tile_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)k);
+
+        circ = axk_home_box(t, 53, 10, 33, 33, LV_RADIUS_CIRCLE, AXK_CC_COL_IC_OFF,
+                            LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        s_cc_tile_circ[k] = circ;
+        ib = axk_home_cc_iconbox(circ);
+        if (k == 0U) {
+            s_cc_icon_part[0][0] = axk_home_cc_line(ib, wifi_a, 5, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[0][1] = axk_home_cc_line(ib, wifi_b, 5, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[0][2] = axk_home_cc_line(ib, wifi_c, 5, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[0][3] = axk_home_box(ib, 8, 13, 4, 4, LV_RADIUS_CIRCLE,
+                                                AXK_CC_COL_ICON_DIM, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+            s_cc_icon_part_n[0] = 4U;
+        } else if (k == 1U) {
+            s_cc_icon_part[1][0] = axk_home_box(ib, 1, 1, 18, 18, 9, 0, LV_OPA_TRANSP,
+                                                AXK_CC_COL_ICON_DIM, LV_OPA_COVER, 2);
+            s_cc_icon_part[1][1] = axk_home_cc_line(ib, clk_h1, 2, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[1][2] = axk_home_cc_line(ib, clk_h2, 2, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part_n[1] = 3U;
+        } else {
+            s_cc_icon_part[2][0] = axk_home_cc_line(ib, lamp_bar, 2, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[2][1] = axk_home_cc_line(ib, lamp_r1, 2, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[2][2] = axk_home_cc_line(ib, lamp_r2, 2, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part[2][3] = axk_home_cc_line(ib, lamp_r3, 2, 2, AXK_CC_COL_ICON_DIM);
+            s_cc_icon_part_n[2] = 4U;
+        }
+
+        s_cc_tile_name[k] = axk_home_label(t, tnames[k], AXK_CC_COL_TXT_DIM, &axk_home_font16, 0, 50);
+        lv_obj_set_width(s_cc_tile_name[k], 140);
+        lv_obj_set_style_text_align(s_cc_tile_name[k], LV_TEXT_ALIGN_CENTER, 0);
+    }
+
+    (void)axk_home_label(s_cc, "接口电源开关", 0x9AA2AEU, &axk_home_font16, 13, 153);
+
+    for (i = 0U; i < 6U; i++) {
+        int32_t col = (int32_t)(i % 2U);
+        int32_t row = (int32_t)(i / 2U);
+        lv_obj_t *rw = axk_home_box(s_cc, 11 + col * 223, 176 + row * 71, 215, 63, 11,
+                                     AXK_CC_COL_ROW_BG, LV_OPA_COVER, AXK_CC_COL_ROW_BD,
+                                     LV_OPA_COVER, 1);
+        lv_obj_t *sw;
+        char nb[8];
+
+        s_cc_row[i] = rw;
+        s_cc_chstate[i] = 0xFFU;
+        lv_obj_add_event_cb(rw, axk_home_cc_row_draw_cb, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)i);
+
+        s_cc_bar[i] = axk_home_box(rw, 0, 9, 3, 45, 2, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+
+        (void)snprintf(nb, sizeof(nb), "CH%u", (unsigned)(i + 1U));
+        s_cc_chname[i] = axk_home_label(rw, nb, 0xFFFFFFU, &axk_home_font16, 12, 0);
+        lv_obj_align(s_cc_chname[i], LV_ALIGN_LEFT_MID, 12, 0);
+
+        s_cc_chval[i] = axk_home_label(rw, "--", 0xE6EAF0U, &axk_home_sec30, 55, 16);
+        lv_obj_set_width(s_cc_chval[i], 70);
+        lv_obj_set_style_text_align(s_cc_chval[i], LV_TEXT_ALIGN_RIGHT, 0);
+
+        s_cc_chunit[i] = axk_home_label(rw, "mA", 0x8A929EU, &axk_home_font16, 132, 0);
+        lv_obj_align(s_cc_chunit[i], LV_ALIGN_LEFT_MID, 132, 4);
+
+        sw = axk_home_box(rw, 157, 16, 50, 30, 15, 0x252B33U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        s_cc_sw[i] = sw;
+        s_cc_knob[i] = axk_home_box(sw, 3, 3, 24, 24, LV_RADIUS_CIRCLE, 0x8A929EU,
+                                    LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+        axk_home_press_feedback(sw, 0x152131U, 0U);
+        lv_obj_add_event_cb(sw, axk_home_cc_sw_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+    }
+
+    {
+        lv_obj_t *btn = axk_home_box(s_cc, 210, 408, 40, 40, LV_RADIUS_CIRCLE, 0x0D1014U,
+                                     LV_OPA_COVER, 0x2B313AU, LV_OPA_COVER, 1);
+        lv_obj_t *chev;
+
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        axk_home_press_feedback(btn, 0x1C2430U, 0U);
+        lv_obj_add_event_cb(btn, axk_home_cc_close_cb, LV_EVENT_CLICKED, NULL);
+        chev = axk_home_cc_line(btn, chev_pts, 3, 2, 0x9AA2AEU);
+        lv_obj_center(chev);
+    }
+
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+}
+
+/** @brief 控制中心状态刷新（1s，由主页刷新回调在展开时调用） */
+static void axk_home_cc_refresh(void)
+{
+    axk_ddcp_power_telemetry_t tel = {0};
+    uint8_t ready = 0U;
+    uint8_t ddcp_ok;
+    uint32_t i;
+
+    if (s_cc == NULL) {
+        return;
+    }
+    (void)axk_ddcp_app_power_telemetry(&tel);
+    (void)axk_ddcp_app_status(NULL, &ready, NULL);
+    ddcp_ok = ((ready != 0U) && (axk_ddcp_app_has_cap(1U, 7U) != 0U) && (tel.base_valid != 0U)) ? 1U : 0U;
+
+    for (i = 0U; i < 3U; i++) {
+        uint8_t on;
+        uint32_t col, namec, bgc, bd, tbg;
+        uint32_t j;
+
+        if (i == 0U) {
+            on = (axk_wifi_is_enabled() != false) ? 1U : 0U;
+        } else if (i == 1U) {
+            on = s_cc_time_on;
+        } else {
+            on = s_cc_led_on;
+        }
+        col = (on != 0U) ? 0xFFFFFFU : AXK_CC_COL_ICON_DIM;
+        namec = (on != 0U) ? 0xFFFFFFU : AXK_CC_COL_TXT_DIM;
+        bgc = (on != 0U) ? AXK_CC_COL_BLUE : AXK_CC_COL_IC_OFF;
+        bd = (on != 0U) ? AXK_CC_COL_TILE_BD_ON : AXK_CC_COL_TILE_BD;
+        tbg = (on != 0U) ? AXK_CC_COL_TILE_BG_ON : AXK_CC_COL_TILE_BG;
+
+        lv_obj_set_style_bg_color(s_cc_tile_circ[i], lv_color_hex(bgc), 0);
+        lv_obj_set_style_text_color(s_cc_tile_name[i], lv_color_hex(namec), 0);
+        lv_obj_set_style_border_color(s_cc_tile[i], lv_color_hex(bd), 0);
+        lv_obj_set_style_bg_color(s_cc_tile[i], lv_color_hex(tbg), 0);
+        for (j = 0U; j < s_cc_icon_part_n[i]; j++) {
+            lv_obj_t *o = s_cc_icon_part[i][j];
+
+            lv_obj_set_style_line_color(o, lv_color_hex(col), 0);
+            lv_obj_set_style_bg_color(o, lv_color_hex(col), 0);
+            lv_obj_set_style_border_color(o, lv_color_hex(col), 0);
+        }
+    }
+
+    for (i = 0U; i < 6U; i++) {
+        const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
+        uint8_t has = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+        uint8_t cmd_on = ((ddcp_ok != 0U) && (tel.cmd_valid != 0U) &&
+                          (((tel.cmd_mask >> i) & 1U) != 0U)) ? 1U : 0U;
+        uint8_t st;
+        char vt[12];
+        uint32_t accent, bg, bd, namec, valc, unitc;
+        uint8_t sw_on;
+        uint8_t first_time;
+
+        if (has == 0U) {
+            st = AXK_CC_ST_EMPTY;
+        } else if (cmd_on == 0U) {
+            st = AXK_CC_ST_OFF;
+        } else if ((ddcp_ok != 0U) && (((tel.over_mask >> i) & 1U) != 0U)) {
+            st = AXK_CC_ST_WARN;
+        } else {
+            st = AXK_CC_ST_ON;
+        }
+
+        if (st == AXK_CC_ST_EMPTY) {
+            (void)snprintf(vt, sizeof(vt), "%s", "--");
+        } else if (st == AXK_CC_ST_OFF) {
+            (void)snprintf(vt, sizeof(vt), "%s", "0");
+        } else if ((ddcp_ok != 0U) && (((tel.avg_valid >> i) & 1U) != 0U)) {
+            (void)snprintf(vt, sizeof(vt), "%d", (int)tel.avg_ma[i]);
+        } else if ((ddcp_ok != 0U) && (((tel.inst_valid >> i) & 1U) != 0U)) {
+            (void)snprintf(vt, sizeof(vt), "%d", (int)tel.inst_ma[i]);
+        } else {
+            (void)snprintf(vt, sizeof(vt), "%s", "--");
+        }
+
+        if (st == AXK_CC_ST_EMPTY) {
+            accent = AXK_CC_COL_ACCENT_OFF; bg = AXK_CC_COL_ROW_BG_EMPTY; bd = AXK_CC_COL_ROW_BD_EMPTY;
+            namec = 0x6D7581U; valc = 0x5F6772U; unitc = 0x5F6772U;
+        } else if (st == AXK_CC_ST_OFF) {
+            accent = AXK_CC_COL_ACCENT_OFF; bg = AXK_CC_COL_ROW_BG_OFF; bd = AXK_CC_COL_ROW_BD_OFF;
+            namec = 0x8F97A3U; valc = 0x8F97A3U; unitc = 0x6F7782U;
+        } else if (st == AXK_CC_ST_WARN) {
+            accent = AXK_HOME_COLOR_WARN; bg = AXK_CC_COL_ROW_BG_WARN; bd = AXK_CC_COL_ROW_BD_WARN;
+            namec = 0xFFFFFFU; valc = 0xE6EAF0U; unitc = 0x8A929EU;
+        } else {
+            accent = AXK_CC_COL_BLUE; bg = AXK_CC_COL_ROW_BG; bd = AXK_CC_COL_ROW_BD;
+            namec = 0xFFFFFFU; valc = 0xE6EAF0U; unitc = 0x8A929EU;
+        }
+
+        first_time = (s_cc_chstate[i] != st) ? 1U : 0U;
+        s_cc_chstate[i] = st;
+
+        lv_obj_set_style_bg_color(s_cc_row[i], lv_color_hex(bg), 0);
+        lv_obj_set_style_border_color(s_cc_row[i], lv_color_hex(bd), 0);
+        lv_obj_set_style_border_width(s_cc_row[i], (st == AXK_CC_ST_EMPTY) ? 0 : 1, 0);
+        lv_obj_set_style_bg_color(s_cc_bar[i], lv_color_hex(accent), 0);
+        if (st == AXK_CC_ST_EMPTY) {
+            lv_obj_add_flag(s_cc_bar[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(s_cc_bar[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_set_style_text_color(s_cc_chname[i], lv_color_hex(namec), 0);
+        lv_obj_set_style_text_color(s_cc_chval[i], lv_color_hex(valc), 0);
+        lv_obj_set_style_text_color(s_cc_chunit[i], lv_color_hex(unitc), 0);
+        axk_home_label_set_if_changed(s_cc_chval[i], vt);
+
+        sw_on = ((st == AXK_CC_ST_ON) || (st == AXK_CC_ST_WARN)) ? 1U : 0U;
+        lv_obj_set_style_bg_color(s_cc_sw[i], lv_color_hex((sw_on != 0U) ? AXK_CC_COL_BLUE : 0x252B33U), 0);
+        lv_obj_set_style_bg_color(s_cc_knob[i], lv_color_hex((sw_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
+        lv_obj_set_pos(s_cc_knob[i], (sw_on != 0U) ? 23 : 3, 3);
+        lv_obj_set_style_opa(s_cc_sw[i], (st == AXK_CC_ST_EMPTY) ? LV_OPA_40 : LV_OPA_COVER, 0);
+
+        if (first_time != 0U) {
+            lv_obj_invalidate(s_cc_row[i]);
+        }
+    }
+}
+
+static void axk_home_cc_open(void)
+{
+    if ((s_cc == NULL) || (s_cc_open != 0U)) {
+        return;
+    }
+    s_cc_open = 1U;
+    lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_cc);
+    axk_home_cc_refresh();
+    AXK_LOGI("[ui] cc open");
+}
+
+static void axk_home_cc_close(void)
+{
+    if ((s_cc == NULL) || (s_cc_open == 0U)) {
+        return;
+    }
+    s_cc_open = 0U;
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    AXK_LOGI("[ui] cc close");
+}
+
+/** @brief 手势：主页顶部下滑呼出控制中心；控制中心内上滑收起 */
+static void axk_home_gesture_cb(lv_event_t *e)
+{
+    lv_indev_t *indev = lv_indev_active();
+    lv_dir_t dir;
+    lv_point_t p;
+
+    if (indev == NULL) {
+        return;
+    }
+    dir = lv_indev_get_gesture_dir(indev);
+    lv_indev_get_point(indev, &p);
+    if (s_cc_open == 0U) {
+        if ((s_card_modal == NULL) && (s_wifi_modal == NULL) && (s_alert_modal == NULL) &&
+            (dir == LV_DIR_BOTTOM) && (p.y < 170)) {
+            axk_home_cc_open();
+        }
+    } else if (dir == LV_DIR_TOP) {
+        axk_home_cc_close();
+    }
+}
+
+/** @brief 给整棵对象树打开 GESTURE_BUBBLE：手势事件冒泡到 screen 统一处理 */
+static void axk_home_gesture_bubble(lv_obj_t *o)
+{
+    uint32_t n = lv_obj_get_child_count(o);
+
+    for (uint32_t i = 0U; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(o, i);
+
+        lv_obj_add_flag(c, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        axk_home_gesture_bubble(c);
+    }
+}
+
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
@@ -2018,6 +2522,10 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         axk_home_alert_update();
     }
 
+    if (s_cc_open != 0U) {
+        axk_home_cc_refresh();
+    }
+
     if (s_refresh_count == 1U) {
         AXK_LOGI("[ui] home refresh started: %02d:%02d:%02d wifi=%d ddcp_ok=%d mask=0x%02X",
                  (int)s_last_hour, (int)s_last_minute, (int)s_last_second, (int)s_last_wifi,
@@ -2047,6 +2555,10 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_alert_modal = NULL;
     s_card_modal = NULL;
     s_card_modal_age = NULL;
+    s_cc = NULL;
+    s_cc_open = 0U;
+    s_cc_time_on = 1U;
+    s_cc_led_on = 1U;
     s_decor = NULL;
     s_last_hour = -1;
     s_last_minute = -1;
@@ -2084,10 +2596,13 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
         axk_home_card(s, i);
     }
     axk_home_alert_create(s);
+    axk_home_cc_create(s);
 
     for (uint32_t i = 0; i < 6U; i++) {
         axk_home_card_apply(i, AXK_HOME_PORT_UNKNOWN);
     }
+    axk_home_gesture_bubble(s);
+    lv_obj_add_event_cb(s, axk_home_gesture_cb, LV_EVENT_GESTURE, NULL);
     s_refresh_timer = lv_timer_create(axk_home_refresh_cb, 1000U, NULL);
     axk_home_refresh_cb(NULL);
     AXK_LOGI("[ui] home built (V7 narrow clock / stretched cards, blue)");

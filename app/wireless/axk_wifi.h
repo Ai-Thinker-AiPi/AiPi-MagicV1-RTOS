@@ -106,4 +106,19 @@ uint8_t axk_wifi_listen_get(void);
  */
 void axk_wifi_reconnect(void);
 
+/**
+ * @brief 控制中心 WiFi 磁贴：读取 WiFi 是否开启
+ *
+ * @return bool true=开启（正常连接/重连中）
+ */
+bool axk_wifi_is_enabled(void);
+
+/**
+ * @brief 控制中心 WiFi 磁贴：开/关 WiFi
+ *
+ * @param[in] on true=开启并重连；false=断开并暂停自动重连
+ * @return void
+ */
+void axk_wifi_set_enabled(bool on);
+
 #endif /* AXK_WIFI_H */
