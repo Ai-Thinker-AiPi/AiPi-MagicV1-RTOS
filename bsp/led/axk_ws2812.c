@@ -108,6 +108,7 @@ int32_t axk_ws2812_init(uint8_t leds)
         }
     }
 
+    bflb_mtimer_delay_ms(2U);   /* 上电稳定后再让 main 发第一帧 */
     AXK_LOGI("[led] ws2812 ready via WO%s (%u leds, EN=IO%u DIN=IO%u)",
              (s_ws_dma_ok != 0U) ? "+DMA" : "", (unsigned)leds,
              (unsigned)AXK_WS2812_PIN_EN, (unsigned)AXK_WS2812_PIN_DIN);
@@ -144,17 +145,26 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
         s_ws_xfer[0].src_addr = (uint32_t)(uintptr_t)s_ws_buf;
         s_ws_xfer[0].dst_addr = s_ws_dma_info.fifo_addr;
         s_ws_xfer[0].nbytes = bytes;
-        if (bflb_dma_channel_lli_reload(s_ws_dma, s_ws_lli,
-                                        (uint32_t)(sizeof(s_ws_lli) / sizeof(s_ws_lli[0])),
-                                        s_ws_xfer, 1U) >= 0) {
-            bflb_dma_channel_start(s_ws_dma);
-            /* DMA 把数据写进 WO FIFO 之后，WO 还要把 FIFO 里的波形打完（24 灯 ≈0.72 ms） */
-            t0 = bflb_mtimer_get_time_ms();
-            while (bflb_dma_channel_isbusy(s_ws_dma) &&
-                   ((bflb_mtimer_get_time_ms() - t0) < 100U)) {
+        {
+            uint32_t rep;
+
+            for (rep = 0U; rep < 2U; rep++) {   /* 重发一帧：上电时序不稳时第二帧把灯珠重新锁存 */
+                if (bflb_dma_channel_lli_reload(s_ws_dma, s_ws_lli,
+                                                (uint32_t)(sizeof(s_ws_lli) / sizeof(s_ws_lli[0])),
+                                                s_ws_xfer, 1U) < 0) {
+                    break;
+                }
+                bflb_dma_channel_start(s_ws_dma);
+                /* DMA 把数据写进 WO FIFO 之后，WO 还要把 FIFO 里的波形打完（24 灯 ≈0.72 ms） */
+                t0 = bflb_mtimer_get_time_ms();
+                while (bflb_dma_channel_isbusy(s_ws_dma) &&
+                       ((bflb_mtimer_get_time_ms() - t0) < 100U)) {
+                }
+                bflb_mtimer_delay_us(1500U);
             }
-            bflb_mtimer_delay_us(1500U);
-            return 0;
+            if (rep == 2U) {
+                return 0;
+            }
         }
         AXK_LOGW("[led] dma lli reload failed, fallback push_fifo");
     }
@@ -170,6 +180,7 @@ void axk_ws2812_power(bool on)
     }
     if (on) {
         bflb_gpio_set(s_ws_gpio, AXK_WS2812_PIN_EN);
+        bflb_mtimer_delay_ms(2U);   /* WS2812 上电复位/稳定时间，再发第一帧数据 */
     } else {
         bflb_gpio_reset(s_ws_gpio, AXK_WS2812_PIN_EN);
     }
