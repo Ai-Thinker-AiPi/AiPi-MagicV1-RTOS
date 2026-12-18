@@ -2081,8 +2081,9 @@ static void axk_home_cc_create(lv_obj_t *s)
         s_cc_knob[i] = axk_home_box(sw, 3, 2, 23, 23, LV_RADIUS_CIRCLE, 0x8A929EU,
                                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(rw, LV_OBJ_FLAG_CLICKABLE);   /* 整行可点：点卡片也能切开关 */
         axk_home_press_feedback(sw, 0x152131U, 0U);
-        lv_obj_add_event_cb(sw, axk_home_cc_sw_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_add_event_cb(rw, axk_home_cc_sw_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
     }
 
     {
