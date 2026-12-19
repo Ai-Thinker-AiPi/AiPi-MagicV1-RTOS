@@ -40,6 +40,11 @@ def main(out):
             dy = (Y0 + y) - CY
             t = math.sqrt((dx / RX) ** 2 + (dy / RY) ** 2)
             a = 0.0 if t >= STOP else A * (1.0 - t / STOP)
+            # 卡的圆角外要裁掉（alpha=0）：内容坐标 104x288，radius 27
+            qx = max(27 - x, x - (104 - 1 - 27), 0)
+            qy = max(27 - (Y0 + y), (Y0 + y) - (288 - 1 - 27), 0)
+            if qx * qx + qy * qy > 27 * 27:
+                a = 0.0
             av = int(round(a * 255))
             buf.append((0xFF, 0xFF, 0xFF, av))   # R,G,B,A -> store B,G,R,A
     flat = []
