@@ -70,11 +70,12 @@ extern const lv_image_dsc_t axk_cc_icon_chevron;
 /* 氛围灯控制页：微软雅黑 Bold / Bahnschrift(700/600/500) 字库 */
 extern const lv_font_t axk_rgb_font_title;
 extern const lv_font_t axk_rgb_font_label;
-extern const lv_font_t axk_rgb_font_deg;
 extern const lv_font_t axk_rgb_font_hex;
 extern const lv_font_t axk_rgb_font_val;
 extern const lv_font_t axk_rgb_font_pct;
-extern const lv_image_dsc_t axk_rgb_ring;
+extern const lv_image_dsc_t axk_rgb_disc;
+extern const lv_image_dsc_t axk_rgb_icon_sun;
+extern const lv_image_dsc_t axk_rgb_icon_moon;
 
 static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n);
 
@@ -1822,54 +1823,65 @@ static lv_obj_t *s_cc_sw[6];
 static lv_obj_t *s_cc_knob[6];
 static uint8_t s_cc_chstate[6];
 
-/* ---- 氛围灯控制页（s_rgb）状态 ---- */
+/* ---- 氛围灯控制页（s_rgb）状态——HSV 轮盘版 ---- */
 #define AXK_RGB_NUM_DOTS       6U
 #define AXK_RGB_HUE_DEFAULT    28U
+#define AXK_RGB_SAT_DEFAULT    84U
 #define AXK_RGB_BRIGHT_DEFAULT 60U
 #define AXK_RGB_COLOR_DEFAULT  0xFF8D29U
 #define AXK_RGB_COL_BG         0x050607U
 #define AXK_RGB_COL_BD         0x20252DU
-#define AXK_RGB_COL_TRACK      0x222831U
 #define AXK_RGB_COL_OFF        0x252B33U
+#define AXK_RGB_DOT_Y          372
 
-/** @brief 6 个预设色（设计稿）及其色相角（度） */
+/** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
 static const uint32_t s_rgb_preset_col[AXK_RGB_NUM_DOTS] = {
-    0xFFD8A8U, 0xFF8D29U, 0xFF4D79U, 0xA17EE7U, 0x20D6EEU, 0x43DB9EU
+    0xFFD8A8U, 0xFF8D29U, 0xFF4D79U, 0xA17EE7U, 0x1AB2FFU, 0x43DB9EU
 };
-static const uint16_t s_rgb_preset_hue[AXK_RGB_NUM_DOTS] = {33U, 28U, 345U, 260U, 187U, 156U};
-/** @brief 预设色点 x（页内容坐标，460 空间）；y = 366，直径 29 */
-static const int16_t s_rgb_dot_x[AXK_RGB_NUM_DOTS] = {90, 140, 190, 240, 289, 339};
-#define AXK_RGB_DOT_Y          366
+static const uint16_t s_rgb_preset_hue[AXK_RGB_NUM_DOTS] = {33U, 28U, 345U, 260U, 200U, 156U};
+static const uint8_t s_rgb_preset_sat[AXK_RGB_NUM_DOTS] = {34U, 84U, 70U, 45U, 90U, 69U};
+/** @brief 预设色点 x（页内容坐标 460 空间）；y = 372，直径 50 */
+static const int16_t s_rgb_dot_x[AXK_RGB_NUM_DOTS] = {41, 106, 171, 237, 302, 367};
 
 static lv_obj_t *s_rgb;
 static uint8_t s_rgb_open;
 static uint8_t s_rgb_closing;
-static uint8_t s_rgb_drag;         /* 1 = 主页右滑候选（未见页） */
+static uint8_t s_rgb_drag;         /* 1 = 主页横向滑动候选（未见页） */
 static uint8_t s_rgb_drag_shown;   /* 1 = 氛围灯页已随手指平移 */
 static int32_t s_rgb_drag_start_x;
 static int32_t s_rgb_drag_start_y;
 static int32_t s_rgb_drag_dx;
-static uint8_t s_rgb_close_drag;   /* 1 = 页内左边缘左滑跟手 */
+static int8_t s_rgb_drag_dir;      /* +1=右滑（页从左进，上一页）；-1=左滑（页从右进，下一页） */
+static uint8_t s_rgb_close_drag;   /* 1 = 氛围灯页内横向滑动候选（离开本页） */
 static int32_t s_rgb_close_start_x;
 static int32_t s_rgb_close_dx;
 static uint16_t s_rgb_hue = AXK_RGB_HUE_DEFAULT;
+static uint8_t s_rgb_sat = AXK_RGB_SAT_DEFAULT;
 static uint8_t s_rgb_bright = AXK_RGB_BRIGHT_DEFAULT;
 static uint32_t s_rgb_color = AXK_RGB_COLOR_DEFAULT;
+static uint32_t s_rgb_light = 0xFFC57DU;   /* 设计稿 --cl：当前色的浅色版（着色数值/图标/填充） */
 static uint32_t s_rgb_last_apply_ms;
 static uint8_t s_rgb_apply_pending;
-static lv_obj_t *s_rgb_wheel;
-static lv_obj_t *s_rgb_center;
-static lv_obj_t *s_rgb_hex;
-static lv_obj_t *s_rgb_deg;
+
+static lv_obj_t *s_rgb_wheel;      /* HSV 圆盘容器 288x288（触摸事件挂在这里） */
 static lv_obj_t *s_rgb_knob;
 static lv_obj_t *s_rgb_knob_dot;
-static lv_obj_t *s_rgb_slider;
-static lv_obj_t *s_rgb_fill;
-static lv_obj_t *s_rgb_bknob;
-static lv_obj_t *s_rgb_val;
-static lv_obj_t *s_rgb_pct;
+static lv_obj_t *s_rgb_chip;
+static lv_obj_t *s_rgb_chip_dot;
+static lv_obj_t *s_rgb_chip_txt;
 static lv_obj_t *s_rgb_sw;
 static lv_obj_t *s_rgb_sw_knob;
+static lv_obj_t *s_rgb_sun;
+static lv_obj_t *s_rgb_moon;
+static lv_obj_t *s_rgb_val;
+static lv_obj_t *s_rgb_pct;
+static lv_obj_t *s_rgb_vstage;
+static lv_obj_t *s_rgb_fill;
+static lv_obj_t *s_rgb_thumb;
+static lv_obj_t *s_rgb_thumb_dot;
+static lv_obj_t *s_rgb_tick[20];   /* 10 对刻度条（左右各 10） */
+static lv_obj_t *s_rgb_glow[4];    /* 亮度条外发光（4 层近似） */
+static lv_obj_t *s_rgb_tglow[3];   /* 亮度滑块外发光（3 层近似） */
 static lv_obj_t *s_rgb_dot_ring_w[AXK_RGB_NUM_DOTS];
 static lv_obj_t *s_rgb_dot_ring_d[AXK_RGB_NUM_DOTS];
 static lv_obj_t *s_rgb_dot[AXK_RGB_NUM_DOTS];
@@ -1877,10 +1889,10 @@ static lv_obj_t *s_rgb_dot[AXK_RGB_NUM_DOTS];
 static void axk_home_rgb_update_ui(void);
 static void axk_home_rgb_apply_now(void);
 static void axk_home_rgb_open(void);
-static void axk_home_rgb_close(void);
+static void axk_home_rgb_close(int8_t dir);
 static void axk_home_rgb_x_exec(void *var, int32_t v);
+static uint8_t axk_home_rgb_point_blocked(lv_point_t p);
 static void axk_home_cc_tile_long_cb(lv_event_t *e);
-
 
 static void axk_home_cc_refresh(void);
 static void axk_home_cc_open(void);
@@ -2322,129 +2334,213 @@ static void axk_home_cc_tile_long_cb(lv_event_t *e)
 }
 
 /* =====================================================================
- * 氛围灯控制页（s_rgb）—— 设计稿：AiPi氛围灯_预览.html（480×480，×0.9583）
- *   - 标题「氛围灯」+ 右上电源开关（48×29，开蓝 / 关灰）
- *   - 234×234 色相环（360 个 1° 圆弧拼成的 conic-gradient），中心 107 色块
- *     显示当前色 HEX 与色相角；27×27 白色滑块（中心 12 当前色点）
- *   - 亮度文字 + 424×13 滑条（填充当前色）+ 25×25 白色旋钮
- *   - 6 个 29×29 预设色点（选中带 白/黑 双环）；左边缘 5×38 蓝色提示条
- *   - 手势：主页右滑跟手进入 / 控制中心长按灯条磁贴进入 /
- *     页内左边缘左滑跟手折叠退出（350ms 收尾动画）
+ * 氛围灯控制页（s_rgb）—— 设计稿：AiPi氛围灯_预览.html（HSV 轮盘版，480→460 ×0.9583）
+ *   - 顶部：标题「氛围灯」+ 色票胶囊（当前色点 + HEX 12px）+ 电源开关 52×31
+ *   - 288×288 HSV 圆盘（角度=色相 H、半径=饱和度 S，中心白→边缘纯色，位图）+ 35×35 白滑块
+ *   - 右侧 104×288 竖向亮度卡：太阳/月亮图标、亮度值 25px、163 高竖向滑轨 + 刻度 + 发光滑块
+ *   - 底部 420×73 快捷色托盘：6 个 50×50 色点（只切 H/S，不改亮度）
+ *   - 左边缘 5×46 蓝条提示可横滑；左滑=下一页、右滑=上一页（主页⇄氛围灯 循环）
  * ===================================================================== */
 
-/** @brief 色相拖动时的“当前色”：HSL(h, S=100%, L=55%)（设计稿 R2 的 #1AB2FF@200° 即此式） */
-static uint32_t axk_rgb_hue_to_color(uint16_t h)
+/** @brief 整数平方根（牛顿/逐位法；避免引入 libm 的 sqrt） */
+static uint32_t axk_rgb_isqrt(uint32_t v)
 {
+    uint32_t r = 0U;
+    uint32_t b = 1U << 30;
+
+    while (b > v) {
+        b >>= 2;
+    }
+    while (b != 0U) {
+        if (v >= r + b) {
+            v -= r + b;
+            r = (r >> 1) + b;
+        } else {
+            r >>= 1;
+        }
+        b >>= 2;
+    }
+    return r;
+}
+
+/** @brief HSV → RGB（V=1）：h 0..359，s 0..100 */
+static uint32_t axk_rgb_hsv_color(uint16_t h, uint8_t s)
+{
+    uint32_t ss = (s > 100U) ? 100U : (uint32_t)s;
+    uint32_t c = (ss * 255U + 50U) / 100U;
+    uint32_t m = 255U - c;
     uint32_t t = (uint32_t)(h % 60U);
-    uint32_t c = (229U * t + 30U) / 60U;
+    uint32_t x = (c * t + 30U) / 60U;
     uint32_t r, g, b;
 
     switch (h / 60U) {
-    case 0U: r = 255U; g = 26U + c; b = 26U; break;
-    case 1U: r = 255U - c; g = 255U; b = 26U; break;
-    case 2U: r = 26U; g = 255U; b = 26U + c; break;
-    case 3U: r = 26U; g = 26U + (229U - c); b = 255U; break;
-    case 4U: r = 26U + c; g = 26U; b = 255U; break;
-    default: r = 255U; g = 26U; b = 255U - c; break;
+    case 0U: r = c; g = x; b = 0U; break;
+    case 1U: r = c - x; g = c; b = 0U; break;
+    case 2U: r = 0U; g = c; b = x; break;
+    case 3U: r = 0U; g = c - x; b = c; break;
+    case 4U: r = x; g = 0U; b = c; break;
+    default: r = c; g = 0U; b = c - x; break;
     }
+    r += m;
+    g += m;
+    b += m;
     return (r << 16) | (g << 8) | b;
 }
 
-/** @brief 当前色相最近的预设（±20° 内），用于选中白环；无则 0xFF */
+/** @brief 设计稿 --cl（浅色）：当前色向白混合 45% */
+static uint32_t axk_rgb_lighten(uint32_t c)
+{
+    uint32_t r = (c >> 16) & 0xFFU;
+    uint32_t g = (c >> 8) & 0xFFU;
+    uint32_t b = c & 0xFFU;
+
+    r = r + ((255U - r) * 45U) / 100U;
+    g = g + ((255U - g) * 45U) / 100U;
+    b = b + ((255U - b) * 45U) / 100U;
+    return (r << 16) | (g << 8) | b;
+}
+
+/** @brief 当前 (H,S) 命中的快捷色（相等才选中；无则 0xFF） */
 static uint8_t axk_rgb_preset_selected(void)
 {
     uint8_t i;
-    uint8_t best = 0xFFU;
-    uint16_t bestd = 999U;
 
     for (i = 0U; i < AXK_RGB_NUM_DOTS; i++) {
-        uint16_t d = (s_rgb_hue >= s_rgb_preset_hue[i]) ? (uint16_t)(s_rgb_hue - s_rgb_preset_hue[i])
-                                                        : (uint16_t)(s_rgb_preset_hue[i] - s_rgb_hue);
-
-        if (d > 180U) {
-            d = (uint16_t)(360U - d);
-        }
-        if (d < bestd) {
-            bestd = d;
-            best = i;
+        if ((s_rgb_preset_hue[i] == s_rgb_hue) && (s_rgb_preset_sat[i] == s_rgb_sat)) {
+            return i;
         }
     }
-    return (bestd <= 20U) ? best : 0xFFU;
+    return 0xFFU;
 }
 
-/** @brief 色度混合：fg 以 opa/255 盖在 bg 上（用于「色相 xx°」的 72% 文字） */
-static uint32_t axk_rgb_blend(uint32_t fg, uint32_t bg, uint32_t opa)
+/** @brief 该屏幕点是否落在氛围灯页的交互控件范围内（圆盘 / 亮度条 / 托盘 / 开关） */
+static uint8_t axk_home_rgb_point_blocked(lv_point_t p)
 {
-    uint32_t r = (((fg >> 16) & 0xFFU) * opa + ((bg >> 16) & 0xFFU) * (255U - opa)) / 255U;
-    uint32_t g = (((fg >> 8) & 0xFFU) * opa + ((bg >> 8) & 0xFFU) * (255U - opa)) / 255U;
-    uint32_t b = ((fg & 0xFFU) * opa + (bg & 0xFFU) * (255U - opa)) / 255U;
-
-    return (r << 16) | (g << 8) | b;
+    if ((p.x >= 20) && (p.x <= 308) && (p.y >= 53) && (p.y <= 341)) {
+        return 1U;   /* HSV 圆盘 */
+    }
+    if ((p.x >= 339) && (p.x <= 441) && (p.y >= 121) && (p.y <= 315)) {
+        return 1U;   /* 竖向亮度滑轨 */
+    }
+    if ((p.x >= 20) && (p.x <= 440) && (p.y >= 361) && (p.y <= 433)) {
+        return 1U;   /* 快捷色托盘 */
+    }
+    if ((p.x >= 388) && (p.x <= 440) && (p.y >= 9) && (p.y <= 41)) {
+        return 1U;   /* 电源开关 */
+    }
+    return 0U;
 }
 
-/** @brief 按当前（色相/颜色/亮度/电源）刷新整页控件 */
+/** @brief 按当前 (H,S)/亮度/开关刷新整页控件 */
 static void axk_home_rgb_update_ui(void)
 {
     char buf[16];
-    lv_point_t sn, su;
-    uint32_t sel;
-    uint32_t i;
-    int32_t w;
+    lv_point_t sv, sp;
+    uint32_t sel, i;
+    int32_t w2, hh, top;
     int32_t ox, oy, kx, ky;
 
     if (s_rgb == NULL) {
         return;
     }
+    s_rgb_color = axk_rgb_hsv_color(s_rgb_hue, s_rgb_sat);
+    s_rgb_light = axk_rgb_lighten(s_rgb_color);
 
-    /* 当前色：中心色块 / 色环滑块内点 / 亮度滑条填充 */
-    lv_obj_set_style_bg_color(s_rgb_center, lv_color_hex(s_rgb_color), 0);
-    lv_obj_set_style_bg_color(s_rgb_knob_dot, lv_color_hex(s_rgb_color), 0);
-    lv_obj_set_style_bg_color(s_rgb_fill, lv_color_hex(s_rgb_color), 0);
-
-    /* 中心文字：HEX（14px Bahnschrift Bold）与 色相角（10px，72% 不透明度） */
+    /* 顶部色票胶囊：圆点=当前色，文字=HEX；宽度随 HEX 文本宽度 */
+    lv_obj_set_style_bg_color(s_rgb_chip_dot, lv_color_hex(s_rgb_color), 0);
     (void)snprintf(buf, sizeof(buf), "#%06X", (unsigned)s_rgb_color);
-    axk_home_label_set_if_changed(s_rgb_hex, buf);
-    lv_text_get_size(&sn, buf, &axk_rgb_font_hex, 1, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_pos(s_rgb_hex, (107 - sn.x) / 2 + 1, 41);
+    axk_home_label_set_if_changed(s_rgb_chip_txt, buf);
+    lv_text_get_size(&sv, buf, &axk_rgb_font_hex, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_set_width(s_rgb_chip, sv.x + 45);
 
-    (void)snprintf(buf, sizeof(buf), "色相 %u°", (unsigned)s_rgb_hue);
-    axk_home_label_set_if_changed(s_rgb_deg, buf);
-    lv_text_get_size(&sn, buf, &axk_rgb_font_deg, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_pos(s_rgb_deg, (107 - sn.x) / 2, 56);
-    lv_obj_set_style_text_color(s_rgb_deg, lv_color_hex(axk_rgb_blend(0x1A0F05U, s_rgb_color, 184U)), 0);
+    /* HSV 圆盘滑块：中心=圆盘中心(163,196)（内容坐标），半径 = S% × (144-17.5) */
+    {
+        int32_t rad100 = (12650 * (int32_t)s_rgb_sat) / 100;   /* 半径 = S% × (144-17.5) */
 
-    /* 亮度值：数字（Bahnschrift 17）+ %（11，灰）右对齐于 x=441（460 空间） */
+        ox = (rad100 * (int32_t)lv_trigo_sin((int16_t)s_rgb_hue)) / 32767;
+        oy = (rad100 * (int32_t)lv_trigo_cos((int16_t)s_rgb_hue)) / 32767;
+    }
+    /* 滑块是圆盘容器的子对象：用圆盘本地坐标（中心 144,144），不要再算页坐标 */
+    kx = (14400 + ox - 1750 + 50) / 100;
+    ky = (14400 - oy - 1750 + 50) / 100;
+    lv_obj_set_pos(s_rgb_knob, kx, ky);
+    lv_obj_set_style_bg_color(s_rgb_knob_dot, lv_color_hex(s_rgb_color), 0);
+
+    /* 亮度数值（25px Bahnschrift 600，--cl 色）+ %（12px，当前色）：整体居中于亮度卡 */
     (void)snprintf(buf, sizeof(buf), "%u", (unsigned)s_rgb_bright);
     axk_home_label_set_if_changed(s_rgb_val, buf);
-    lv_text_get_size(&sn, buf, &axk_rgb_font_val, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_text_get_size(&su, "%", &axk_rgb_font_pct, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    kx = 440 - (sn.x + 1 + su.x);
-    lv_obj_set_pos(s_rgb_val, kx, 293);
-    lv_obj_set_pos(s_rgb_pct, kx + sn.x + 2, 297);
+    lv_text_get_size(&sv, buf, &axk_rgb_font_val, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&sp, "%", &axk_rgb_font_pct, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    w2 = sv.x + 1 + sp.x;
+    lv_obj_set_pos(s_rgb_val, 390 - w2 / 2, 104);
+    lv_obj_set_pos(s_rgb_pct, 390 - w2 / 2 + sv.x + 1, 113);
+    lv_obj_set_style_text_color(s_rgb_val, lv_color_hex(s_rgb_light), 0);
+    lv_obj_set_style_text_color(s_rgb_pct, lv_color_hex(s_rgb_color), 0);
 
-    /* 滑条：填充宽 = 亮度%，旋钮中心 = 18 + 424*bright% */
-    w = (int32_t)(((uint32_t)s_rgb_bright * 424U) / 100U);
-    if (w <= 0) {
-        lv_obj_add_flag(s_rgb_fill, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_remove_flag(s_rgb_fill, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_width(s_rgb_fill, w);
+    /* 图标着色（--cl） */
+    lv_obj_set_style_image_recolor(s_rgb_sun, lv_color_hex(s_rgb_light), 0);
+    lv_obj_set_style_image_recolor(s_rgb_moon, lv_color_hex(s_rgb_light), 0);
+
+    /* 竖向亮度滑条：填充自下而上 h=亮度%×163；滑块中心 = 填充上沿 */
+    hh = ((int32_t)s_rgb_bright * 163) / 100;
+    if (hh < 1) {
+        hh = 1;
     }
-    lv_obj_set_pos(s_rgb_bknob, w - 12, 4);
+    lv_obj_set_height(s_rgb_fill, hh);
+    lv_obj_set_y(s_rgb_fill, 16 + 163 - hh);
+    lv_obj_set_style_bg_color(s_rgb_fill, lv_color_hex(s_rgb_light), 0);
+    lv_obj_set_style_bg_grad_color(s_rgb_fill, lv_color_hex(s_rgb_color), 0);
+    top = 16 + 163 - hh - 19;
+    lv_obj_set_y(s_rgb_thumb, top);
+    lv_obj_set_style_bg_color(s_rgb_thumb_dot, lv_color_hex(s_rgb_light), 0);
+    lv_obj_set_style_bg_grad_color(s_rgb_thumb_dot, lv_color_hex(s_rgb_color), 0);
+    {
+        int32_t clip = ((100 - (int32_t)s_rgb_bright) * 163) / 100;
+        static const int16_t ge[4] = {4, 8, 12, 16};
 
-    /* 色环滑块位置：中心 (117,117)，半径 85.77px（半径按 0.9583 缩放后的实测） */
-    ox = (8577 * (int32_t)lv_trigo_sin((int16_t)s_rgb_hue)) / 32767;
-    oy = (8577 * (int32_t)lv_trigo_cos((int16_t)s_rgb_hue)) / 32767;
-    kx = (11700 + ox - 1350 + 50) / 100;
-    ky = (11700 - oy - 1350 + 50) / 100;
-    lv_obj_set_pos(s_rgb_knob, kx, ky);
+        for (i = 0U; i < 10U; i++) {
+            int32_t yy = (int32_t)(i * 163U / 10U);
+            int32_t lit = (yy >= clip) ? 1 : 0;
+            uint32_t j;
 
-    /* 右上电源开关：on 蓝底白钮（钮右移 22）/ off #252B33 + 灰钮（左 3） */
-    lv_obj_set_style_bg_color(s_rgb_sw, lv_color_hex((s_cc_led_on != 0U) ? AXK_CC_COL_BLUE : AXK_RGB_COL_OFF), 0);
-    lv_obj_set_style_bg_color(s_rgb_sw_knob, lv_color_hex((s_cc_led_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
-    lv_obj_set_pos(s_rgb_sw_knob, (s_cc_led_on != 0U) ? 22 : 3, 3);
+            for (j = 0U; j < 2U; j++) {
+                lv_obj_t *tk = s_rgb_tick[i * 2U + j];
 
-    /* 6 个预设色点：选中 → 显示白/黑双环并去掉 1px 淡边；未选中 → 只留淡边 */
+                lv_obj_set_style_bg_color(tk, lv_color_hex(lit ? s_rgb_light : 0xFFFFFFU), 0);
+                lv_obj_set_style_bg_opa(tk, lit ? 230 : 33, 0);
+            }
+        }
+        for (i = 0U; i < 4U; i++) {
+            lv_obj_set_pos(s_rgb_glow[i], 40 - ge[i], 16 + (163 - hh) - ge[i]);
+            lv_obj_set_size(s_rgb_glow[i], 21 + 2 * ge[i], hh + 2 * ge[i]);
+            lv_obj_set_style_bg_color(s_rgb_glow[i], lv_color_hex(s_rgb_color), 0);
+        }
+        for (i = 0U; i < 3U; i++) {
+            static const int16_t te[3] = {5, 10, 15};
+
+            lv_obj_set_pos(s_rgb_tglow[i], 51 - 19 - te[i], 16 + (163 - hh) - 19 - te[i]);
+            lv_obj_set_size(s_rgb_tglow[i], 38 + 2 * te[i], 38 + 2 * te[i]);
+            lv_obj_set_style_bg_color(s_rgb_tglow[i], lv_color_hex(s_rgb_color), 0);
+        }
+    }
+
+    /* 电源开关：开=上浅下蓝渐变 + 蓝晕，白钮右移；关=#252B33 灰钮 */
+    if (s_cc_led_on != 0U) {
+        lv_obj_set_style_bg_color(s_rgb_sw, lv_color_hex(0x4AA8FFU), 0);
+        lv_obj_set_style_bg_grad_color(s_rgb_sw, lv_color_hex(0x1F8BFFU), 0);
+        lv_obj_set_style_bg_grad_dir(s_rgb_sw, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_shadow_opa(s_rgb_sw, 72, 0);
+        lv_obj_set_style_bg_color(s_rgb_sw_knob, lv_color_hex(0xFFFFFFU), 0);
+        lv_obj_set_pos(s_rgb_sw_knob, 24, 3);
+    } else {
+        lv_obj_set_style_bg_color(s_rgb_sw, lv_color_hex(AXK_RGB_COL_OFF), 0);
+        lv_obj_set_style_bg_grad_dir(s_rgb_sw, LV_GRAD_DIR_NONE, 0);
+        lv_obj_set_style_shadow_opa(s_rgb_sw, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(s_rgb_sw_knob, lv_color_hex(0x9AA2AEU), 0);
+        lv_obj_set_pos(s_rgb_sw_knob, 3, 3);
+    }
+
+    /* 快捷色点：选中 → 白/黑双环 + 去描边；未选中 → 细描边 */
     sel = (uint32_t)axk_rgb_preset_selected();
     for (i = 0U; i < AXK_RGB_NUM_DOTS; i++) {
         if (i == sel) {
@@ -2476,8 +2572,8 @@ static void axk_home_rgb_apply_now(void)
     g = (uint8_t)((((c >> 8) & 0xFFU) * br) / 100U);
     b = (uint8_t)(((c & 0xFFU) * br) / 100U);
     (void)axk_ws2812_fill(r, g, b);
-    AXK_LOGI("[ui] rgb led rgb=%u,%u,%u hue=%u bright=%u", (unsigned)r, (unsigned)g, (unsigned)b,
-             (unsigned)s_rgb_hue, (unsigned)s_rgb_bright);
+    AXK_LOGI("[ui] rgb led rgb=%u,%u,%u hue=%u sat=%u bright=%u", (unsigned)r, (unsigned)g,
+             (unsigned)b, (unsigned)s_rgb_hue, (unsigned)s_rgb_sat, (unsigned)s_rgb_bright);
 }
 
 /** @brief 拖动中限频写灯：最多每 30ms 发一帧（松手时补发最后一帧） */
@@ -2491,14 +2587,14 @@ static void axk_home_rgb_apply_throttled(void)
     }
 }
 
-/** @brief 色环触摸：按下/拖动即按手指角度取色（内孔与环外不响应） */
+/** @brief HSV 圆盘触摸：角度→H，半径→S（S=100% 时滑块中心在 R-滑块半径 处） */
 static void axk_home_rgb_wheel_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_active();
     lv_point_t p;
     lv_area_t a;
-    int32_t dx, dy;
+    int32_t dx, dy, r2;
 
     if ((indev == NULL) || (s_rgb_wheel == NULL)) {
         return;
@@ -2514,45 +2610,56 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
     }
     lv_indev_get_point(indev, &p);
     lv_obj_get_coords(s_rgb_wheel, &a);
-    dx = p.x - (a.x1 + 117);
-    dy = p.y - (a.y1 + 117);
-    if ((dx * dx + dy * dy) < (44 * 44)) {
-        return;   /* 中心色块区域不响应色环拖动 */
-    }
+    dx = p.x - (a.x1 + 144);
+    dy = p.y - (a.y1 + 144);
+    r2 = dx * dx + dy * dy;
     {
-        int32_t best = 0;
-        int32_t bestdot = -2000000000;
-        int32_t h;
+        uint16_t nh = s_rgb_hue;
+        uint8_t ns;
+        int32_t rr;
 
-        for (h = 0; h < 360; h++) {
-            int32_t dot = dx * (int32_t)lv_trigo_sin((int16_t)h) -
-                          dy * (int32_t)lv_trigo_cos((int16_t)h);
+        if (r2 > 0) {
+            int32_t best = 0;
+            int32_t bestdot = -2000000000;
+            int32_t h;
 
-            if (dot > bestdot) {
-                bestdot = dot;
-                best = h;
+            for (h = 0; h < 360; h++) {
+                int32_t dot = dx * (int32_t)lv_trigo_sin((int16_t)h) -
+                              dy * (int32_t)lv_trigo_cos((int16_t)h);
+
+                if (dot > bestdot) {
+                    bestdot = dot;
+                    best = h;
+                }
             }
+            nh = (uint16_t)best;
         }
-        if ((uint16_t)best != s_rgb_hue) {
-            s_rgb_hue = (uint16_t)best;
-            s_rgb_color = axk_rgb_hue_to_color(s_rgb_hue);
+        rr = (int32_t)axk_rgb_isqrt((uint32_t)r2);
+        ns = (uint8_t)((rr * 100 + 63) / 126);   /* 可用半径 = 144 - 17.5 = 126.5 */
+        if (ns > 100U) {
+            ns = 100U;
+        }
+        if ((nh != s_rgb_hue) || (ns != s_rgb_sat)) {
+            s_rgb_hue = nh;
+            s_rgb_sat = ns;
             axk_home_rgb_update_ui();
             axk_home_rgb_apply_throttled();
-            AXK_LOGI("[ui] rgb hue -> %u color=#%06X", (unsigned)s_rgb_hue, (unsigned)s_rgb_color);
+            AXK_LOGI("[ui] rgb hs -> h=%u s=%u color=#%06X", (unsigned)s_rgb_hue,
+                     (unsigned)s_rgb_sat, (unsigned)s_rgb_color);
         }
     }
 }
 
-/** @brief 亮度滑条触摸：x → 0..100% 跟手 */
+/** @brief 竖向亮度卡触摸：y → 0..100% 跟手（自下而上） */
 static void axk_home_rgb_slider_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_active();
     lv_point_t p;
     lv_area_t a;
-    int32_t v;
+    int32_t hh, v;
 
-    if ((indev == NULL) || (s_rgb_slider == NULL)) {
+    if ((indev == NULL) || (s_rgb_vstage == NULL)) {
         return;
     }
     if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
@@ -2565,15 +2672,16 @@ static void axk_home_rgb_slider_cb(lv_event_t *e)
         return;
     }
     lv_indev_get_point(indev, &p);
-    lv_obj_get_coords(s_rgb_slider, &a);
-    v = (p.x - a.x1) * 100;
+    lv_obj_get_coords(s_rgb_vstage, &a);
+    {
+        int32_t ytop = a.y1 + 16;   /* 真轨道 abs 137..299（163 高）；容器上下各多留 16 给发光 */
+
+        hh = 163;
+        v = (((ytop + hh - p.y) * 100) + (hh / 2)) / hh;
+    }
     if (v < 0) {
         v = 0;
-    } else if (v > 42400) {
-        v = 42400;
-    }
-    v = (v + 212) / 424;
-    if (v > 100) {
+    } else if (v > 100) {
         v = 100;
     }
     if ((uint8_t)v != s_rgb_bright) {
@@ -2584,7 +2692,7 @@ static void axk_home_rgb_slider_cb(lv_event_t *e)
     }
 }
 
-/** @brief 预设色点点击：直接取该预设的 RGB 与色相角 */
+/** @brief 快捷色点：只切 H/S（不改亮度） */
 static void axk_home_rgb_preset_cb(lv_event_t *e)
 {
     uintptr_t i;
@@ -2596,17 +2704,17 @@ static void axk_home_rgb_preset_cb(lv_event_t *e)
     if (i >= AXK_RGB_NUM_DOTS) {
         return;
     }
-    s_rgb_color = s_rgb_preset_col[i];
     s_rgb_hue = s_rgb_preset_hue[i];
+    s_rgb_sat = s_rgb_preset_sat[i];
     axk_home_rgb_update_ui();
     if (s_cc_led_on != 0U) {
         axk_home_rgb_apply_now();
     }
-    AXK_LOGI("[ui] rgb preset %u color=#%06X hue=%u", (unsigned)i, (unsigned)s_rgb_color,
-             (unsigned)s_rgb_hue);
+    AXK_LOGI("[ui] rgb preset %u h=%u s=%u color=#%06X", (unsigned)i, (unsigned)s_rgb_hue,
+             (unsigned)s_rgb_sat, (unsigned)s_rgb_color);
 }
 
-/** @brief 电源开关：与灯条磁贴共用 s_cc_led_on；开时立即发当前色 * 亮度 */
+/** @brief 电源开关：与灯条磁贴共用 s_cc_led_on */
 static void axk_home_rgb_sw_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -2637,19 +2745,17 @@ static void axk_home_rgb_close_done(lv_anim_t *a)
     s_rgb_closing = 0U;
 }
 
-/** @brief 打开动画结束：整页 invalidate 一次，清掉跟手滑动期间留下的局部残影 */
 static void axk_home_rgb_open_done(lv_anim_t *a)
 {
     (void)a;
     if (s_rgb != NULL) {
-        /* lv_anim_path_ease_in_out 的贝塞尔是整数近似，末帧停在 -2 而非 0（右边露 2px 底图残影）→
-         * 在完成回调里显式落到终点，再整页 invalidate 清掉跟手期间的局部残影 */
+        /* lv_anim_path_ease_in_out 的贝塞尔是整数近似，末帧停在 -2 而非 0 → 显式吸附终点 */
         lv_obj_set_x(s_rgb, 0);
         lv_obj_invalidate(s_rgb);
     }
 }
 
-/** @brief 打开氛围灯页（从当前 x 动画到 0；350ms） */
+/** @brief 显示氛围灯页：从当前 x 动画到 0（350ms），并收起控制中心 */
 static void axk_home_rgb_open(void)
 {
     lv_anim_t a;
@@ -2658,7 +2764,6 @@ static void axk_home_rgb_open(void)
     if ((s_rgb == NULL) || (s_rgb_open != 0U)) {
         return;
     }
-    /* 从控制中心长按进入：先无动画收起控制中心，避免两层叠加 */
     if (s_cc != NULL) {
         s_cc_open = 0U;
         s_cc_closing = 0U;
@@ -2694,10 +2799,11 @@ static void axk_home_rgb_open(void)
     AXK_LOGI("[ui] rgb open");
 }
 
-/** @brief 折叠氛围灯页：x 从当前值动画到 -460（350ms） */
-static void axk_home_rgb_close(void)
+/** @brief 离开氛围灯页：dir<0 → 左移出（下一页=主页）；dir>0 → 右移出（上一页=主页） */
+static void axk_home_rgb_close(int8_t dir)
 {
     lv_anim_t a;
+    int32_t target = (dir < 0) ? -460 : 460;
 
     if ((s_rgb == NULL) || (s_rgb_open == 0U)) {
         return;
@@ -2710,109 +2816,183 @@ static void axk_home_rgb_close(void)
     (void)lv_anim_delete(s_rgb, axk_home_rgb_x_exec);
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_rgb);
-    lv_anim_set_values(&a, lv_obj_get_x(s_rgb), -460);
+    lv_anim_set_values(&a, lv_obj_get_x(s_rgb), target);
     lv_anim_set_time(&a, 350U);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
     lv_anim_set_completed_cb(&a, axk_home_rgb_close_done);
     (void)lv_anim_start(&a);
-    AXK_LOGI("[ui] rgb close (anim 350ms)");
+    AXK_LOGI("[ui] rgb close dir=%d (anim 350ms)", (int)dir);
 }
 
-/** @brief 创建氛围灯控制页（挂在 screen 下，初始隐藏于左侧 x=-460） */
+/** @brief 创建氛围灯控制页（HSV 轮盘版；挂在 screen 下，初始隐藏于左侧 x=-460） */
 static void axk_home_rgb_create(lv_obj_t *s)
 {
     uint32_t i;
+    lv_obj_t *o;
 
     s_rgb = axk_home_box(s, -460, 0, 460, 460, 13, AXK_RGB_COL_BG, LV_OPA_COVER,
                          AXK_RGB_COL_BD, LV_OPA_COVER, 1);
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
 
-    /* 标题（19px 微软雅黑 Bold，ink top 20） */
-    (void)axk_home_label(s_rgb, "氛围灯", 0xFFFFFFU, &axk_rgb_font_title, 15, 19);
+    /* 标题（20px 微软雅黑 Bold） */
+    (void)axk_home_label(s_rgb, "氛围灯", 0xFFFFFFU, &axk_rgb_font_title, 19, 15);
 
-    /* 右上角电源开关 48×29：开蓝底白钮（钮 x=22）/ 关 #252B33 + 灰钮（x=3） */
-    s_rgb_sw = axk_home_box(s_rgb, 395, 12, 48, 29, LV_RADIUS_CIRCLE, AXK_CC_COL_BLUE,
-                            LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    /* 顶部色票胶囊：当前色圆点 19 + HEX（12px Bahnschrift 600，色 #D6DBE2） */
+    s_rgb_chip = axk_home_box(s_rgb, 87, 10, 94, 27, 13, 0x0B0F14U, LV_OPA_COVER,
+                              0x1A212BU, LV_OPA_COVER, 1);
+    s_rgb_chip_dot = axk_home_box(s_rgb_chip, 4, 4, 19, 19, LV_RADIUS_CIRCLE, s_rgb_color,
+                                  LV_OPA_COVER, 0xFFFFFFU, 56, 1);
+    s_rgb_chip_txt = axk_home_label(s_rgb_chip, "#FF8D29", 0xD6DBE2U, &axk_rgb_font_hex, 29, 7);
+
+    /* 电源开关 52×31：开=上浅下蓝渐变 + 蓝晕，白钮右移（x=24）；关=#252B33，灰钮 x=3 */
+    s_rgb_sw = axk_home_box(s_rgb, 387, 9, 52, 31, LV_RADIUS_CIRCLE, 0x1F8BFFU, LV_OPA_COVER,
+                            0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_rgb_sw, LV_OBJ_FLAG_CLICKABLE);
-    s_rgb_sw_knob = axk_home_box(s_rgb_sw, 22, 3, 23, 23, LV_RADIUS_CIRCLE, 0xFFFFFFU,
+    lv_obj_set_style_shadow_width(s_rgb_sw, 8, 0);
+    lv_obj_set_style_shadow_ofs_y(s_rgb_sw, 2, 0);
+    lv_obj_set_style_shadow_color(s_rgb_sw, lv_color_hex(0x1F8BFFU), 0);
+    s_rgb_sw_knob = axk_home_box(s_rgb_sw, 24, 3, 25, 25, LV_RADIUS_CIRCLE, 0xFFFFFFU,
                                  LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(s_rgb_sw, axk_home_rgb_sw_cb, LV_EVENT_CLICKED, NULL);
 
-    /* 色相环 234×234（外径 117、内径 53），中心 (117,117) */
-    s_rgb_wheel = axk_home_box(s_rgb, 113, 48, 234, 234, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP, 0,
-                               LV_OPA_TRANSP, 0);
+    /* HSV 圆盘 288×288：位图（RGB565，颜色已含径向白渐变/内阴影）+ 35×35 白滑块 */
+    s_rgb_wheel = axk_home_box(s_rgb, 19, 52, 288, 288, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
+                               0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_rgb_wheel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_rgb_wheel, axk_home_rgb_wheel_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_rgb_wheel, axk_home_rgb_wheel_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_rgb_wheel, axk_home_rgb_wheel_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_rgb_wheel, axk_home_rgb_wheel_cb, LV_EVENT_PRESS_LOST, NULL);
-
-    /* 色相环位图 234×234（RGB565，外径 117 / 内孔 107；conic-gradient 预渲染） */
     {
-        lv_obj_t *ring = lv_image_create(s_rgb_wheel);
+        lv_obj_t *img = lv_image_create(s_rgb_wheel);
 
-        lv_image_set_src(ring, &axk_rgb_ring);
-        lv_obj_set_pos(ring, 0, 0);
-        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(img, &axk_rgb_disc);
+        lv_obj_set_pos(img, 0, 0);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
     }
-
-    /* 中心色块 107×107（相对色环 (63,63)），HEX 与色相角由 update_ui 居中 */
-    s_rgb_center = axk_home_box(s_rgb_wheel, 63, 63, 107, 107, LV_RADIUS_CIRCLE, s_rgb_color,
-                                LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    s_rgb_hex = axk_home_label(s_rgb_center, "#FF8D29", 0x1A0F05U, &axk_rgb_font_hex, 24, 41);
-    lv_obj_set_style_text_letter_space(s_rgb_hex, 1, 0);   /* 设计稿 letter-spacing .6px×0.9583 */
-    s_rgb_deg = axk_home_label(s_rgb_center, "色相 28°", 0x1A0F05U, &axk_rgb_font_deg, 30, 55);
-
-    /* 色环滑块 27×27：白圆 + 2px 深色外圈（box-shadow 0 0 0 2px rgba(5,6,7,.55)）+ 12×12 当前色点 */
-    s_rgb_knob = axk_home_box(s_rgb_wheel, 144, 28, 27, 27, LV_RADIUS_CIRCLE, 0xFFFFFFU,
+    s_rgb_knob = axk_home_box(s_rgb_wheel, 195, 36, 35, 35, LV_RADIUS_CIRCLE, 0xFFFFFFU,
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_outline_width(s_rgb_knob, 2, 0);
+    lv_obj_set_style_outline_width(s_rgb_knob, 3, 0);
     lv_obj_set_style_outline_color(s_rgb_knob, lv_color_hex(0x050607U), 0);
-    lv_obj_set_style_outline_opa(s_rgb_knob, 140, 0);
-    s_rgb_knob_dot = axk_home_box(s_rgb_knob, 7, 7, 12, 12, LV_RADIUS_CIRCLE, s_rgb_color,
+    lv_obj_set_style_outline_opa(s_rgb_knob, 153, 0);
+    lv_obj_set_style_shadow_width(s_rgb_knob, 6, 0);
+    lv_obj_set_style_shadow_ofs_y(s_rgb_knob, 2, 0);
+    lv_obj_set_style_shadow_color(s_rgb_knob, lv_color_hex(0x000000U), 0);
+    lv_obj_set_style_shadow_opa(s_rgb_knob, 115, 0);
+    s_rgb_knob_dot = axk_home_box(s_rgb_knob, 10, 10, 15, 15, LV_RADIUS_CIRCLE, s_rgb_color,
                                   LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
-    /* 亮度行：标签 + 数值（Bahnschrift 17）+ %（11，灰）；数值右对齐由 update_ui 算 */
-    (void)axk_home_label(s_rgb, "亮度", 0xE6EAF0U, &axk_rgb_font_label, 17, 294);
-    s_rgb_val = axk_home_label(s_rgb, "60", 0xFFFFFFU, &axk_rgb_font_val, 414, 292);
-    s_rgb_pct = axk_home_label(s_rgb, "%", 0x8A929EU, &axk_rgb_font_pct, 434, 294);
+    /* 亮度卡 104×288：上 #0C1015 → 下 #080A0D 渐变，描边 #1F2835，圆角 27 */
+    o = axk_home_box(s_rgb, 337, 52, 104, 288, 27, 0x0C1015U, LV_OPA_COVER, 0x1F2835U,
+                     LV_OPA_COVER, 1);
+    lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_grad_color(o, lv_color_hex(0x080A0DU), 0);
 
-    /* 亮度滑条 424×33（相对页内容 (17,318)）：轨道 424×13 @y10，填充同，旋钮 25×25 @y4 */
-    s_rgb_slider = axk_home_box(s_rgb, 17, 318, 424, 33, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(s_rgb_slider, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_rgb_slider, axk_home_rgb_slider_cb, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(s_rgb_slider, axk_home_rgb_slider_cb, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_event_cb(s_rgb_slider, axk_home_rgb_slider_cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(s_rgb_slider, axk_home_rgb_slider_cb, LV_EVENT_PRESS_LOST, NULL);
-    (void)axk_home_box(s_rgb_slider, 0, 10, 424, 13, 7, AXK_RGB_COL_TRACK, LV_OPA_COVER, 0,
-                       LV_OPA_TRANSP, 0);
-    s_rgb_fill = axk_home_box(s_rgb_slider, 0, 10, 254, 13, 7, s_rgb_color, LV_OPA_COVER, 0,
+    /* 太阳图标（17×17 ARGB）、亮度标签 11px（字距 2）、月亮图标（15×15） */
+    s_rgb_sun = lv_image_create(s_rgb);
+    lv_image_set_src(s_rgb_sun, &axk_rgb_icon_sun);
+    lv_obj_set_pos(s_rgb_sun, 380, 64);
+    lv_obj_set_style_image_recolor(s_rgb_sun, lv_color_hex(s_rgb_light), 0);
+    lv_obj_set_style_image_recolor_opa(s_rgb_sun, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_rgb_sun, LV_OBJ_FLAG_CLICKABLE);
+
+    o = axk_home_label(s_rgb, "亮度", 0x8A929EU, &axk_rgb_font_label, 376, 84);
+    lv_obj_set_style_text_letter_space(o, 2, 0);
+
+    s_rgb_val = axk_home_label(s_rgb, "60", s_rgb_light, &axk_rgb_font_val, 368, 101);
+    s_rgb_pct = axk_home_label(s_rgb, "%", s_rgb_color, &axk_rgb_font_pct, 401, 106);
+
+    s_rgb_moon = lv_image_create(s_rgb);
+    lv_image_set_src(s_rgb_moon, &axk_rgb_icon_moon);
+    lv_obj_set_pos(s_rgb_moon, 381, 306);
+    lv_obj_set_style_image_recolor(s_rgb_moon, lv_color_hex(s_rgb_light), 0);
+    lv_obj_set_style_image_recolor_opa(s_rgb_moon, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(s_rgb_moon, 122, 0);
+    lv_obj_remove_flag(s_rgb_moon, LV_OBJ_FLAG_CLICKABLE);
+
+    /* 亮度滑轨区 102×163（可点可拖）：轨 21×163、两侧刻度、填充 21×h、白钮 38 + 内点 15 */
+    s_rgb_vstage = axk_home_box(s_rgb, 338, 120, 102, 195, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_rgb_vstage, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_rgb_vstage, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_add_event_cb(s_rgb_vstage, axk_home_rgb_slider_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_rgb_vstage, axk_home_rgb_slider_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_rgb_vstage, axk_home_rgb_slider_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_rgb_vstage, axk_home_rgb_slider_cb, LV_EVENT_PRESS_LOST, NULL);
+
+    o = axk_home_box(s_rgb_vstage, 40, 16, 21, 163, 10, 0x131922U, LV_OPA_COVER, 0,
+                     LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_grad_color(o, lv_color_hex(0x1B232FU), 0);
+
+    for (i = 0U; i < 10U; i++) {
+        int32_t yy = (int32_t)(i * 163U / 10U);
+
+        s_rgb_tick[i * 2U] = axk_home_box(s_rgb_vstage, 14, yy + 16, 8, 2, 1, 0xFFFFFFU, 33U,
+                                          0, LV_OPA_TRANSP, 0);
+        s_rgb_tick[i * 2U + 1U] = axk_home_box(s_rgb_vstage, 79, yy + 16, 8, 2, 1, 0xFFFFFFU, 33U,
+                                              0, LV_OPA_TRANSP, 0);
+    }
+
+    {
+        static const int16_t ge[4] = {4, 8, 12, 16};
+        static const uint8_t ga[4] = {31U, 26U, 13U, 8U};
+
+        for (i = 0U; i < 4U; i++) {
+            s_rgb_glow[i] = axk_home_box(s_rgb_vstage, 40 - ge[i], 0, 21 + 2 * ge[i],
+                                         50, 10 + ge[i], s_rgb_color, ga[i], 0, LV_OPA_TRANSP, 0);
+        }
+    }
+
+    s_rgb_fill = axk_home_box(s_rgb_vstage, 40, 65, 21, 98, 10, s_rgb_light, LV_OPA_COVER, 0,
                               LV_OPA_TRANSP, 0);
-    s_rgb_bknob = axk_home_box(s_rgb_slider, 242, 4, 25, 25, LV_RADIUS_CIRCLE, 0xFFFFFFU,
-                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_outline_width(s_rgb_bknob, 2, 0);
-    lv_obj_set_style_outline_color(s_rgb_bknob, lv_color_hex(0x050607U), 0);
-    lv_obj_set_style_outline_opa(s_rgb_bknob, 153, 0);
+    lv_obj_set_style_bg_grad_dir(s_rgb_fill, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_grad_color(s_rgb_fill, lv_color_hex(s_rgb_color), 0);
 
-    /* 6 个预设色点：外层 37×37 点击热区；选中时显示 37 白环 + 33 深色环 + 29 色点 */
+    {
+        static const int16_t te[3] = {5, 10, 15};
+        static const uint8_t ta[3] = {26U, 16U, 8U};
+
+        for (i = 0U; i < 3U; i++) {
+            s_rgb_tglow[i] = axk_home_box(s_rgb_vstage, 51 - 19 - te[i], 0, 38 + 2 * te[i],
+                                          38 + 2 * te[i], LV_RADIUS_CIRCLE, s_rgb_color,
+                                          ta[i], 0, LV_OPA_TRANSP, 0);
+        }
+    }
+    s_rgb_thumb = axk_home_box(s_rgb_vstage, 32, 46, 38, 38, LV_RADIUS_CIRCLE, 0xFFFFFFU,
+                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_outline_width(s_rgb_thumb, 4, 0);
+    lv_obj_set_style_outline_color(s_rgb_thumb, lv_color_hex(0xFFFFFFU), 0);
+    lv_obj_set_style_outline_opa(s_rgb_thumb, 36, 0);
+    lv_obj_set_style_shadow_width(s_rgb_thumb, 12, 0);
+    lv_obj_set_style_shadow_ofs_y(s_rgb_thumb, 5, 0);
+    lv_obj_set_style_shadow_color(s_rgb_thumb, lv_color_hex(0x000000U), 0);
+    lv_obj_set_style_shadow_opa(s_rgb_thumb, 140, 0);
+    s_rgb_thumb_dot = axk_home_box(s_rgb_thumb, 11, 11, 15, 15, LV_RADIUS_CIRCLE, s_rgb_light,
+                                   LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_grad_dir(s_rgb_thumb_dot, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_grad_color(s_rgb_thumb_dot, lv_color_hex(s_rgb_color), 0);
+
+    /* 底部快捷色托盘 420×73：6 个 50×50 色点（点击热区 60×60；选中=白/黑双环） */
+    (void)axk_home_box(s_rgb, 19, 360, 420, 73, 36, 0x090C10U, LV_OPA_COVER, 0x181E26U,
+                       LV_OPA_COVER, 1);
     for (i = 0U; i < AXK_RGB_NUM_DOTS; i++) {
-        lv_obj_t *it = axk_home_box(s_rgb, s_rgb_dot_x[i] - 4, AXK_RGB_DOT_Y - 4, 37, 37,
+        lv_obj_t *it = axk_home_box(s_rgb, s_rgb_dot_x[i] - 5, AXK_RGB_DOT_Y - 5, 60, 60,
                                     LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
 
         lv_obj_add_flag(it, LV_OBJ_FLAG_CLICKABLE);
-        s_rgb_dot_ring_w[i] = axk_home_box(it, 0, 0, 37, 37, LV_RADIUS_CIRCLE, 0xFFFFFFU,
+        s_rgb_dot_ring_w[i] = axk_home_box(it, 0, 0, 60, 60, LV_RADIUS_CIRCLE, 0xFFFFFFU,
                                            LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-        s_rgb_dot_ring_d[i] = axk_home_box(it, 2, 2, 33, 33, LV_RADIUS_CIRCLE, AXK_RGB_COL_BG,
+        s_rgb_dot_ring_d[i] = axk_home_box(it, 3, 3, 54, 54, LV_RADIUS_CIRCLE, 0x090C10U,
                                            LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-        s_rgb_dot[i] = axk_home_box(it, 4, 4, 29, 29, LV_RADIUS_CIRCLE, s_rgb_preset_col[i],
-                                    LV_OPA_COVER, 0xFFFFFFU, 41, 1);
+        s_rgb_dot[i] = axk_home_box(it, 5, 5, 50, 50, LV_RADIUS_CIRCLE, s_rgb_preset_col[i],
+                                    LV_OPA_COVER, 0xFFFFFFU, 26, 1);
         lv_obj_add_event_cb(it, axk_home_rgb_preset_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
     }
 
-    /* 左边缘中部的 5×38 蓝色短条（提示可左滑折叠） */
-    (void)axk_home_box(s_rgb, 0, 211, 5, 38, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    /* 左边缘中部的 5×46 蓝色短条（提示可横滑切页） */
+    (void)axk_home_box(s_rgb, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     axk_home_rgb_update_ui();
 }
@@ -2918,8 +3098,9 @@ static void axk_home_cc_press_cb(lv_event_t *e)
             s_cc_drag_start_y = p.y;
             s_cc_drag_dy = 0;
         }
-        if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) && (p.x <= 24)) {
-            /* 氛围灯页：只能从左边缘起手左滑折叠（避免与色环/滑条拖动冲突） */
+        if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) &&
+            (axk_home_rgb_point_blocked(p) == 0U)) {
+            /* 氛围灯页：在非控件区起手横滑 → 左滑下一页 / 右滑上一页 */
             s_rgb_close_drag = 1U;
             s_rgb_close_start_x = p.x;
         }
@@ -2931,23 +3112,25 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         if (s_rgb_close_drag != 0U) {
             int32_t dxc = p.x - s_rgb_close_start_x;
 
-            if (dxc > 0) {
-                dxc = 0;
+            if (dxc > 460) {
+                dxc = 460;
             }
             if (dxc < -460) {
                 dxc = -460;
             }
             s_rgb_close_dx = dxc;
-            lv_obj_set_x(s_rgb, dxc);     /* 左滑：整页 x = dx 跟手 */
+            lv_obj_set_x(s_rgb, dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
             return;
         }
         if (s_rgb_drag != 0U) {
             int32_t dxr = p.x - s_rgb_drag_start_x;
             int32_t dyr = p.y - s_rgb_drag_start_y;
+            int32_t adx = (dxr >= 0) ? dxr : -dxr;
+            int32_t ady = (dyr >= 0) ? dyr : -dyr;
 
             if (s_rgb_drag_shown == 0U) {
-                if ((dxr > 4) && (dxr > dyr)) {
-                    /* 横向右滑优先于顶部下拉：若控制中心已露出则收起 */
+                if ((adx > 4) && (adx > ady)) {
+                    /* 横向滑动（任一方向）优先于顶部下拉：若控制中心已露出则收起 */
                     s_cc_drag = 0U;
                     if (s_cc_drag_shown != 0U) {
                         s_cc_drag_shown = 0U;
@@ -2957,18 +3140,29 @@ static void axk_home_cc_press_cb(lv_event_t *e)
                     lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                     lv_obj_move_foreground(s_rgb);
                     axk_home_rgb_update_ui();
+                    s_rgb_drag_dir = (dxr > 0) ? 1 : -1;
                     s_rgb_drag_shown = 1U;
                 }
             }
             if (s_rgb_drag_shown != 0U) {
-                if (dxr < 0) {
-                    dxr = 0;
-                }
-                if (dxr > 460) {
-                    dxr = 460;
+                if (s_rgb_drag_dir > 0) {
+                    if (dxr < 0) {
+                        dxr = 0;
+                    }
+                    if (dxr > 460) {
+                        dxr = 460;
+                    }
+                    lv_obj_set_x(s_rgb, dxr - 460);   /* 右滑：上一页，页从左进 */
+                } else {
+                    if (dxr > 0) {
+                        dxr = 0;
+                    }
+                    if (dxr < -460) {
+                        dxr = -460;
+                    }
+                    lv_obj_set_x(s_rgb, dxr + 460);   /* 左滑：下一页，页从右进 */
                 }
                 s_rgb_drag_dx = dxr;
-                lv_obj_set_x(s_rgb, dxr - 460);   /* 右滑：整页 x = -460 + dx 跟手 */
                 return;
             }
         }
@@ -3012,8 +3206,11 @@ static void axk_home_cc_press_cb(lv_event_t *e)
 
             s_rgb_close_drag = 0U;
             if (dxc < 0) {
-                axk_home_rgb_close();
-                AXK_LOGI("[ui] rgb drag close dx=%d", (int)dxc);
+                axk_home_rgb_close(-1);      /* 左滑 → 下一页（主页） */
+                AXK_LOGI("[ui] rgb drag next dx=%d", (int)dxc);
+            } else if (dxc > 0) {
+                axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
+                AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
             } else {
                 lv_obj_set_x(s_rgb, 0);
             }
@@ -3021,14 +3218,17 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         }
         if (s_rgb_drag != 0U) {
             uint8_t shown = s_rgb_drag_shown;
+            int8_t dir = s_rgb_drag_dir;
             int32_t dxr = s_rgb_drag_dx;
 
             s_rgb_drag = 0U;
             s_rgb_drag_shown = 0U;
             if (shown != 0U) {
-                if (dxr > 0) {
+                uint8_t forward = (dir > 0) ? (dxr > 0) : (dxr < 0);
+
+                if (forward) {
                     axk_home_rgb_open();     /* 从当前 x 动画到 0 */
-                    AXK_LOGI("[ui] rgb release open dx=%d", (int)dxr);
+                    AXK_LOGI("[ui] rgb release open dir=%d dx=%d", (int)dir, (int)dxr);
                 } else {
                     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                     lv_obj_set_pos(s_rgb, -460, 0);
@@ -3442,7 +3642,9 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_rgb_drag_dx = 0;
     s_rgb_close_drag = 0U;
     s_rgb_close_dx = 0;
+    s_rgb_drag_dir = 0;
     s_rgb_hue = AXK_RGB_HUE_DEFAULT;
+    s_rgb_sat = AXK_RGB_SAT_DEFAULT;
     s_rgb_bright = AXK_RGB_BRIGHT_DEFAULT;
     s_rgb_color = AXK_RGB_COLOR_DEFAULT;
     s_rgb_apply_pending = 0U;

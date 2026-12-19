@@ -1,7 +1,7 @@
 /*******************************************************************************
- * Size: 12 px
+ * Size: 14 px
  * Bpp: 4
- * Opts: --font /tmp/bahnschrift_500.ttf --size 12 --bpp 4 --format lvgl --symbols % --no-compress --lv-font-name axk_rgb_font_pct -o axk_rgb_font_pct.c
+ * Opts: --font /tmp/bahnschrift_600.ttf --size 14 --bpp 4 --format lvgl --symbols % --no-compress --lv-font-name axk_rgb_font_pct -o axk_rgb_font_pct.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
@@ -23,10 +23,12 @@
 /*Store the image of the glyphs*/
 static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
     /* U+0025 "%" */
-    0x3e, 0xe3, 0x7, 0xb0, 0x6a, 0x97, 0x1e, 0x20,
-    0x3e, 0xe3, 0x98, 0x0, 0x0, 0x3, 0xe0, 0x0,
-    0x0, 0xb, 0x6c, 0xe5, 0x0, 0x5d, 0x3e, 0x6a,
-    0x0, 0xd4, 0x3d, 0x6a, 0x7, 0xa0, 0xc, 0xe5
+    0x1c, 0xf9, 0x0, 0x8e, 0x5, 0xf6, 0xf0, 0x1f,
+    0x60, 0x6f, 0x4f, 0x9, 0xd0, 0x2, 0xff, 0xc2,
+    0xf5, 0x0, 0x1, 0x30, 0xad, 0x0, 0x0, 0x0,
+    0x2f, 0x40, 0x0, 0x0, 0xb, 0xc1, 0xdf, 0x80,
+    0x3, 0xf3, 0x6e, 0x7f, 0x0, 0xcb, 0x6, 0xe6,
+    0xf0, 0x4f, 0x20, 0x1d, 0xf8
 };
 
 
@@ -36,7 +38,7 @@ static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
 
 static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 0, .adv_w = 0, .box_w = 0, .box_h = 0, .ofs_x = 0, .ofs_y = 0} /* id = 0 reserved */,
-    {.bitmap_index = 0, .adv_w = 132, .box_w = 8, .box_h = 8, .ofs_x = 0, .ofs_y = 0}
+    {.bitmap_index = 0, .adv_w = 154, .box_w = 9, .box_h = 10, .ofs_x = 0, .ofs_y = 0}
 };
 
 /*---------------------
@@ -98,7 +100,7 @@ lv_font_t axk_rgb_font_pct = {
 #endif
     .get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt,    /*Function pointer to get glyph's data*/
     .get_glyph_bitmap = lv_font_get_bitmap_fmt_txt,    /*Function pointer to get glyph's bitmap*/
-    .line_height = 8,          /*The maximum line height required by the font*/
+    .line_height = 10,          /*The maximum line height required by the font*/
     .base_line = 0,             /*Baseline measured from the bottom of the line*/
 #if !(LVGL_VERSION_MAJOR == 6 && LVGL_VERSION_MINOR == 0)
     .subpx = LV_FONT_SUBPX_NONE,
