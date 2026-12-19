@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const docs = path.resolve(here, '../../docs/rgb_ui');
-const b = await chromium.launch({ args: ['--no-sandbox','--disable-gpu'] });
+const exe = process.env.CHROME_PATH;
+const b = await chromium.launch(exe ? { executablePath: exe, args: ['--no-sandbox','--disable-gpu'] } : { args: ['--no-sandbox','--disable-gpu'] });
 for (const i of [1, 2]) {
   const p = await b.newPage({ viewport: { width: 460, height: 460 } });
   await p.goto('file://' + path.join(docs, 'rgb2_wrap_R' + i + '.html'));

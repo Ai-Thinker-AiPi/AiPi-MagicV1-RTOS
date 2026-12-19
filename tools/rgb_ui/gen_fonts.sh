@@ -13,10 +13,18 @@ set -e
 MSYH="${1:?msyhbd.ttf}"
 BAHN="${2:?bahnschrift_600.ttf}"
 CONV="${3:-lv_font_conv}"
-U=app/ui
 
-"$CONV" --font "$MSYH" --size 20 --bpp 4 --format lvgl --symbols 氛围灯 --no-compress --lv-font-name axk_rgb_font_title -o $U/axk_rgb_font_title.c
-"$CONV" --font "$MSYH" --size 11 --bpp 4 --format lvgl --symbols 亮度 --no-compress --lv-font-name axk_rgb_font_label -o $U/axk_rgb_font_label.c
-"$CONV" --font "$BAHN" --size 25 --bpp 4 --format lvgl --symbols 0123456789 --no-compress --lv-font-name axk_rgb_font_val -o $U/axk_rgb_font_val.c
-"$CONV" --font "$BAHN" --size 14 --bpp 4 --format lvgl --symbols "%" --no-compress --lv-font-name axk_rgb_font_pct -o $U/axk_rgb_font_pct.c
-"$CONV" --font "$BAHN" --size 12 --bpp 4 --format lvgl --symbols "#0123456789ABCDEF" --no-compress --lv-font-name axk_rgb_font_hex -o $U/axk_rgb_font_hex.c
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$ROOT/app/ui"
+
+"$CONV" --font "$MSYH" --size 20 --bpp 4 --format lvgl --symbols 氛围灯 --no-compress --lv-font-name axk_rgb_font_title -o axk_rgb_font_title.c
+"$CONV" --font "$MSYH" --size 11 --bpp 4 --format lvgl --symbols 亮度 --no-compress --lv-font-name axk_rgb_font_label -o axk_rgb_font_label.c
+"$CONV" --font "$BAHN" --size 25 --bpp 4 --format lvgl --symbols 0123456789 --no-compress --lv-font-name axk_rgb_font_val -o axk_rgb_font_val.c
+"$CONV" --font "$BAHN" --size 14 --bpp 4 --format lvgl --symbols "%" --no-compress --lv-font-name axk_rgb_font_pct -o axk_rgb_font_pct.c
+"$CONV" --font "$BAHN" --size 12 --bpp 4 --format lvgl --symbols "#0123456789ABCDEF" --no-compress --lv-font-name axk_rgb_font_hex -o axk_rgb_font_hex.c
+
+# 重新加回「res:」溯源注释（lv_font_conv 会重写整个文件、把手工注释丢掉）
+for n in title label val pct hex; do
+  f=axk_rgb_font_$n.c
+  grep -q 'res: tools/rgb_ui/gen_fonts.sh' "$f" || sed -i '1i /* res: tools/rgb_ui/gen_fonts.sh (源字体不入库; 见该脚本头注释) */' "$f"
+done

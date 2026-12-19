@@ -25,9 +25,8 @@ python3 tools/rgb_ui/gen_rgb_disc.py /tmp/rgb2_assets/discshot.png app/ui/axk_rg
 # 3) 字库（需自备 msyhbd.ttf / bahnschrift_600.ttf，见 gen_fonts.sh 头注释）
 sh tools/rgb_ui/gen_fonts.sh /path/msyhbd.ttf /path/bahnschrift_600.ttf lv_font_conv
 
-# 4) 图标：icon_sun.png(17x17) / icon_moon.png(15x15) → ARGB8888 C 数组
-#    （axk_rgb_icons.c 的 map 为 P 兼容布局：B,G,R,A 每像素；可用任意脚本生成，
-#     与设计稿内联 SVG 的画法：stroke=white, stroke-width 1.5，见 render_rgb_assets.mjs）
+# 4) 图标：icon_sun.png(17x17) / icon_moon.png(15x15) → ARGB8888 C 数组 (B,G,R,A)
+python3 tools/rgb_ui/gen_rgb_icons.py /tmp/rgb2_assets app/ui/axk_rgb_icons.c
 ```
 
 `render_rgb_assets.mjs` 需要 npm 的 `playwright`（或用 `CHROME_PATH` 指向本机 Chromium）。
@@ -45,3 +44,17 @@ sh tools/rgb_ui/gen_fonts.sh /path/msyhbd.ttf /path/bahnschrift_600.ttf lv_font_
 - 颜色: `--c` = HSV(H,S,V=1)；6 个预设 = 各自 RGB；`--cl` = 向白混 45% 的近似；
   `--cg`（卡底柔光）用 3 层圆角盒叠加近似 alpha≈12%。
 - 快捷色点: 点击 = H/S/V 取该色点真实值（#A17EE7/#43DB9E 的 V<100% 也照实际），亮度不变。
+
+## 备注（评审遗留口径）
+
+- 视觉对比的「同色率」有两种口径，报告数字时请写清：
+  - A（旧报告口径）：`q5(ref)` vs **原始** shot，max 通道差 ≤8；
+  - B：ref 与 shot **都** q5 后再比。
+  - 当前 d8074c9 的 R1/R2：A 93.9% / 93.2%（原 92.5/92.1）；B 94.5% / 93.6%（原 93.1/92.5）。
+- 预设 #4/#6 的 `--c` 就是色点本身的 RGB（#A17EE7 / #43DB9E，V<100%），此时
+  `--c` **不**等于 HSV(H,S,V=1)；只要再拖一下圆盘就走 HSV(H,S,1)（会变亮一点）。
+  这是「只切 H/S 不改亮度」+「点谁就是谁」两条口径的折中，属设计歧义。
+- `gen_fonts.sh` 重新生成后会自动补回 `res:` 溯源注释；lv_font_conv 的 Opts 行会记录你传入的
+  字体绝对路径（如 /tmp/msyhbd.ttf），与仓库文件里那行一致即可。
+- 最高/最低亮度（100% / 0~1%）时滑块和光晕会越出 vstage：vstage 置了 OVERFLOW_VISIBLE + 注册了
+  LV_EVENT_REFR_EXT_DRAW_SIZE 回调（`axk_home_rgb_vstage_ext_cb`，±24px），不是靠把盒子做大。

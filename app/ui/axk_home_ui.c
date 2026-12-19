@@ -2460,6 +2460,17 @@ static uint8_t axk_home_rgb_point_blocked(lv_point_t p)
             continue;
         }
         lv_obj_get_coords(objs[i], &a);
+        if (i == 0U) {
+            /* 圆盘是圆的：方形 bbox 四角不算控件区（wheel_cb 对 r>144 也直接 return） */
+            int32_t cx = (a.x1 + a.x2) / 2;
+            int32_t cy = (a.y1 + a.y2) / 2;
+            int32_t dx = p.x - cx, dy = p.y - cy;
+
+            if ((dx * dx + dy * dy) <= (144 * 144)) {
+                return 1U;
+            }
+            continue;
+        }
         if ((p.x >= a.x1) && (p.x <= a.x2) && (p.y >= a.y1) && (p.y <= a.y2)) {
             return 1U;
         }
@@ -2480,6 +2491,12 @@ static uint16_t axk_home_rgb_tick_mask(void)
         }
     }
     return m;
+}
+
+/** @brief vstage 外扩绘制：最高/最低亮度时滑块与光晕会越出 102×195 的盒（±24px 足够） */
+static void axk_home_rgb_vstage_ext_cb(lv_event_t *e)
+{
+    lv_event_set_ext_draw_size(e, 24);
 }
 
 /** @brief 刻度按「颜色变化 / 点亮掩码变化」有选择地更新（避免每次重设 20 个刻度）
@@ -2506,7 +2523,7 @@ static void axk_home_rgb_ticks_refresh(uint8_t ch_color)
                 lv_obj_set_style_bg_color(tk, lv_color_hex(s_rgb_light), 0);
             }
             if (d != 0U) {
-                if (ch_color == 0U) {
+                if ((ch_color == 0U) || (lit == 0U)) {
                     lv_obj_set_style_bg_color(tk, lv_color_hex(lit ? s_rgb_light : 0xFFFFFFU), 0);
                 }
                 lv_obj_set_style_bg_opa(tk, lit ? 230U : 33U, 0);
@@ -3044,7 +3061,7 @@ static void axk_home_rgb_create(lv_obj_t *s)
                                         galpha[1], 0, LV_OPA_TRANSP, 0);
         s_rgb_cardglow[2] = axk_home_box(s_rgb_card, 28, 225, 48, 63, 22, s_rgb_color,
                                         galpha[2], 0, LV_OPA_TRANSP, 0);
-        s_rgb_cardtop = axk_home_box(s_rgb_card, 12, 0, 80, 1, 0, 0xFFFFFFU, 16, 0,
+        s_rgb_cardtop = axk_home_box(s_rgb_card, 27, 0, 50, 1, 0, 0xFFFFFFU, 16, 0,
                                     LV_OPA_TRANSP, 0);
     }
 
@@ -3074,6 +3091,9 @@ static void axk_home_rgb_create(lv_obj_t *s)
      * 轨 21×163、两侧刻度、填充 21×h、白钮 38 + 内点 15。真正可点的命中区是后面的
      * s_rgb_vhit（102×163，仅覆盖真轨道 137..299，避免吃掉月亮/数值的点击）。 */
     s_rgb_vstage = axk_home_box(s_rgb, 338, 120, 102, 195, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_rgb_vstage, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_add_event_cb(s_rgb_vstage, axk_home_rgb_vstage_ext_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, NULL);
+    lv_obj_refresh_ext_draw_size(s_rgb_vstage);
 
     o = axk_home_box(s_rgb_vstage, 40, 16, 21, 163, 10, 0x131922U, LV_OPA_COVER, 0,
                      LV_OPA_TRANSP, 0);
