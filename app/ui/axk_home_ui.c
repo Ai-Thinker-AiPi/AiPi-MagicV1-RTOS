@@ -1940,12 +1940,12 @@ static void axk_home_cc_pwr_task(void *arg)
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         i = s_cc_pwr_req_ch;
         val = s_cc_pwr_req_val;
-        for (uint32_t k = 0U; k < 5U; k++) {
+        for (uint32_t k = 0U; k < 25U; k++) {
             ret = axk_ddcp_app_call(1U, (uint8_t)(i + 1U), (int16_t)val, &out);
             if (ret == 0) {
                 break;
             }
-            vTaskDelay(pdMS_TO_TICKS(120));   /* 遥测采样占用 transport 时重试 */
+            vTaskDelay(pdMS_TO_TICKS(20));   /* 等 transport 空出来就马上重试（20ms×25，最多 ~500ms） */
         }
         AXK_LOGI("[ui] cc ch%u power %s ret=%d", (unsigned)(i + 1U),
                  (val != 0U) ? "on" : "off", (int)ret);
