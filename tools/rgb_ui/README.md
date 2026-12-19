@@ -58,3 +58,15 @@ python3 tools/rgb_ui/gen_rgb_icons.py /tmp/rgb2_assets app/ui/axk_rgb_icons.c
   字体绝对路径（如 /tmp/msyhbd.ttf），与仓库文件里那行一致即可。
 - 最高/最低亮度（100% / 0~1%）时滑块和光晕会越出 vstage：vstage 置了 OVERFLOW_VISIBLE + 注册了
   LV_EVENT_REFR_EXT_DRAW_SIZE 回调（`axk_home_rgb_vstage_ext_cb`，±24px），不是靠把盒子做大。
+
+## 第三轮（P3 backlog）
+
+- **bright-only 失效区**：只改亮度时不再整卡 30k，改 `lv_obj_invalidate_area` 覆盖
+  74×231≈17k 的框（刻度列 × 最高亮度光晕顶 103 .. 最低亮度光晕底 333）。
+  实测 ui_us 3088 vs 3095（基本不变；ui_us 主要是 setter 成本），fps 20→21；
+  真正省的是 LVGL 重绘面积。加了临时 `AXK_INV_OVERFLOW` 日志后实测 0 次溢出。
+- **cardglow 预烘**：把原来 3 层圆角盒换成 1 张 104×125 ARGB 图
+  （`tools/rgb_ui/gen_rgb_cardglow.py` 按 CSS radial-gradient 公式逐像素生成，
+  recolor 成 --c）。R2 同色率 A 93.2→94.2，mean 6.42→6.30（R1 93.9/6.54 基本不变）。
+- **圆心统一**：point_blocked 与 wheel_cb 都用 (a.x1+144, a.y1+144)。
+- 生成新资源后记得在 CMakeLists.txt 里加 `app/ui/axk_rgb_cardglow.c`。

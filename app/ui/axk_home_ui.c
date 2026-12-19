@@ -74,6 +74,7 @@ extern const lv_font_t axk_rgb_font_hex;
 extern const lv_font_t axk_rgb_font_val;
 extern const lv_font_t axk_rgb_font_pct;
 extern const lv_image_dsc_t axk_rgb_disc;
+extern const lv_image_dsc_t axk_rgb_cardglow;
 extern const lv_image_dsc_t axk_rgb_icon_sun;
 extern const lv_image_dsc_t axk_rgb_icon_moon;
 
@@ -1889,7 +1890,7 @@ static lv_obj_t *s_rgb_pct;
 static lv_obj_t *s_rgb_vstage;
 static lv_obj_t *s_rgb_vhit;       /* 真正可点的亮度滑轨命中区 102×163（未扩大的） */
 static lv_obj_t *s_rgb_card;
-static lv_obj_t *s_rgb_cardglow[3];
+static lv_obj_t *s_rgb_cardglow;    /* 卡底径向柔光（104×125 ARGB 图，recolor=--c） */
 static lv_obj_t *s_rgb_cardtop;
 static lv_obj_t *s_rgb_tray;
 static lv_obj_t *s_rgb_fill;
@@ -2462,8 +2463,8 @@ static uint8_t axk_home_rgb_point_blocked(lv_point_t p)
         lv_obj_get_coords(objs[i], &a);
         if (i == 0U) {
             /* 圆盘是圆的：方形 bbox 四角不算控件区（wheel_cb 对 r>144 也直接 return） */
-            int32_t cx = (a.x1 + a.x2) / 2;
-            int32_t cy = (a.y1 + a.y2) / 2;
+            int32_t cx = a.x1 + 144;   /* 与 wheel_cb 的圆心 (a.x1+144, a.y1+144) 保持一致 */
+            int32_t cy = a.y1 + 144;
             int32_t dx = p.x - cx, dy = p.y - cy;
 
             if ((dx * dx + dy * dy) <= (144 * 144)) {
@@ -2562,9 +2563,21 @@ static void axk_home_rgb_update_ui(void)
     }
     s_rgb_light = axk_rgb_lighten(s_rgb_color);
 
-    /* 先整体失效亮度卡：后面卡内所有 setter 的失效区都被它包含 → 合并为 1 个 */
-    if ((ch_color != 0U) || (ch_bright != 0U)) {
+    /* 先失效一块足够大的区域吸收后面的 setter 失效：
+     *   - 颜色变（hue/sat/预设）→ 整张亮度卡（104×288≈30k px）；
+     *   - 只改亮度 → 只需覆盖刻度列（abs 353..426）×（最高亮度光晕顶 103 .. 最低亮度光晕底 333）
+     *     的 74×231≈17k px 区域：卡底柔光/图标/文字色都不变，不必整卡重绘。 */
+    if (ch_color != 0U) {
         lv_obj_invalidate(s_rgb_card);
+    } else if (ch_bright != 0U) {
+        lv_area_t inv, a;
+
+        lv_obj_get_coords(s_rgb_vhit, &a);   /* a.y1=137（真轨道顶） */
+        inv.x1 = a.x1 + 14;                  /* 左刻度起点 */
+        inv.x2 = a.x1 + 87;                  /* 右刻度终点 */
+        inv.y1 = a.y1 - 34;                  /* 100% 时 tglow 顶：121-18=103 */
+        inv.y2 = a.y1 + 196;                 /* 0% 时 tglow 底：121+212=333 */
+        (void)lv_obj_invalidate_area(s_rgb, &inv);
     }
 
     if (ch_color != 0U) {
@@ -2587,9 +2600,7 @@ static void axk_home_rgb_update_ui(void)
         lv_obj_set_style_bg_grad_color(s_rgb_fill, lv_color_hex(s_rgb_color), 0);
         lv_obj_set_style_bg_color(s_rgb_thumb_dot, lv_color_hex(s_rgb_light), 0);
         lv_obj_set_style_bg_grad_color(s_rgb_thumb_dot, lv_color_hex(s_rgb_color), 0);
-        lv_obj_set_style_bg_color(s_rgb_cardglow[0], lv_color_hex(s_rgb_color), 0);
-        lv_obj_set_style_bg_color(s_rgb_cardglow[1], lv_color_hex(s_rgb_color), 0);
-        lv_obj_set_style_bg_color(s_rgb_cardglow[2], lv_color_hex(s_rgb_color), 0);
+        lv_obj_set_style_image_recolor(s_rgb_cardglow, lv_color_hex(s_rgb_color), 0);
         for (i = 0U; i < 4U; i++) {
             lv_obj_set_style_bg_color(s_rgb_glow[i], lv_color_hex(s_rgb_color), 0);
         }
@@ -3051,16 +3062,15 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_set_style_bg_grad_dir(s_rgb_card, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_grad_color(s_rgb_card, lv_color_hex(0x080A0DU), 0);
     {
-        /* 卡底径向柔光（设计 radial-gradient(120% 70% at 50% 100%, var(--cg), transparent 62%)）：
-         * 3 层同心圆角盒叠加近似（颜色随 --c 更新）；卡顶 1px white 6% inset 高光 */
-        static const uint8_t galpha[3] = {10U, 13U, 13U};
+        /* 卡底径向柔光：一张 104×125 ARGB 图（按设计 radial-gradient 公式逐像素生成，
+         * 见 tools/rgb_ui/gen_rgb_cardglow.py），recolor 成 --c；卡顶 1px white 6% 高光 */
+        s_rgb_cardglow = lv_image_create(s_rgb_card);
+        lv_image_set_src(s_rgb_cardglow, &axk_rgb_cardglow);
+        lv_obj_set_pos(s_rgb_cardglow, 0, 163);
+        lv_obj_set_style_image_recolor(s_rgb_cardglow, lv_color_hex(s_rgb_color), 0);
+        lv_obj_set_style_image_recolor_opa(s_rgb_cardglow, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(s_rgb_cardglow, LV_OBJ_FLAG_CLICKABLE);
 
-        s_rgb_cardglow[0] = axk_home_box(s_rgb_card, 2, 150, 100, 138, 45, s_rgb_color,
-                                        galpha[0], 0, LV_OPA_TRANSP, 0);
-        s_rgb_cardglow[1] = axk_home_box(s_rgb_card, 14, 190, 76, 98, 34, s_rgb_color,
-                                        galpha[1], 0, LV_OPA_TRANSP, 0);
-        s_rgb_cardglow[2] = axk_home_box(s_rgb_card, 28, 225, 48, 63, 22, s_rgb_color,
-                                        galpha[2], 0, LV_OPA_TRANSP, 0);
         s_rgb_cardtop = axk_home_box(s_rgb_card, 27, 0, 50, 1, 0, 0xFFFFFFU, 16, 0,
                                     LV_OPA_TRANSP, 0);
     }
@@ -3848,6 +3858,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_rgb_card = NULL;
     s_rgb_tray = NULL;
     s_rgb_cardtop = NULL;
+    s_rgb_cardglow = NULL;
     s_decor = NULL;
     s_last_hour = -1;
     s_last_minute = -1;
