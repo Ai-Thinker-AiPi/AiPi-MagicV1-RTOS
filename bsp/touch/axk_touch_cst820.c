@@ -57,7 +57,7 @@ static struct bflb_device_s *s_axk_touch_i2c;
 static struct bflb_device_s *s_axk_touch_gpio;
 
 /** @brief 轮询兜底间隔（ms）：INT 不触发时仍能感知触摸 */
-#define AXK_TOUCH_FALLBACK_MS 50U
+#define AXK_TOUCH_FALLBACK_MS 15U
 
 /** @brief 触摸 INT 触发标志：ISR 置位，LVGL 读回调消费 */
 static volatile bool s_axk_touch_irq;
@@ -424,7 +424,7 @@ int32_t axk_touch_lvgl_init(void)
         lv_timer_t *t = lv_indev_get_read_timer(indev);
 
         if (t != NULL) {
-            lv_timer_set_period(t, 20U);
+            lv_timer_set_period(t, 10U);
         }
     }
 
