@@ -2155,6 +2155,16 @@ static void axk_home_cc_refresh(void)
         uint8_t sw_on;
         uint8_t first_time;
 
+        /* 乐观态：点击后立即按目标状态显示（须在 st/数值 判定前覆盖）；
+         * 遥测 cmd_mask 追到目标值时清掉，否则一直用目标值 */
+        if (s_cc_pwr_opt[i] != 0xFFU) {
+            if (s_cc_pwr_opt[i] == cmd_on) {
+                s_cc_pwr_opt[i] = 0xFFU;
+            } else {
+                cmd_on = s_cc_pwr_opt[i];
+            }
+        }
+
         /* 实际开/关以 Power 的 cmd_mask 为准；未接入设备也走“关闭”灰卡样式 */
         if (cmd_on == 0U) {
             st = AXK_CC_ST_OFF;   /* 只有 Power 说关才是灰卡 */
@@ -2219,13 +2229,6 @@ static void axk_home_cc_refresh(void)
             lv_obj_set_pos(s_cc_chunit[i], xs + sn.x + 2, 30);
         }
 
-        if (s_cc_pwr_opt[i] != 0xFFU) {
-            if (s_cc_pwr_opt[i] == cmd_on) {
-                s_cc_pwr_opt[i] = 0xFFU;      /* 遥测已确认，清乐观态 */
-            } else {
-                cmd_on = s_cc_pwr_opt[i];     /* 乐观态：点击后立即显示目标状态 */
-            }
-        }
         sw_on = cmd_on;   /* 开关实际状态跟 Power cmd_mask（与是否有设备无关） */
         lv_obj_set_style_bg_color(s_cc_sw[i], lv_color_hex((sw_on != 0U) ? AXK_CC_COL_BLUE : 0x252B33U), 0);
         lv_obj_set_style_bg_color(s_cc_knob[i], lv_color_hex((sw_on != 0U) ? 0xFFFFFFU : 0x8A929EU), 0);
