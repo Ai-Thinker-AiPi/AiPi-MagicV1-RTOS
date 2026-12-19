@@ -2,6 +2,7 @@
  * @file    axk_rgb_icons.c
  * @brief   氛围灯亮度卡图标（太阳/月亮，ARGB8888，白色描边；运行时 image_recolor 着当前色的浅色）
  *          由设计稿内联 SVG 用 Chrome 渲染为透明位图（17x17 / 15x15）。
+ *          重生成: node tools/rgb_ui/render_rgb_assets.mjs /tmp/rgb2_assets → icon_sun/moon.png
  */
 #include "lvgl.h"
 

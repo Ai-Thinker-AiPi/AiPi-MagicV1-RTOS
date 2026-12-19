@@ -3,6 +3,7 @@
  * Bpp: 4
  * Opts: --font /tmp/msyhbd.ttf --size 11 --bpp 4 --format lvgl --symbols 亮度 --no-compress --lv-font-name axk_rgb_font_label -o axk_rgb_font_label.c
  ******************************************************************************/
+/* res: tools/rgb_ui/gen_fonts.sh (源字体不入库; 见该脚本头注释) */
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
 #include "lvgl.h"

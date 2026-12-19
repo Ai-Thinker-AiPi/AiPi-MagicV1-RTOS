@@ -2,7 +2,9 @@
  * @file    axk_rgb_disc.c
  * @brief   氛围灯 HSV 圆盘位图（288x288 RGB565）：角度=色相 H，半径=饱和度 S
  *          conic-gradient 色相 × 径向白渐变（中心白 → 边缘纯色），含 CSS box-shadow 的内阴影/描边。
- *          由设计稿 rgb2_wrap_R1.html（隐藏 .rgb-knob 后的 Chrome 渲染）460 画面裁切实测生成。
+ *          由 docs/rgb_ui/rgb2_discsrc.html（隐藏 .rgb-knob 后 Chrome 460 截图）裁切 (20,53) 288x288。
+ *          重生成: node tools/rgb_ui/render_rgb_assets.mjs /tmp/rgb2_assets &&
+ *                  python3 tools/rgb_ui/gen_rgb_disc.py /tmp/rgb2_assets/discshot.png app/ui/axk_rgb_disc.c
  */
 #include "lvgl.h"
 

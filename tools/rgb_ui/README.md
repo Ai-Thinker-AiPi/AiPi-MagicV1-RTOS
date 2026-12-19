@@ -1,0 +1,47 @@
+# 氛围灯页（s_rgb）资源再生成
+
+`app/ui/axk_rgb_disc.c` / `axk_rgb_icons.c` / `axk_rgb_font_*.c` 都是从设计稿
+`docs/rgb_ui/AiPi氛围灯_预览.html` 派生出的生成物。本目录 + `docs/rgb_ui/` 保存了
+生成它们所需的全部输入（设计 HTML、460 wrapper、隐藏滑块的圆盘源、SVG 图标源码）。
+字体二进制因授权不入库。
+
+## 输入（docs/rgb_ui/）
+
+| 文件 | 说明 |
+|---|---|
+| `AiPi氛围灯_预览.html` | 设计稿原文件（480×480，v2 HSV 轮盘版） |
+| `rgb2_wrap_R1.html` / `rgb2_wrap_R2.html` | 设计稿 RGB 段 + `transform:scale(0.958333)` 的 460×460 包装（R1: H28/S84/60%，R2: H200/S90/35%） |
+| `rgb2_discsrc.html` | `rgb2_wrap_R1.html` 追加 `.rgb-knob{display:none}`：只取圆盘背景（无滑块遮挡） |
+
+## 生成步骤
+
+```sh
+# 1) Chrome(Playwright) 渲染 460 基准图 / 圆盘截图 / 透明 SVG 图标
+node tools/rgb_ui/render_rgb_assets.mjs /tmp/rgb2_assets
+
+# 2) 圆盘 288×288 裁切 → RGB565 数组（app/ui/axk_rgb_disc.c）
+python3 tools/rgb_ui/gen_rgb_disc.py /tmp/rgb2_assets/discshot.png app/ui/axk_rgb_disc.c
+
+# 3) 字库（需自备 msyhbd.ttf / bahnschrift_600.ttf，见 gen_fonts.sh 头注释）
+sh tools/rgb_ui/gen_fonts.sh /path/msyhbd.ttf /path/bahnschrift_600.ttf lv_font_conv
+
+# 4) 图标：icon_sun.png(17x17) / icon_moon.png(15x15) → ARGB8888 C 数组
+#    （axk_rgb_icons.c 的 map 为 P 兼容布局：B,G,R,A 每像素；可用任意脚本生成，
+#     与设计稿内联 SVG 的画法：stroke=white, stroke-width 1.5，见 render_rgb_assets.mjs）
+```
+
+`render_rgb_assets.mjs` 需要 npm 的 `playwright`（或用 `CHROME_PATH` 指向本机 Chromium）。
+`gen_rgb_disc.py` 需要 Pillow。`measure_rgb2.mjs`（可选）会用 Playwright 打出设计稿的 DOM 几何表，
+用于和 LVGL 的布局数值对照。
+
+## 设计数值 → 实现
+
+- 坐标: 设计 480 稿 ×0.958333 → 460 屏；实现里 s_rgb 页的「内容坐标」= 该值（页有 1px 边框）。
+- 圆盘: 288×288 位图放在内容 (19,52)；滑块中心 = 圆盘本地中心 (144,144)，
+  半径 = S% × (144−17.5)。注意这是照设计稿滑块位置/文案的映射（S 标注 84/90 对应
+  DOM 滑块半径 106.3/113.9）；圆盘像素自身的白色径向渐变色相衰减 (CSS radial-gradient
+  farthest-corner 78%) → S_css = r/158.5。两者差是设计稿自身矛盾，实现选前者。
+- 亮度: 轨道 21×163（内容 y 16..179 相对 vstage），填充高 = bright%×163，滑块中心=填充上沿。
+- 颜色: `--c` = HSV(H,S,V=1)；6 个预设 = 各自 RGB；`--cl` = 向白混 45% 的近似；
+  `--cg`（卡底柔光）用 3 层圆角盒叠加近似 alpha≈12%。
+- 快捷色点: 点击 = H/S/V 取该色点真实值（#A17EE7/#43DB9E 的 V<100% 也照实际），亮度不变。

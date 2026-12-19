@@ -1,0 +1,45 @@
+// 用法: node tools/rgb_ui/render_rgb_assets.mjs [outdir]
+//   outdir 默认 /tmp/rgb2_assets
+// 依赖: npm 的 playwright（以及其 Chromium；也可用 CHROME_PATH 指定）
+// 产物:
+//   ref_R1.png / ref_R2.png  460x460 设计稿基准（与 rgb2_wrap_R*.html 对应）
+//   discshot.png             460x460 rgb2_discsrc.html（隐藏 .rgb-knob）→ 给 gen_rgb_disc.py
+//   icon_sun.png / icon_moon.png  透明底白色描边 SVG（17x17 / 15x15）→ 转 ARGB8888 用
+import { chromium } from 'playwright';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '../..');
+const docs = path.join(root, 'docs', 'rgb_ui');
+const out = process.argv[2] ?? '/tmp/rgb2_assets';
+fs.mkdirSync(out, { recursive: true });
+
+const exe = process.env.CHROME_PATH;
+const b = await chromium.launch(exe ? { executablePath: exe, args: ['--no-sandbox', '--disable-gpu'] }
+                                    : { args: ['--no-sandbox', '--disable-gpu'] });
+
+for (const [name, file] of [['ref_R1', 'rgb2_wrap_R1.html'], ['ref_R2', 'rgb2_wrap_R2.html'],
+                             ['discshot', 'rgb2_discsrc.html']]) {
+  const p = await b.newPage({ viewport: { width: 460, height: 460 }, deviceScaleFactor: 1 });
+  await p.goto('file://' + path.join(docs, file));
+  await p.waitForTimeout(300);
+  await p.screenshot({ path: path.join(out, name + '.png') });
+  await p.close();
+}
+
+const items = [
+  { name: 'sun', w: 17, h: 17, svg: '<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="9" r="3.4"/><path d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M14.1 3.9l-1.3 1.3M5.2 12.8l-1.3 1.3"/></svg>' },
+  { name: 'moon', w: 15, h: 15, svg: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.5" stroke-linejoin="round"><path d="M13.2 9.6A5.8 5.8 0 0 1 6.4 2.8a5.8 5.8 0 1 0 6.8 6.8Z"/></svg>' }
+];
+for (const it of items) {
+  const p = await b.newPage({ viewport: { width: 60, height: 60 } });
+  await p.setContent('<body style="margin:0;background:transparent">' + it.svg + '</body>');
+  await p.waitForTimeout(100);
+  await p.screenshot({ path: path.join(out, 'icon_' + it.name + '.png'), omitBackground: true,
+                       clip: { x: 0, y: 0, width: it.w, height: it.h } });
+  await p.close();
+}
+await b.close();
+console.log('rendered to', out);
