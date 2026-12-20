@@ -245,9 +245,10 @@ static void axk_display_init_task(void *arg)
     }
     (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
 
-    /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电 */
+    /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电。
+     * 33 = 255×13%：与氛围灯页默认 (H120/S100/V13 → #00FF00 × 13%) 对齐。 */
     if (axk_ws2812_init(24U) == 0) {
-        (void)axk_ws2812_fill(0U, 32U, 0U);
+        (void)axk_ws2812_fill(0U, 33U, 0U);
     }
 
     AXK_LOGI("[init] display chain ready (stack=%u B)", (unsigned)AXK_DISPLAY_INIT_STACK_BYTES);
