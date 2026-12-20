@@ -79,3 +79,14 @@ python3 tools/rgb_ui/gen_rgb_icons.py /tmp/rgb2_assets app/ui/axk_rgb_icons.c
 - `axk_home_rgb_anim_x(to, done)` 合并 open/close 的 lv_anim 样板。
 - 4 个纯 helper 统一 `axk_home_rgb_*` 前缀（isqrt / hsv_color / lighten / preset_selected）。
 - gen_fonts.sh 的 `res:` 注释改插到 lv_font_conv 注释块之后。
+
+## 第五轮：切页手势（2026-12-20）
+
+- **右滑切换取消**：只有左滑＝下一页（主页→氛围灯→主页 循环）；右滑不切页（主页上右滑无效、
+  氛围灯页右滑也不关闭）。
+- **阈值重新设计**（防色盘边缘误切页）：
+  - `AXK_RGB_SWIPE_START 24`：起手水平位移 ≥24px 且水平占优（|dx| > 1.5·|dy|）才开始切页；
+    未达阈值前页面完全不动（之前 RGB 页是 0 阈值，任何左移立即跟手）。
+  - `AXK_RGB_SWIPE_EDGE 12`：色盘控件区半径 144→156（外扩 12px 容差带）；落在这圈里
+    不再当切页起手。落在容差带内并拖进圆内仍取色（wheel_cb 的 PRESSING）。
+- 主页左滑与氛围灯页左滑用同一阈值；`s_rgb_close_shown` 标记是否已越过阈值。

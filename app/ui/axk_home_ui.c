@@ -1843,6 +1843,9 @@ static uint8_t s_cc_chstate[6];
 #define AXK_RGB_RAD_MAX100     12650 /* S=100% 时滑块中心半径 (144-17.5)×100 */
 #define AXK_RGB_THUMB_HALF     19    /* 38 滑块的一半 */
 #define AXK_RGB_VAL_CX         390   /* 亮度卡中心 x（数值/% 居中） */
+/* ---- 切页手势阈值（只有左滑；右滑已取消） ---- */
+#define AXK_RGB_SWIPE_START    24    /* 起手水平位移阈值(px)：未达前页面完全不动 */
+#define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
 
 /** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
 static const uint32_t s_rgb_preset_col[AXK_RGB_NUM_DOTS] = {
@@ -1861,10 +1864,11 @@ static uint8_t s_rgb_drag_shown;   /* 1 = 氛围灯页已随手指平移 */
 static int32_t s_rgb_drag_start_x;
 static int32_t s_rgb_drag_start_y;
 static int32_t s_rgb_drag_dx;
-static int8_t s_rgb_drag_dir;      /* +1=右滑（页从左进，上一页）；-1=左滑（页从右进，下一页） */
 static uint8_t s_rgb_close_drag;   /* 1 = 氛围灯页内横向滑动候选（离开本页） */
 static int32_t s_rgb_close_start_x;
+static int32_t s_rgb_close_start_y;
 static int32_t s_rgb_close_dx;
+static uint8_t s_rgb_close_shown;   /* 1 = 已越过切页阈值，页面开始跟手 */
 static uint16_t s_rgb_hue = AXK_RGB_HUE_DEFAULT;
 static uint8_t s_rgb_sat = AXK_RGB_SAT_DEFAULT;
 static uint8_t s_rgb_bright = AXK_RGB_BRIGHT_DEFAULT;
@@ -1915,7 +1919,7 @@ static lv_obj_t *s_rgb_dot[AXK_RGB_NUM_DOTS];
 static void axk_home_rgb_update_ui(void);
 static void axk_home_rgb_apply_now(void);
 static void axk_home_rgb_open(void);
-static void axk_home_rgb_close(int8_t dir);
+static void axk_home_rgb_close(void);
 static void axk_home_rgb_x_exec(void *var, int32_t v);
 static uint8_t axk_home_rgb_point_blocked(lv_point_t p);
 static void axk_home_cc_tile_long_cb(lv_event_t *e);
@@ -2365,7 +2369,7 @@ static void axk_home_cc_tile_long_cb(lv_event_t *e)
  *   - 288×288 HSV 圆盘（角度=色相 H、半径=饱和度 S，中心白→边缘纯色，位图）+ 35×35 白滑块
  *   - 右侧 104×288 竖向亮度卡：太阳/月亮图标、亮度值 25px、163 高竖向滑轨 + 刻度 + 发光滑块
  *   - 底部 420×73 快捷色托盘：6 个 50×50 色点（只切 H/S，不改亮度）
- *   - 左边缘 5×46 蓝条提示可横滑；左滑=下一页、右滑=上一页（主页⇄氛围灯 循环）
+ *   - 左边缘 5×46 蓝条提示可横滑；只有左滑=下一页（主页→氛围灯→主页 循环），右滑不切页
  * ===================================================================== */
 
 /** @brief 整数平方根（逐位法；避免引入 libm 的 sqrt） */
@@ -2476,8 +2480,9 @@ static uint8_t axk_home_rgb_point_blocked(lv_point_t p)
             int32_t cy = a.y1 + AXK_RGB_DISC_C;
             int32_t dx = p.x - cx, dy = p.y - cy;
 
-            if ((dx * dx + dy * dy) <= (AXK_RGB_DISC_R * AXK_RGB_DISC_R)) {
-                return 1U;
+            if ((dx * dx + dy * dy) <=
+                ((AXK_RGB_DISC_R + AXK_RGB_SWIPE_EDGE) * (AXK_RGB_DISC_R + AXK_RGB_SWIPE_EDGE))) {
+                return 1U;   /* 含边缘容差：色盘外一圈 12px 仍算控件区 */
             }
             continue;
         }
@@ -2983,6 +2988,7 @@ static void axk_home_rgb_open(void)
     s_rgb_drag = 0U;
     s_rgb_drag_shown = 0U;
     s_rgb_close_drag = 0U;
+    s_rgb_close_shown = 0U;
     (void)lv_anim_delete(s_rgb, axk_home_rgb_x_exec);
     lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_rgb);
@@ -2997,23 +3003,24 @@ static void axk_home_rgb_open(void)
     AXK_LOGI("[ui] rgb open");
 }
 
-/** @brief 离开氛围灯页：dir<0 → 左移出（下一页=主页）；dir>0 → 右移出（上一页=主页） */
-static void axk_home_rgb_close(int8_t dir)
+/** @brief 离开氛围灯页：左移出（下一页=主页）。右滑切换已取消 */
+static void axk_home_rgb_close(void)
 {
-    int32_t target = (dir < 0) ? -460 : 460;
+    int32_t target = -460;
 
     if ((s_rgb == NULL) || (s_rgb_open == 0U)) {
         return;
     }
     s_rgb_open = 0U;
     s_rgb_close_drag = 0U;
+    s_rgb_close_shown = 0U;
     s_rgb_drag = 0U;
     s_rgb_drag_shown = 0U;
     s_rgb_closing = 1U;
     s_rgb_animating = 1U;
     (void)lv_anim_delete(s_rgb, axk_home_rgb_x_exec);
     axk_home_rgb_anim_x(target, axk_home_rgb_close_done);
-    AXK_LOGI("[ui] rgb close dir=%d (anim 350ms)", (int)dir);
+    AXK_LOGI("[ui] rgb close (anim 350ms)");
 }
 
 /** @brief 创建氛围灯控制页（HSV 轮盘版；挂在 screen 下，初始隐藏于左侧 x=-460） */
@@ -3206,7 +3213,7 @@ static void axk_home_rgb_create(lv_obj_t *s)
         lv_obj_add_flag(s_rgb_dot_ring_d[i], LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* 左边缘中部的 5×46 蓝色短条（提示可横滑切页） */
+    /* 左边缘中部的 5×46 蓝色短条（提示可左滑切页） */
     (void)axk_home_box(s_rgb, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     axk_home_rgb_update_ui();
@@ -3285,10 +3292,11 @@ static void axk_home_cc_pressed(lv_point_t p)
     s_rgb_drag_dx = 0;
     s_rgb_close_drag = 0U;
     s_rgb_close_dx = 0;
+    s_rgb_close_shown = 0U;
     if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
         (s_wifi_modal == NULL) && (s_alert_modal == NULL)) {
         if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U)) {
-            /* 主页任一方向横滑 → 氛围灯页跟手（左滑下一页 / 右滑上一页，与顶部下拉二选一） */
+            /* 主页左滑 → 氛围灯页跟手（下一页）；右滑不切页（与顶部下拉二选一） */
             s_rgb_drag = 1U;
             s_rgb_drag_start_x = p.x;
             s_rgb_drag_start_y = p.y;
@@ -3305,9 +3313,10 @@ static void axk_home_cc_pressed(lv_point_t p)
     }
     if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
         (axk_home_rgb_point_blocked(p) == 0U)) {
-        /* 氛围灯页：在非控件区起手横滑 → 左滑下一页 / 右滑上一页 */
+        /* 氛围灯页：在非控件区起手左滑 → 下一页（主页）；右滑不切页 */
         s_rgb_close_drag = 1U;
         s_rgb_close_start_x = p.x;
+        s_rgb_close_start_y = p.y;
     }
 }
 
@@ -3318,15 +3327,27 @@ static void axk_home_cc_pressing(lv_point_t p)
 
     if (s_rgb_close_drag != 0U) {
         int32_t dxc = p.x - s_rgb_close_start_x;
+        int32_t dyc = p.y - s_rgb_close_start_y;
+        int32_t adx = (dxc >= 0) ? dxc : -dxc;
+        int32_t ady = (dyc >= 0) ? dyc : -dyc;
 
-        if (dxc > 460) {
-            dxc = 460;
+        if (s_rgb_close_shown == 0U) {
+            /* 起手阈值：必须向左移 ≥AXK_RGB_SWIPE_START 且水平方向占优(|dx|>1.5|dy|)
+             * 才认定为切页；未达阈值前页面完全不动，避免色盘边缘的轻微拖动误切页。 */
+            if ((dxc <= -AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                s_rgb_close_shown = 1U;
+            } else {
+                return;
+            }
+        }
+        if (dxc > 0) {
+            dxc = 0;                  /* 右滑已取消：不跟手、不切页 */
         }
         if (dxc < -460) {
             dxc = -460;
         }
         s_rgb_close_dx = dxc;
-        lv_obj_set_x(s_rgb, dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
+        lv_obj_set_x(s_rgb, dxc);     /* 左滑→下一页（向左滑出） */
         return;
     }
     if (s_rgb_drag != 0U) {
@@ -3336,8 +3357,9 @@ static void axk_home_cc_pressing(lv_point_t p)
         int32_t ady = (dyr >= 0) ? dyr : -dyr;
 
         if (s_rgb_drag_shown == 0U) {
-            if ((adx > 4) && (adx > ady)) {
-                /* 横向滑动（任一方向）优先于顶部下拉：若控制中心已露出则收起 */
+            if ((dxr <= -AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                /* 只有左滑（下一页）跟手（阈值同色盘页：≥24px 且水平占优）；右滑已取消。
+                 * 左滑优先于顶部下拉：若控制中心已露出则收起 */
                 s_cc_drag = 0U;
                 if (s_cc_drag_shown != 0U) {
                     s_cc_drag_shown = 0U;
@@ -3347,28 +3369,17 @@ static void axk_home_cc_pressing(lv_point_t p)
                 lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_move_foreground(s_rgb);
                 axk_home_rgb_update_ui();
-                s_rgb_drag_dir = (dxr > 0) ? 1 : -1;
                 s_rgb_drag_shown = 1U;
             }
         }
         if (s_rgb_drag_shown != 0U) {
-            if (s_rgb_drag_dir > 0) {
-                if (dxr < 0) {
-                    dxr = 0;
-                }
-                if (dxr > 460) {
-                    dxr = 460;
-                }
-                lv_obj_set_x(s_rgb, dxr - 460);   /* 右滑：上一页，页从左进 */
-            } else {
-                if (dxr > 0) {
-                    dxr = 0;
-                }
-                if (dxr < -460) {
-                    dxr = -460;
-                }
-                lv_obj_set_x(s_rgb, dxr + 460);   /* 左滑：下一页，页从右进 */
+            if (dxr > 0) {
+                dxr = 0;
             }
+            if (dxr < -460) {
+                dxr = -460;
+            }
+            lv_obj_set_x(s_rgb, dxr + 460);   /* 左滑：下一页，页从右进 */
             s_rgb_drag_dx = dxr;
             return;
         }
@@ -3414,12 +3425,10 @@ static void axk_home_cc_released(void)
         int32_t dxc = s_rgb_close_dx;
 
         s_rgb_close_drag = 0U;
+        s_rgb_close_shown = 0U;
         if (dxc < 0) {
-            axk_home_rgb_close(-1);      /* 左滑 → 下一页（主页） */
+            axk_home_rgb_close();        /* 左滑 → 下一页（主页） */
             AXK_LOGI("[ui] rgb drag next dx=%d", (int)dxc);
-        } else if (dxc > 0) {
-            axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
-            AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
         } else {
             lv_obj_set_x(s_rgb, 0);
         }
@@ -3427,17 +3436,14 @@ static void axk_home_cc_released(void)
     }
     if (s_rgb_drag != 0U) {
         uint8_t shown = s_rgb_drag_shown;
-        int8_t dir = s_rgb_drag_dir;
         int32_t dxr = s_rgb_drag_dx;
 
         s_rgb_drag = 0U;
         s_rgb_drag_shown = 0U;
         if (shown != 0U) {
-            uint8_t forward = (dir > 0) ? (dxr > 0) : (dxr < 0);
-
-            if (forward) {
+            if (dxr < 0) {
                 axk_home_rgb_open();     /* 从当前 x 动画到 0 */
-                AXK_LOGI("[ui] rgb release open dir=%d dx=%d", (int)dir, (int)dxr);
+                AXK_LOGI("[ui] rgb release open dx=%d", (int)dxr);
             } else {
                 lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_rgb, -460, 0);
@@ -3481,6 +3487,7 @@ static void axk_home_cc_lost(void)
 {
     if (s_rgb_close_drag != 0U) {
         s_rgb_close_drag = 0U;
+        s_rgb_close_shown = 0U;
         lv_obj_set_x(s_rgb, 0);
     }
     if (s_rgb_drag != 0U) {
@@ -3508,7 +3515,7 @@ static void axk_home_cc_lost(void)
 
 /**
  * @brief 主页 / 控制中心 / 氛围灯页的触摸按压状态机（PRESSED / PRESSING / RELEASED / PRESS_LOST）：
- *        顶部下拉呼出 CC、CC 上滑收起、主页↔氛围灯左右横滑切页、纯点击不展开等。
+ *        顶部下拉呼出 CC、CC 上滑收起、左滑切页（主页→氛围灯→主页）、纯点击不展开等。
  *        具体每个阶段见 axk_home_cc_pressed/pressing/released/lost。
  */
 static void axk_home_cc_press_cb(lv_event_t *e)
@@ -3884,7 +3891,8 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_rgb_drag_dx = 0;
     s_rgb_close_drag = 0U;
     s_rgb_close_dx = 0;
-    s_rgb_drag_dir = 0;
+    s_rgb_close_shown = 0U;
+    s_rgb_close_start_y = 0;
     s_rgb_hue = AXK_RGB_HUE_DEFAULT;
     s_rgb_sat = AXK_RGB_SAT_DEFAULT;
     s_rgb_bright = AXK_RGB_BRIGHT_DEFAULT;
