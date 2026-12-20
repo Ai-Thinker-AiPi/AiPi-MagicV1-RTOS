@@ -1846,6 +1846,7 @@ static uint8_t s_cc_chstate[6];
 /* ---- 切页手势阈值（左右滑都切页，均需超过阈值） ---- */
 #define AXK_RGB_SWIPE_START    24    /* 起手水平位移阈值(px)：未达前页面完全不动 */
 #define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
+#define AXK_RGB_HS_UI_MS       70U   /* 拖动中整卡刷新合并间隔：只快移滑块，其余 ~14Hz 刷；松手补一次 */
 
 /** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
 static const uint32_t s_rgb_preset_col[AXK_RGB_NUM_DOTS] = {
@@ -1877,6 +1878,8 @@ static uint32_t s_rgb_color = AXK_RGB_COLOR_DEFAULT;
 static uint32_t s_rgb_light = 0xFFC57DU;   /* 设计稿 --cl：当前色的浅色版（着色数值/图标/填充） */
 static uint32_t s_rgb_last_apply_ms;
 static uint8_t s_rgb_apply_pending;
+static uint32_t s_rgb_hs_ui_ms;    /* 上次整卡 update_ui 的时刻（拖动合流计时） */
+static TaskHandle_t s_rgb_led_task;
 static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控件与切页手势） */
 static uint32_t s_rgb_ui_color = 0xFFFFFFFFU;   /* 上次已同步到 UI 的脏值缓存 */
 static uint16_t s_rgb_ui_hue = 0xFFFFU;
@@ -2715,6 +2718,48 @@ static void axk_home_rgb_update_ui(void)
     s_rgb_ui_on = s_cc_led_on;
 }
 
+/** @brief 拖动快路径：只移动 HSV 圆盘滑块（+内点色）；不触发整卡失效与成组 setter */
+static void axk_home_rgb_knob_fast(void)
+{
+    int32_t rad100 = (AXK_RGB_RAD_MAX100 * (int32_t)s_rgb_sat) / 100;
+    int32_t ox = (rad100 * (int32_t)lv_trigo_sin((int16_t)s_rgb_hue)) / 32767;
+    int32_t oy = (rad100 * (int32_t)lv_trigo_cos((int16_t)s_rgb_hue)) / 32767;
+    int32_t kx = (AXK_RGB_DISC_C * 100 + ox - AXK_RGB_KNOB_R100 + 50) / 100;
+    int32_t ky = (AXK_RGB_DISC_C * 100 - oy - AXK_RGB_KNOB_R100 + 50) / 100;
+
+    lv_obj_set_pos(s_rgb_knob, kx, ky);
+    lv_obj_set_style_bg_color(s_rgb_knob_dot, lv_color_hex(s_rgb_color), 0);
+}
+
+/** @brief WS2812 异步刷新工作线程（低优先级）：只等「最新颜色」通知，合并中间值 */
+static void axk_home_rgb_led_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t v = 0U;
+
+        if (xTaskNotifyWait(0U, 0xFFFFFFFFUL, &v, portMAX_DELAY) == pdTRUE) {
+            (void)axk_ws2812_fill((uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v);
+        }
+    }
+}
+
+/** @brief 投递一帧灯环颜色（非阻塞）：覆盖式通知 → 只发最新一帧；建任务失败才同步兜底 */
+static void axk_home_rgb_led_submit(uint8_t r, uint8_t g, uint8_t b)
+{
+    uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+
+    if (s_rgb_led_task == NULL) {
+        if (xTaskCreate(axk_home_rgb_led_task, "rgbled", (3U * 1024U) / sizeof(StackType_t), NULL,
+                        tskIDLE_PRIORITY + 2U, &s_rgb_led_task) != pdPASS) {
+            s_rgb_led_task = NULL;
+            (void)axk_ws2812_fill(r, g, b);
+            return;
+        }
+    }
+    (void)xTaskNotify(s_rgb_led_task, rgb, eSetValueWithOverwrite);
+}
+
 /** @brief 立即把当前色/亮度写入 WS2812（电源关时只记待生效，不点灯） */
 static void axk_home_rgb_apply_now(void)
 {
@@ -2731,8 +2776,8 @@ static void axk_home_rgb_apply_now(void)
     r = (uint8_t)((((c >> 16) & 0xFFU) * br) / 100U);
     g = (uint8_t)((((c >> 8) & 0xFFU) * br) / 100U);
     b = (uint8_t)(((c & 0xFFU) * br) / 100U);
-    (void)axk_ws2812_fill(r, g, b);
-    AXK_LOGI("[ui] rgb led rgb=%u,%u,%u hue=%u sat=%u bright=%u", (unsigned)r, (unsigned)g,
+    axk_home_rgb_led_submit(r, g, b);   /* 4.3ms 的 fill 在低优先级任务里做，LVGL 回调不等待 */
+    AXK_LOGD("[ui] rgb led rgb=%u,%u,%u hue=%u sat=%u bright=%u", (unsigned)r, (unsigned)g,
              (unsigned)b, (unsigned)s_rgb_hue, (unsigned)s_rgb_sat, (unsigned)s_rgb_bright);
 }
 
@@ -2766,6 +2811,7 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
         return;   /* 横滑切页已在屏幕层起手：同一手势不再取色（圆角滑进圆内时） */
     }
     if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
+        axk_home_rgb_update_ui();   /* 补上拖动中被合并的整卡刷新（无差异即 no-op） */
         if (s_rgb_apply_pending != 0U) {
             axk_home_rgb_apply_now();
         }
@@ -2802,16 +2848,26 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
             ns = 100U;
         }
         if ((nh != s_rgb_hue) || (ns != s_rgb_sat)) {
+            uint32_t now = bflb_mtimer_get_time_ms();
+
             s_rgb_hue = nh;
             s_rgb_sat = ns;
             s_rgb_color = axk_home_rgb_hsv_color(s_rgb_hue, s_rgb_sat);
-            axk_home_rgb_update_ui();
+            /* 拖动中（PRESSING）整卡刷新按 AXK_RGB_HS_UI_MS 合并：其余每拍只移动滑块；
+             * 松手（RELEASED/PRESS_LOST）时由上面的分支补一次完整刷新。 */
+            if ((code == LV_EVENT_PRESSING) &&
+                ((uint32_t)(now - s_rgb_hs_ui_ms) < AXK_RGB_HS_UI_MS)) {
+                axk_home_rgb_knob_fast();
+            } else {
+                axk_home_rgb_update_ui();
+                s_rgb_hs_ui_ms = now;
+            }
             if (code == LV_EVENT_PRESSED) {
                 axk_home_rgb_apply_now();
             } else {
                 axk_home_rgb_apply_throttled();
             }
-            AXK_LOGI("[ui] rgb hs -> h=%u s=%u color=#%06X", (unsigned)s_rgb_hue,
+            AXK_LOGD("[ui] rgb hs -> h=%u s=%u color=#%06X", (unsigned)s_rgb_hue,
                      (unsigned)s_rgb_sat, (unsigned)s_rgb_color);
         }
     }
@@ -2861,7 +2917,7 @@ static void axk_home_rgb_slider_cb(lv_event_t *e)
         } else {
             axk_home_rgb_apply_throttled();
         }
-        AXK_LOGI("[ui] rgb bright -> %u", (unsigned)s_rgb_bright);
+        AXK_LOGD("[ui] rgb bright -> %u", (unsigned)s_rgb_bright);
     }
 }
 

@@ -383,7 +383,7 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
         if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 100U) {
             s_last_log_ms = bflb_mtimer_get_time_ms();
-            AXK_TOUCH_LOG("[touch] raw=(%u,%u) -> (%d,%d) rot=%u points=%u", (unsigned)p.x, (unsigned)p.y, (int)data->point.x, (int)data->point.y, (unsigned)axk_lcd_lvgl_get_rotation(), (unsigned)p.points);
+            AXK_LOGD("[touch] raw=(%u,%u) -> (%d,%d) rot=%u points=%u", (unsigned)p.x, (unsigned)p.y, (int)data->point.x, (int)data->point.y, (unsigned)axk_lcd_lvgl_get_rotation(), (unsigned)p.points);
         }
     } else {
         s_axk_touch_pressed = false;
