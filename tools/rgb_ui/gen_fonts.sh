@@ -26,5 +26,18 @@ cd "$ROOT/app/ui"
 # 重新加回「res:」溯源注释（lv_font_conv 会重写整个文件、把手工注释丢掉）
 for n in title label val pct hex; do
   f=axk_rgb_font_$n.c
-  grep -q 'res: tools/rgb_ui/gen_fonts.sh' "$f" || sed -i '1i /* res: tools/rgb_ui/gen_fonts.sh (源字体不入库; 见该脚本头注释) */' "$f"
+  if ! grep -q 'res: tools/rgb_ui/gen_fonts.sh' "$f"; then
+    # 插在 lv_font_conv 的头部注释块（***...***/）之后，与仓库文件保持一致
+    python3 - "$f" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+mark = '******************************************************************************/'
+i = s.find(mark)
+if i >= 0:
+    j = s.find('\n', i)
+    s = s[:j + 1] + '/* res: tools/rgb_ui/gen_fonts.sh (源字体不入库; 见该脚本头注释) */\n' + s[j + 1:]
+    open(p, 'w', encoding='utf-8').write(s)
+PYEOF
+  fi
 done

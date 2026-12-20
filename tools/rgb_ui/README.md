@@ -70,3 +70,12 @@ python3 tools/rgb_ui/gen_rgb_icons.py /tmp/rgb2_assets app/ui/axk_rgb_icons.c
   recolor 成 --c）。R2 同色率 A 93.2→94.2，mean 6.42→6.30（R1 93.9/6.54 基本不变）。
 - **圆心统一**：point_blocked 与 wheel_cb 都用 (a.x1+144, a.y1+144)。
 - 生成新资源后记得在 CMakeLists.txt 里加 `app/ui/axk_rgb_cardglow.c`。
+
+## 第四轮 P3（纯清理，无 UI 变化）
+
+- s_rgb 布局常量已宏化（`AXK_RGB_TRACK_H 163` / `AXK_RGB_VSTAGE_PAD 16` /
+  `AXK_RGB_DISC_C 144` / `AXK_RGB_DISC_R 144` / `AXK_RGB_KNOB_R100 1750` /
+  `AXK_RGB_RAD_MAX100 12650` / `AXK_RGB_THUMB_HALF 19` / `AXK_RGB_VAL_CX 390`）。
+- `axk_home_rgb_anim_x(to, done)` 合并 open/close 的 lv_anim 样板。
+- 4 个纯 helper 统一 `axk_home_rgb_*` 前缀（isqrt / hsv_color / lighten / preset_selected）。
+- gen_fonts.sh 的 `res:` 注释改插到 lv_font_conv 注释块之后。

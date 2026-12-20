@@ -1834,6 +1834,15 @@ static uint8_t s_cc_chstate[6];
 #define AXK_RGB_COL_BD         0x20252DU
 #define AXK_RGB_COL_OFF        0x252B33U
 #define AXK_RGB_DOT_Y          372
+/* ---- s_rgb 布局常量（460 坐标；改布局时只改这里） ---- */
+#define AXK_RGB_TRACK_H        163   /* 竖轨高 = 亮度 0..100% 的映射长度 */
+#define AXK_RGB_VSTAGE_PAD     16    /* vstage 上/下多留给发光的外扩 */
+#define AXK_RGB_DISC_C         144   /* 圆盘本地圆心 (288/2) */
+#define AXK_RGB_DISC_R         144   /* 圆盘半径 */
+#define AXK_RGB_KNOB_R100      1750  /* 滑块半径 17.5px（×100 定点） */
+#define AXK_RGB_RAD_MAX100     12650 /* S=100% 时滑块中心半径 (144-17.5)×100 */
+#define AXK_RGB_THUMB_HALF     19    /* 38 滑块的一半 */
+#define AXK_RGB_VAL_CX         390   /* 亮度卡中心 x（数值/% 居中） */
 
 /** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
 static const uint32_t s_rgb_preset_col[AXK_RGB_NUM_DOTS] = {
@@ -2360,7 +2369,7 @@ static void axk_home_cc_tile_long_cb(lv_event_t *e)
  * ===================================================================== */
 
 /** @brief 整数平方根（逐位法；避免引入 libm 的 sqrt） */
-static uint32_t axk_rgb_isqrt(uint32_t v)
+static uint32_t axk_home_rgb_isqrt(uint32_t v)
 {
     uint32_t r = 0U;
     uint32_t b = 1U << 30;
@@ -2381,7 +2390,7 @@ static uint32_t axk_rgb_isqrt(uint32_t v)
 }
 
 /** @brief HSV → RGB（V=1）：h 0..359，s 0..100 */
-static uint32_t axk_rgb_hsv_color(uint16_t h, uint8_t s)
+static uint32_t axk_home_rgb_hsv_color(uint16_t h, uint8_t s)
 {
     uint32_t ss = (s > 100U) ? 100U : (uint32_t)s;
 
@@ -2407,7 +2416,7 @@ static uint32_t axk_rgb_hsv_color(uint16_t h, uint8_t s)
 }
 
 /** @brief 设计稿 --cl（浅色）：当前色向白混合 45% */
-static uint32_t axk_rgb_lighten(uint32_t c)
+static uint32_t axk_home_rgb_lighten(uint32_t c)
 {
     uint32_t r = (c >> 16) & 0xFFU;
     uint32_t g = (c >> 8) & 0xFFU;
@@ -2420,7 +2429,7 @@ static uint32_t axk_rgb_lighten(uint32_t c)
 }
 
 /** @brief 当前 --c 颜色命中的快捷色（±2 容差；无则 0xFF） */
-static uint8_t axk_rgb_preset_selected(void)
+static uint8_t axk_home_rgb_preset_selected(void)
 {
     uint32_t c = s_rgb_color;
     int32_t cr = (int32_t)((c >> 16) & 0xFFU);
@@ -2463,11 +2472,11 @@ static uint8_t axk_home_rgb_point_blocked(lv_point_t p)
         lv_obj_get_coords(objs[i], &a);
         if (i == 0U) {
             /* 圆盘是圆的：方形 bbox 四角不算控件区（wheel_cb 对 r>144 也直接 return） */
-            int32_t cx = a.x1 + 144;   /* 与 wheel_cb 的圆心 (a.x1+144, a.y1+144) 保持一致 */
-            int32_t cy = a.y1 + 144;
+            int32_t cx = a.x1 + AXK_RGB_DISC_C;   /* 与 wheel_cb 圆心一致 */
+            int32_t cy = a.y1 + AXK_RGB_DISC_C;
             int32_t dx = p.x - cx, dy = p.y - cy;
 
-            if ((dx * dx + dy * dy) <= (144 * 144)) {
+            if ((dx * dx + dy * dy) <= (AXK_RGB_DISC_R * AXK_RGB_DISC_R)) {
                 return 1U;
             }
             continue;
@@ -2483,11 +2492,11 @@ static uint8_t axk_home_rgb_point_blocked(lv_point_t p)
 static uint16_t axk_home_rgb_tick_mask(void)
 {
     uint16_t m = 0U;
-    int32_t clip = ((100 - (int32_t)s_rgb_bright) * 163) / 100;
+    int32_t clip = ((100 - (int32_t)s_rgb_bright) * AXK_RGB_TRACK_H) / 100;
     uint32_t i;
 
     for (i = 0U; i < 10U; i++) {
-        if ((int32_t)(i * 163U / 10U) >= clip) {
+        if ((int32_t)(i * AXK_RGB_TRACK_H / 10) >= clip) {
             m |= (uint16_t)(1U << i);
         }
     }
@@ -2561,7 +2570,7 @@ static void axk_home_rgb_update_ui(void)
     if ((ch_color == 0U) && (ch_hs == 0U) && (ch_bright == 0U) && (ch_on == 0U)) {
         return;
     }
-    s_rgb_light = axk_rgb_lighten(s_rgb_color);
+    s_rgb_light = axk_home_rgb_lighten(s_rgb_color);
 
     /* 先失效一块足够大的区域吸收后面的 setter 失效：
      *   - 颜色变（hue/sat/预设）→ 整张亮度卡（104×288≈30k px）；
@@ -2611,12 +2620,12 @@ static void axk_home_rgb_update_ui(void)
 
     if (ch_hs != 0U) {
         /* HSV 圆盘滑块：中心=圆盘本地(144,144)，半径 = S% × (144-17.5) */
-        int32_t rad100 = (12650 * (int32_t)s_rgb_sat) / 100;
+        int32_t rad100 = (AXK_RGB_RAD_MAX100 * (int32_t)s_rgb_sat) / 100;
 
         ox = (rad100 * (int32_t)lv_trigo_sin((int16_t)s_rgb_hue)) / 32767;
         oy = (rad100 * (int32_t)lv_trigo_cos((int16_t)s_rgb_hue)) / 32767;
-        kx = (14400 + ox - 1750 + 50) / 100;
-        ky = (14400 - oy - 1750 + 50) / 100;
+        kx = (AXK_RGB_DISC_C * 100 + ox - AXK_RGB_KNOB_R100 + 50) / 100;
+        ky = (AXK_RGB_DISC_C * 100 - oy - AXK_RGB_KNOB_R100 + 50) / 100;
         lv_obj_set_pos(s_rgb_knob, kx, ky);
     }
 
@@ -2627,11 +2636,11 @@ static void axk_home_rgb_update_ui(void)
         lv_text_get_size(&sv, buf, &axk_rgb_font_val, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         lv_text_get_size(&sp, "%", &axk_rgb_font_pct, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         w2 = sv.x + 1 + sp.x;
-        lv_obj_set_pos(s_rgb_val, 390 - w2 / 2, 104);
-        lv_obj_set_pos(s_rgb_pct, 390 - w2 / 2 + sv.x + 1, 113);
+        lv_obj_set_pos(s_rgb_val, AXK_RGB_VAL_CX - w2 / 2, 104);
+        lv_obj_set_pos(s_rgb_pct, AXK_RGB_VAL_CX - w2 / 2 + sv.x + 1, 113);
 
         /* 竖向亮度滑条：填充自下而上 h=亮度%×163；滑块中心 = 填充上沿 */
-        hh = ((int32_t)s_rgb_bright * 163) / 100;
+        hh = ((int32_t)s_rgb_bright * AXK_RGB_TRACK_H) / 100;
         if (hh < 1) {
             hh = 1;
             lv_obj_add_flag(s_rgb_fill, LV_OBJ_FLAG_HIDDEN);   /* 0%：不留下 1px 条 */
@@ -2639,16 +2648,17 @@ static void axk_home_rgb_update_ui(void)
             lv_obj_remove_flag(s_rgb_fill, LV_OBJ_FLAG_HIDDEN);
         }
         lv_obj_set_height(s_rgb_fill, hh);
-        lv_obj_set_y(s_rgb_fill, 16 + 163 - hh);
-        top = 16 + 163 - hh - 19;
+        lv_obj_set_y(s_rgb_fill, AXK_RGB_VSTAGE_PAD + AXK_RGB_TRACK_H - hh);
+        top = AXK_RGB_VSTAGE_PAD + AXK_RGB_TRACK_H - hh - AXK_RGB_THUMB_HALF;
         lv_obj_set_y(s_rgb_thumb, top);
         for (i = 0U; i < 4U; i++) {
-            lv_obj_set_pos(s_rgb_glow[i], 40 - s_rgb_glow_e[i], 16 + (163 - hh) - s_rgb_glow_e[i]);
+            lv_obj_set_pos(s_rgb_glow[i], 40 - s_rgb_glow_e[i], AXK_RGB_VSTAGE_PAD + (AXK_RGB_TRACK_H - hh) - s_rgb_glow_e[i]);
             lv_obj_set_size(s_rgb_glow[i], 21 + 2 * s_rgb_glow_e[i], hh + 2 * s_rgb_glow_e[i]);
         }
         for (i = 0U; i < 3U; i++) {
-            lv_obj_set_pos(s_rgb_tglow[i], 51 - 19 - s_rgb_tglow_e[i],
-                           16 + (163 - hh) - 19 - s_rgb_tglow_e[i]);
+            lv_obj_set_pos(s_rgb_tglow[i], 51 - AXK_RGB_THUMB_HALF - s_rgb_tglow_e[i],
+                           AXK_RGB_VSTAGE_PAD + (AXK_RGB_TRACK_H - hh) - AXK_RGB_THUMB_HALF
+                               - s_rgb_tglow_e[i]);
         }
     }
 
@@ -2675,7 +2685,7 @@ static void axk_home_rgb_update_ui(void)
     }
 
     /* 快捷色点：只动「旧选中」和「新选中」两个环（选中=白/黑双环+去描边） */
-    sel = (uint32_t)axk_rgb_preset_selected();
+    sel = (uint32_t)axk_home_rgb_preset_selected();
     if (sel != (uint32_t)s_rgb_ui_sel) {
         if ((uint32_t)s_rgb_ui_sel < AXK_RGB_NUM_DOTS) {
             i = (uint32_t)s_rgb_ui_sel;
@@ -2760,10 +2770,10 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
     }
     lv_indev_get_point(indev, &p);
     lv_obj_get_coords(s_rgb_wheel, &a);
-    dx = p.x - (a.x1 + 144);
-    dy = p.y - (a.y1 + 144);
+    dx = p.x - (a.x1 + AXK_RGB_DISC_C);
+    dy = p.y - (a.y1 + AXK_RGB_DISC_C);
     r2 = dx * dx + dy * dy;
-    if (r2 > (144 * 144)) {
+    if (r2 > (AXK_RGB_DISC_R * AXK_RGB_DISC_R)) {
         return;   /* 圆盘是圆形：方形热区四角不响应取色 */
     }
     {
@@ -2787,15 +2797,15 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
             }
             nh = (uint16_t)best;
         }
-        rr = (int32_t)axk_rgb_isqrt((uint32_t)r2);
-        ns = (uint8_t)((rr * 100 + 63) / 126);   /* 可用半径 = 144 - 17.5 = 126.5 */
+        rr = (int32_t)axk_home_rgb_isqrt((uint32_t)r2);
+        ns = (uint8_t)((rr * 100 + 63) / (AXK_RGB_RAD_MAX100 / 100));   /* 可用半径 = 144 - 17.5 = 126.5 */
         if (ns > 100U) {
             ns = 100U;
         }
         if ((nh != s_rgb_hue) || (ns != s_rgb_sat)) {
             s_rgb_hue = nh;
             s_rgb_sat = ns;
-            s_rgb_color = axk_rgb_hsv_color(s_rgb_hue, s_rgb_sat);
+            s_rgb_color = axk_home_rgb_hsv_color(s_rgb_hue, s_rgb_sat);
             axk_home_rgb_update_ui();
             if (code == LV_EVENT_PRESSED) {
                 axk_home_rgb_apply_now();
@@ -2931,10 +2941,28 @@ static void axk_home_rgb_open_done(lv_anim_t *a)
     s_rgb_animating = 0U;
 }
 
+/** @brief 给 s_rgb 起一段 x 平移动画（350ms ease-in-out）
+ *
+ *  @param to    x 终点（0 / -460 / 460）
+ *  @param done  完成回调（axk_home_rgb_open_done / close_done）
+ */
+static void axk_home_rgb_anim_x(int32_t to, lv_anim_completed_cb_t done)
+{
+    lv_anim_t a;
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_rgb);
+    lv_anim_set_values(&a, lv_obj_get_x(s_rgb), to);
+    lv_anim_set_time(&a, 350U);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
+    lv_anim_set_completed_cb(&a, done);
+    (void)lv_anim_start(&a);
+}
+
 /** @brief 显示氛围灯页：从当前 x 动画到 0（350ms），并收起控制中心 */
 static void axk_home_rgb_open(void)
 {
-    lv_anim_t a;
     int32_t x;
 
     if ((s_rgb == NULL) || (s_rgb_open != 0U)) {
@@ -2963,14 +2991,7 @@ static void axk_home_rgb_open(void)
     x = lv_obj_get_x(s_rgb);
     s_rgb_animating = (x != 0) ? 1U : 0U;
     if (x != 0) {
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, s_rgb);
-        lv_anim_set_values(&a, x, 0);
-        lv_anim_set_time(&a, 350U);
-        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-        lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
-        lv_anim_set_completed_cb(&a, axk_home_rgb_open_done);
-        (void)lv_anim_start(&a);
+        axk_home_rgb_anim_x(0, axk_home_rgb_open_done);
     }
     axk_home_rgb_apply_now();
     AXK_LOGI("[ui] rgb open");
@@ -2979,7 +3000,6 @@ static void axk_home_rgb_open(void)
 /** @brief 离开氛围灯页：dir<0 → 左移出（下一页=主页）；dir>0 → 右移出（上一页=主页） */
 static void axk_home_rgb_close(int8_t dir)
 {
-    lv_anim_t a;
     int32_t target = (dir < 0) ? -460 : 460;
 
     if ((s_rgb == NULL) || (s_rgb_open == 0U)) {
@@ -2992,14 +3012,7 @@ static void axk_home_rgb_close(int8_t dir)
     s_rgb_closing = 1U;
     s_rgb_animating = 1U;
     (void)lv_anim_delete(s_rgb, axk_home_rgb_x_exec);
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_rgb);
-    lv_anim_set_values(&a, lv_obj_get_x(s_rgb), target);
-    lv_anim_set_time(&a, 350U);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-    lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
-    lv_anim_set_completed_cb(&a, axk_home_rgb_close_done);
-    (void)lv_anim_start(&a);
+    axk_home_rgb_anim_x(target, axk_home_rgb_close_done);
     AXK_LOGI("[ui] rgb close dir=%d (anim 350ms)", (int)dir);
 }
 
@@ -3111,18 +3124,18 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_add_event_cb(s_rgb_vstage, axk_home_rgb_vstage_ext_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, NULL);
     lv_obj_refresh_ext_draw_size(s_rgb_vstage);
 
-    o = axk_home_box(s_rgb_vstage, 40, 16, 21, 163, 10, 0x131922U, LV_OPA_COVER, 0,
+    o = axk_home_box(s_rgb_vstage, 40, AXK_RGB_VSTAGE_PAD, 21, AXK_RGB_TRACK_H, 10, 0x131922U, LV_OPA_COVER, 0,
                      LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_grad_color(o, lv_color_hex(0x1B232FU), 0);
 
     for (i = 0U; i < 10U; i++) {
-        int32_t yy = (int32_t)(i * 163U / 10U);
+        int32_t yy = (int32_t)(i * AXK_RGB_TRACK_H / 10);
 
-        s_rgb_tick[i * 2U] = axk_home_box(s_rgb_vstage, 14, yy + 16, 8, 2, 1, 0xFFFFFFU, 33U,
-                                          0, LV_OPA_TRANSP, 0);
-        s_rgb_tick[i * 2U + 1U] = axk_home_box(s_rgb_vstage, 79, yy + 16, 8, 2, 1, 0xFFFFFFU, 33U,
-                                              0, LV_OPA_TRANSP, 0);
+        s_rgb_tick[i * 2U] = axk_home_box(s_rgb_vstage, 14, yy + AXK_RGB_VSTAGE_PAD, 8, 2, 1,
+                                          0xFFFFFFU, 33U, 0, LV_OPA_TRANSP, 0);
+        s_rgb_tick[i * 2U + 1U] = axk_home_box(s_rgb_vstage, 79, yy + AXK_RGB_VSTAGE_PAD, 8, 2,
+                                              1, 0xFFFFFFU, 33U, 0, LV_OPA_TRANSP, 0);
     }
 
     {
@@ -3164,7 +3177,7 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_set_style_bg_grad_color(s_rgb_thumb_dot, lv_color_hex(s_rgb_color), 0);
 
     /* 亮度滑轨命中区：只覆盖真轨道 102×163（abs 137..299），最后创建 → 命中测试最优先 */
-    s_rgb_vhit = axk_home_box(s_rgb_vstage, 0, 16, 102, 163, 0, 0, LV_OPA_TRANSP, 0,
+    s_rgb_vhit = axk_home_box(s_rgb_vstage, 0, AXK_RGB_VSTAGE_PAD, 102, AXK_RGB_TRACK_H, 0, 0, LV_OPA_TRANSP, 0,
                               LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_rgb_vhit, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_rgb_vhit, axk_home_rgb_slider_cb, LV_EVENT_PRESSED, NULL);
