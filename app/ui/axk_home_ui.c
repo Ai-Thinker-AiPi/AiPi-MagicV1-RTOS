@@ -2634,6 +2634,9 @@ static void axk_home_rgb_update_ui(void)
         hh = ((int32_t)s_rgb_bright * 163) / 100;
         if (hh < 1) {
             hh = 1;
+            lv_obj_add_flag(s_rgb_fill, LV_OBJ_FLAG_HIDDEN);   /* 0%：不留下 1px 条 */
+        } else {
+            lv_obj_remove_flag(s_rgb_fill, LV_OBJ_FLAG_HIDDEN);
         }
         lv_obj_set_height(s_rgb_fill, hh);
         lv_obj_set_y(s_rgb_fill, 16 + 163 - hh);
@@ -2742,6 +2745,9 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
     }
     if (s_rgb_animating != 0U) {
         return;   /* 开合动画期间冻结取色 */
+    }
+    if (s_rgb_close_drag != 0U) {
+        return;   /* 横滑切页已在屏幕层起手：同一手势不再取色（圆角滑进圆内时） */
     }
     if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
         if (s_rgb_apply_pending != 0U) {
@@ -3253,8 +3259,244 @@ static void axk_home_cc_close(void)
 }
 
 /**
- * @brief 顶部下拉：实时跟随触摸（PRESSED/PRESSING/RELEASED 冒泡到 screen）
- *        y = dy - 460 全程跟手；松手（dy>0）→ 展开；纯点击（dy==0）→ 不展开。
+ * @brief PRESSED：清拖拽状态，并判定这次按压是否有资格起手
+ *        （主页横滑 / 顶部下拉 / 控制中心上滑 / 氛围灯页非控件区横滑）
+ */
+static void axk_home_cc_pressed(lv_point_t p)
+{
+    s_cc_drag = 0U;
+    s_cc_drag_shown = 0U;
+    s_cc_drag_dy = 0;
+    s_rgb_drag = 0U;
+    s_rgb_drag_shown = 0U;
+    s_rgb_drag_dx = 0;
+    s_rgb_close_drag = 0U;
+    s_rgb_close_dx = 0;
+    if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
+        (s_wifi_modal == NULL) && (s_alert_modal == NULL)) {
+        if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U)) {
+            /* 主页任一方向横滑 → 氛围灯页跟手（左滑下一页 / 右滑上一页，与顶部下拉二选一） */
+            s_rgb_drag = 1U;
+            s_rgb_drag_start_x = p.x;
+            s_rgb_drag_start_y = p.y;
+            if (p.y <= 60) {
+                s_cc_drag = 1U;
+                s_cc_drag_start_y = p.y;
+            }
+        }
+    }
+    if ((s_cc_open != 0U) && (s_cc_closing == 0U)) {
+        s_cc_drag_up = 1U;
+        s_cc_drag_start_y = p.y;
+        s_cc_drag_dy = 0;
+    }
+    if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
+        (axk_home_rgb_point_blocked(p) == 0U)) {
+        /* 氛围灯页：在非控件区起手横滑 → 左滑下一页 / 右滑上一页 */
+        s_rgb_close_drag = 1U;
+        s_rgb_close_start_x = p.x;
+    }
+}
+
+/** @brief PRESSING：按状态机跟手（氛围灯页横滑 / 主页横滑 / CC 上滑收起 / 顶部下拉） */
+static void axk_home_cc_pressing(lv_point_t p)
+{
+    int32_t dy;
+
+    if (s_rgb_close_drag != 0U) {
+        int32_t dxc = p.x - s_rgb_close_start_x;
+
+        if (dxc > 460) {
+            dxc = 460;
+        }
+        if (dxc < -460) {
+            dxc = -460;
+        }
+        s_rgb_close_dx = dxc;
+        lv_obj_set_x(s_rgb, dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
+        return;
+    }
+    if (s_rgb_drag != 0U) {
+        int32_t dxr = p.x - s_rgb_drag_start_x;
+        int32_t dyr = p.y - s_rgb_drag_start_y;
+        int32_t adx = (dxr >= 0) ? dxr : -dxr;
+        int32_t ady = (dyr >= 0) ? dyr : -dyr;
+
+        if (s_rgb_drag_shown == 0U) {
+            if ((adx > 4) && (adx > ady)) {
+                /* 横向滑动（任一方向）优先于顶部下拉：若控制中心已露出则收起 */
+                s_cc_drag = 0U;
+                if (s_cc_drag_shown != 0U) {
+                    s_cc_drag_shown = 0U;
+                    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_set_pos(s_cc, 0, 0);
+                }
+                lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(s_rgb);
+                axk_home_rgb_update_ui();
+                s_rgb_drag_dir = (dxr > 0) ? 1 : -1;
+                s_rgb_drag_shown = 1U;
+            }
+        }
+        if (s_rgb_drag_shown != 0U) {
+            if (s_rgb_drag_dir > 0) {
+                if (dxr < 0) {
+                    dxr = 0;
+                }
+                if (dxr > 460) {
+                    dxr = 460;
+                }
+                lv_obj_set_x(s_rgb, dxr - 460);   /* 右滑：上一页，页从左进 */
+            } else {
+                if (dxr > 0) {
+                    dxr = 0;
+                }
+                if (dxr < -460) {
+                    dxr = -460;
+                }
+                lv_obj_set_x(s_rgb, dxr + 460);   /* 左滑：下一页，页从右进 */
+            }
+            s_rgb_drag_dx = dxr;
+            return;
+        }
+    }
+    if (s_cc_drag_up != 0U) {
+        dy = p.y - s_cc_drag_start_y;
+        if (dy > 0) {
+            dy = 0;
+        }
+        if (dy < -460) {
+            dy = -460;
+        }
+        s_cc_drag_dy = dy;
+        lv_obj_set_y(s_cc, dy);     /* 上滑：面板 y = dy 跟手 */
+        return;
+    }
+    if (s_cc_drag == 0U) {
+        return;
+    }
+    dy = p.y - s_cc_drag_start_y;
+    if (dy < 0) {
+        dy = 0;
+    }
+    if (dy > 460) {
+        dy = 460;
+    }
+    s_cc_drag_dy = dy;
+    if (s_cc_drag_shown == 0U) {
+        lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(s_cc, 0, 0);
+        axk_home_cc_refresh();
+        s_cc_drag_shown = 1U;
+        s_rgb_drag = 0U;
+    }
+    /* 不设阈值：全程 y = dy - 460 跟随手指；松手（RELEASED）时再决定展开 */
+    lv_obj_set_y(s_cc, dy - 460);
+}
+
+/** @brief RELEASED：松手结算（横滑开合 / CC 展开收起 / 纯点击不展开） */
+static void axk_home_cc_released(void)
+{
+    if (s_rgb_close_drag != 0U) {
+        int32_t dxc = s_rgb_close_dx;
+
+        s_rgb_close_drag = 0U;
+        if (dxc < 0) {
+            axk_home_rgb_close(-1);      /* 左滑 → 下一页（主页） */
+            AXK_LOGI("[ui] rgb drag next dx=%d", (int)dxc);
+        } else if (dxc > 0) {
+            axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
+            AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
+        } else {
+            lv_obj_set_x(s_rgb, 0);
+        }
+        return;
+    }
+    if (s_rgb_drag != 0U) {
+        uint8_t shown = s_rgb_drag_shown;
+        int8_t dir = s_rgb_drag_dir;
+        int32_t dxr = s_rgb_drag_dx;
+
+        s_rgb_drag = 0U;
+        s_rgb_drag_shown = 0U;
+        if (shown != 0U) {
+            uint8_t forward = (dir > 0) ? (dxr > 0) : (dxr < 0);
+
+            if (forward) {
+                axk_home_rgb_open();     /* 从当前 x 动画到 0 */
+                AXK_LOGI("[ui] rgb release open dir=%d dx=%d", (int)dir, (int)dxr);
+            } else {
+                lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_pos(s_rgb, -460, 0);
+            }
+            return;
+        }
+    }
+    if (s_cc_drag_up != 0U) {
+        int32_t dyu = s_cc_drag_dy;
+
+        s_cc_drag_up = 0U;
+        if (dyu < 0) {
+            axk_home_cc_close();     /* 从当前 y 动画滑出 -460 */
+            AXK_LOGI("[ui] cc drag close dy=%d", (int)dyu);
+        } else {
+            lv_obj_set_y(s_cc, 0);   /* 没上滑：复位 */
+        }
+        return;
+    }
+    if (s_cc_drag != 0U) {
+        int32_t dy = s_cc_drag_dy;
+
+        s_cc_drag = 0U;
+        if (s_cc_drag_shown != 0U) {
+            s_cc_drag_shown = 0U;
+            if (dy > 0) {
+                /* 跟随拖动过 → 松手即展开（不设进度阈值） */
+                axk_home_cc_open();
+                lv_obj_set_pos(s_cc, 0, 0);
+                AXK_LOGI("[ui] cc release open dy=%d", (int)dy);
+            } else {
+                lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);   /* 纯点击：不展开 */
+                lv_obj_set_pos(s_cc, 0, 0);
+            }
+        }
+    }
+}
+
+/** @brief PRESS_LOST：复位并隐藏跟手中的页面（氛围灯/控制中心） */
+static void axk_home_cc_lost(void)
+{
+    if (s_rgb_close_drag != 0U) {
+        s_rgb_close_drag = 0U;
+        lv_obj_set_x(s_rgb, 0);
+    }
+    if (s_rgb_drag != 0U) {
+        if (s_rgb_drag_shown != 0U) {
+            lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(s_rgb, -460, 0);
+        }
+        s_rgb_drag = 0U;
+        s_rgb_drag_shown = 0U;
+    }
+    if (s_cc_drag_up != 0U) {
+        s_cc_drag_up = 0U;
+        lv_obj_set_y(s_cc, 0);
+    }
+    if (s_cc_drag != 0U) {
+        s_cc_drag = 0U;
+        if (s_cc_drag_shown != 0U) {
+            s_cc_drag_shown = 0U;
+            lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(s_cc, 0, 0);
+            AXK_LOGI("[ui] cc drag lost dy=%d", (int)s_cc_drag_dy);
+        }
+    }
+}
+
+/**
+ * @brief 主页 / 控制中心 / 氛围灯页的触摸按压状态机（PRESSED / PRESSING / RELEASED / PRESS_LOST）：
+ *        顶部下拉呼出 CC、CC 上滑收起、主页↔氛围灯左右横滑切页、纯点击不展开等。
+ *        具体每个阶段见 axk_home_cc_pressed/pressing/released/lost。
  */
 static void axk_home_cc_press_cb(lv_event_t *e)
 {
@@ -3266,227 +3508,14 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         return;
     }
     lv_indev_get_point(indev, &p);
-
     if (code == LV_EVENT_PRESSED) {
-        s_cc_drag = 0U;
-        s_cc_drag_shown = 0U;
-        s_cc_drag_dy = 0;
-        s_rgb_drag = 0U;
-        s_rgb_drag_shown = 0U;
-        s_rgb_drag_dx = 0;
-        s_rgb_close_drag = 0U;
-        s_rgb_close_dx = 0;
-        if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
-            (s_wifi_modal == NULL) && (s_alert_modal == NULL)) {
-            if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U)) {
-                /* 主页任一方向横滑 → 氛围灯页跟手（左滑下一页 / 右滑上一页，与顶部下拉二选一） */
-                s_rgb_drag = 1U;
-                s_rgb_drag_start_x = p.x;
-                s_rgb_drag_start_y = p.y;
-                if (p.y <= 60) {
-                    s_cc_drag = 1U;
-                    s_cc_drag_start_y = p.y;
-                }
-            }
-        }
-        if ((s_cc_open != 0U) && (s_cc_closing == 0U)) {
-            s_cc_drag_up = 1U;
-            s_cc_drag_start_y = p.y;
-            s_cc_drag_dy = 0;
-        }
-        if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
-            (axk_home_rgb_point_blocked(p) == 0U)) {
-            /* 氛围灯页：在非控件区起手横滑 → 左滑下一页 / 右滑上一页 */
-            s_rgb_close_drag = 1U;
-            s_rgb_close_start_x = p.x;
-        }
-        return;
-    }
-    if (code == LV_EVENT_PRESSING) {
-        int32_t dy;
-
-        if (s_rgb_close_drag != 0U) {
-            int32_t dxc = p.x - s_rgb_close_start_x;
-
-            if (dxc > 460) {
-                dxc = 460;
-            }
-            if (dxc < -460) {
-                dxc = -460;
-            }
-            s_rgb_close_dx = dxc;
-            lv_obj_set_x(s_rgb, dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
-            return;
-        }
-        if (s_rgb_drag != 0U) {
-            int32_t dxr = p.x - s_rgb_drag_start_x;
-            int32_t dyr = p.y - s_rgb_drag_start_y;
-            int32_t adx = (dxr >= 0) ? dxr : -dxr;
-            int32_t ady = (dyr >= 0) ? dyr : -dyr;
-
-            if (s_rgb_drag_shown == 0U) {
-                if ((adx > 4) && (adx > ady)) {
-                    /* 横向滑动（任一方向）优先于顶部下拉：若控制中心已露出则收起 */
-                    s_cc_drag = 0U;
-                    if (s_cc_drag_shown != 0U) {
-                        s_cc_drag_shown = 0U;
-                        lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
-                        lv_obj_set_pos(s_cc, 0, 0);
-                    }
-                    lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_move_foreground(s_rgb);
-                    axk_home_rgb_update_ui();
-                    s_rgb_drag_dir = (dxr > 0) ? 1 : -1;
-                    s_rgb_drag_shown = 1U;
-                }
-            }
-            if (s_rgb_drag_shown != 0U) {
-                if (s_rgb_drag_dir > 0) {
-                    if (dxr < 0) {
-                        dxr = 0;
-                    }
-                    if (dxr > 460) {
-                        dxr = 460;
-                    }
-                    lv_obj_set_x(s_rgb, dxr - 460);   /* 右滑：上一页，页从左进 */
-                } else {
-                    if (dxr > 0) {
-                        dxr = 0;
-                    }
-                    if (dxr < -460) {
-                        dxr = -460;
-                    }
-                    lv_obj_set_x(s_rgb, dxr + 460);   /* 左滑：下一页，页从右进 */
-                }
-                s_rgb_drag_dx = dxr;
-                return;
-            }
-        }
-        if (s_cc_drag_up != 0U) {
-            dy = p.y - s_cc_drag_start_y;
-            if (dy > 0) {
-                dy = 0;
-            }
-            if (dy < -460) {
-                dy = -460;
-            }
-            s_cc_drag_dy = dy;
-            lv_obj_set_y(s_cc, dy);     /* 上滑：面板 y = dy 跟手 */
-            return;
-        }
-        if (s_cc_drag == 0U) {
-            return;
-        }
-        dy = p.y - s_cc_drag_start_y;
-        if (dy < 0) {
-            dy = 0;
-        }
-        if (dy > 460) {
-            dy = 460;
-        }
-        s_cc_drag_dy = dy;
-        if (s_cc_drag_shown == 0U) {
-            lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_pos(s_cc, 0, 0);
-            axk_home_cc_refresh();
-            s_cc_drag_shown = 1U;
-            s_rgb_drag = 0U;
-        }
-        /* 不设阈值：全程 y = dy - 460 跟随手指；松手（RELEASED）时再决定展开 */
-        lv_obj_set_y(s_cc, dy - 460);
-        return;
-    }
-    if (code == LV_EVENT_RELEASED) {
-        if (s_rgb_close_drag != 0U) {
-            int32_t dxc = s_rgb_close_dx;
-
-            s_rgb_close_drag = 0U;
-            if (dxc < 0) {
-                axk_home_rgb_close(-1);      /* 左滑 → 下一页（主页） */
-                AXK_LOGI("[ui] rgb drag next dx=%d", (int)dxc);
-            } else if (dxc > 0) {
-                axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
-                AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
-            } else {
-                lv_obj_set_x(s_rgb, 0);
-            }
-            return;
-        }
-        if (s_rgb_drag != 0U) {
-            uint8_t shown = s_rgb_drag_shown;
-            int8_t dir = s_rgb_drag_dir;
-            int32_t dxr = s_rgb_drag_dx;
-
-            s_rgb_drag = 0U;
-            s_rgb_drag_shown = 0U;
-            if (shown != 0U) {
-                uint8_t forward = (dir > 0) ? (dxr > 0) : (dxr < 0);
-
-                if (forward) {
-                    axk_home_rgb_open();     /* 从当前 x 动画到 0 */
-                    AXK_LOGI("[ui] rgb release open dir=%d dx=%d", (int)dir, (int)dxr);
-                } else {
-                    lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_set_pos(s_rgb, -460, 0);
-                }
-                return;
-            }
-        }
-        if (s_cc_drag_up != 0U) {
-            int32_t dyu = s_cc_drag_dy;
-
-            s_cc_drag_up = 0U;
-            if (dyu < 0) {
-                axk_home_cc_close();     /* 从当前 y 动画滑出 -460 */
-                AXK_LOGI("[ui] cc drag close dy=%d", (int)dyu);
-            } else {
-                lv_obj_set_y(s_cc, 0);   /* 没上滑：复位 */
-            }
-            return;
-        }
-        if (s_cc_drag != 0U) {
-            int32_t dy = s_cc_drag_dy;
-
-            s_cc_drag = 0U;
-            if (s_cc_drag_shown != 0U) {
-                s_cc_drag_shown = 0U;
-                if (dy > 0) {
-                    /* 跟随拖动过 → 松手即展开（不设进度阈值） */
-                    axk_home_cc_open();
-                    lv_obj_set_pos(s_cc, 0, 0);
-                    AXK_LOGI("[ui] cc release open dy=%d", (int)dy);
-                } else {
-                    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);   /* 纯点击：不展开 */
-                    lv_obj_set_pos(s_cc, 0, 0);
-                }
-            }
-        }
+        axk_home_cc_pressed(p);
+    } else if (code == LV_EVENT_PRESSING) {
+        axk_home_cc_pressing(p);
+    } else if (code == LV_EVENT_RELEASED) {
+        axk_home_cc_released();
     } else if (code == LV_EVENT_PRESS_LOST) {
-        if (s_rgb_close_drag != 0U) {
-            s_rgb_close_drag = 0U;
-            lv_obj_set_x(s_rgb, 0);
-        }
-        if (s_rgb_drag != 0U) {
-            if (s_rgb_drag_shown != 0U) {
-                lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_set_pos(s_rgb, -460, 0);
-            }
-            s_rgb_drag = 0U;
-            s_rgb_drag_shown = 0U;
-        }
-        if (s_cc_drag_up != 0U) {
-            s_cc_drag_up = 0U;
-            lv_obj_set_y(s_cc, 0);
-        }
-        if (s_cc_drag != 0U) {
-            s_cc_drag = 0U;
-            if (s_cc_drag_shown != 0U) {
-                s_cc_drag_shown = 0U;
-                lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_set_pos(s_cc, 0, 0);
-                AXK_LOGI("[ui] cc drag lost dy=%d", (int)s_cc_drag_dy);
-            }
-        }
+        axk_home_cc_lost();
     }
 }
 
@@ -3529,7 +3558,11 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
     (void)t;
     if ((s_rgb_open != 0U) || (s_rgb_closing != 0U)) {
-        return;   /* 氛围灯页打开时主页被覆盖：暂停主页 1s 刷新，收起后下一拍自动恢复 */
+        /* 氛围灯页打开时主页被覆盖：暂停主页 1s 刷新，收起后下一拍自动恢复。
+         * 期间唯一可能“漏”的是插入提示的中途边沿：axk_ddcp_app_power_notif_mask() 是
+         * 粘滞状态（s_power_notif_mask 被事件 OR/AND 更新，非队列），恢复后按最新值差分；
+         * wifi/usb/ddcp 的 s_last_* 只是变化检测缓存，恢复时一次补齐 → 不丢数据。 */
+        return;
     }
     s_refresh_count++;
 
