@@ -1,7 +1,7 @@
 /**
  * @file    axk_rgb_cardglow.c
  * @brief   亮度卡底径向柔光 alpha 图（104x125 ARGB8888，白色，运行时 image_recolor 成 --c）
- *          按设计稿 radial-gradient(120%% 70%% at 50%% 100%%, var(--cg), transparent 62%%) 逐像素生成；
+ *          按设计稿 radial-gradient(120% 70% at 50% 100%, var(--cg), transparent 62%) 逐像素生成；
  *          放在卡内容坐标 (0,163)。重生成: python3 tools/rgb_ui/gen_rgb_cardglow.py app/ui/axk_rgb_cardglow.c
  */
 #include "lvgl.h"
