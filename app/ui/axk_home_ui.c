@@ -1269,8 +1269,8 @@ static void axk_home_wfg_build_g1(void)
 {
     const int32_t hot_y = 55;
     const int32_t list_y = 127;
-    const int32_t act_y = 214;
-    const int32_t ph = 273;
+    const int32_t act_y = 186;
+    const int32_t ph = 245;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
     lv_obj_t *hot;
     lv_obj_t *ic;
@@ -1279,9 +1279,8 @@ static void axk_home_wfg_build_g1(void)
     char ssid[24];
     char item0[96];
     uint8_t mac[6];
-    const char *items[3] = {
+    const char *items[2] = {
         item0,
-        "xxxx 为设备 MAC 后四位；无需输入密码",
         "连接后若提示「无互联网」，属正常现象，请点「下一步」"
     };
     int32_t i;
@@ -1305,7 +1304,7 @@ static void axk_home_wfg_build_g1(void)
                       0x262B33U, LV_OPA_COVER, 1);
     lbl = axk_home_label(np, "无密码", AXK_WFG_COL_SUB, &axk_set_font_small13, 0, 0);
     lv_obj_center(lbl);
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 2; i++) {
         char nb[4];
         lv_obj_t *no = axk_home_box(panel, 17, list_y + i * 28, 19, 19, LV_RADIUS_CIRCLE,
                                     0x1F8BFFU, 36, 0x1F8BFFU, 77, 1);
