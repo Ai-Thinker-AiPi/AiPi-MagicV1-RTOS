@@ -3939,6 +3939,12 @@ static const char *const s_set_sleep_txt[5] = {"1 分钟", "5 分钟", "10 分�
 
 static lv_obj_t *s_set;                 /* 460x460 设置页面容器（初始 y=460 隐藏） */
 static lv_obj_t *s_set_cover;           /* 展开/动画期间垫在 s_set 正下方的方形同色底（覆盖跳过优化） */
+/* 延迟释放：新页先构建/显示，旧页挂起 pending，等展开动画完成（open_done）或下一 tick 再删 */
+static uint8_t s_set_pg_pending_release;    /* bitmask：待释放的旧 ST 页 */
+static uint8_t s_upd_pg_pending_release;    /* bitmask：待释放的旧 U 页 */
+static uint8_t s_set_release_hold;          /* 1=展开/zoom 动画进行中：pending 要等动画完成再 flush */
+static lv_timer_t *s_set_release_timer;     /* 一次性 1ms timer：下一 tick flush pending */
+static uint8_t s_upd_root_pending_delete;   /* 1=update root 也等下一 tick 一起删 */
 static lv_obj_t *s_set_pg[AXK_SET_P_NUM];
 static uint8_t s_set_open;
 static uint8_t s_set_closing;
@@ -4006,6 +4012,8 @@ static lv_timer_t *s_set_upd_timer;
 
 static void axk_set_show_page(uint8_t p);
 static void axk_set_page_release(uint8_t p);
+static void axk_set_release_schedule(void);
+static void axk_set_release_finish_hold(void);
 static void axk_home_gesture_bubble(lv_obj_t *o);
 static void axk_set_sw_rot_set(uint8_t on);
 static void axk_set_sleep_apply(uint8_t sel);
@@ -4713,12 +4721,14 @@ static void axk_set_upd_show(uint8_t idx)
     if ((idx >= AXK_SET_U_NUM) || (s_upd_root == NULL)) {
         return;
     }
-    /* 未显示的 U 页立即释放；进入的页按需重建（s_upd_pct / s_upd_t0 等状态不重置） */
+    /* 先构建/显示新 U 页；旧 U 页挂起 pending（这一帧渲染完 / 展开动画完成后再释放） */
     for (i = 0U; i < AXK_SET_U_NUM; i++) {
-        if (i != idx) {
-            axk_set_upd_page_release(i);
+        if ((i != idx) && (s_upd_pg[i] != NULL)) {
+            s_upd_pg_pending_release |= (uint8_t)(1U << i);
+            lv_obj_add_flag(s_upd_pg[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
+    s_upd_pg_pending_release &= (uint8_t)~(1U << idx);
     if (s_upd_pg[idx] == NULL) {
         axk_set_upd_page_build(idx);
     }
@@ -4743,6 +4753,9 @@ static void axk_set_upd_show(uint8_t idx)
              (idx == AXK_SET_U_FOUND) ? "U3 found" :
              (idx == AXK_SET_U_DOWN) ? "U4 downloading" : "U5 failed",
              (unsigned)0U);
+    if (s_upd_pg_pending_release != 0U) {
+        axk_set_release_schedule();
+    }
 }
 
 static void axk_set_upd_timer_cb(lv_timer_t *t)
@@ -4808,6 +4821,7 @@ static void axk_set_upd_zoom_done(lv_anim_t *a)
     }
     s_upd_animating = 0U;
     s_upd_t0 = lv_tick_get();
+    axk_set_release_finish_hold();     /* zoom 完成（新界面完全展开）后再释放旧页 */
     AXK_LOGI("[ui] set update zoom-in done");
 }
 
@@ -4822,8 +4836,11 @@ static void axk_set_update_enter(void)
     s_upd_active = 1U;
     s_upd_animating = 1U;
     for (i = 0U; i < AXK_SET_P_NUM; i++) {
-        axk_set_page_release(i);          /* 设置页隐藏 → 释放对象 */
+        if (s_set_pg[i] != NULL) {
+            s_set_pg_pending_release |= (uint8_t)(1U << i);   /* 挂起：等 zoom 完成再释放 */
+        }
     }
+    s_set_release_hold = 1U;
     axk_set_upd_root_create();
     if (s_upd_root == NULL) {
         s_upd_active = 0U;
@@ -4839,6 +4856,7 @@ static void axk_set_update_enter(void)
     if (s_upd_zoom_snap == NULL) {
         s_upd_animating = 0U;
         s_upd_t0 = lv_tick_get();
+        axk_set_release_finish_hold();
         AXK_LOGI("[ui] set update enter (snapshot unavailable: direct show)");
         return;
     }
@@ -4876,15 +4894,17 @@ static void axk_set_update_leave(void)
         s_upd_zoom_snap = NULL;
     }
     for (i = 0U; i < AXK_SET_U_NUM; i++) {
-        axk_set_upd_page_release(i);
+        if (s_upd_pg[i] != NULL) {
+            s_upd_pg_pending_release |= (uint8_t)(1U << i);   /* 挂起 U 页 + root：等 about 显示后再删 */
+        }
     }
-    if (s_upd_root != NULL) {
-        lv_obj_delete(s_upd_root);
-        s_upd_root = NULL;
-    }
+    s_upd_root_pending_delete = (s_upd_root != NULL) ? 1U : 0U;
     s_upd_page = AXK_SET_U_CHECK;
-    axk_set_show_page(AXK_SET_P_ABOUT);      /* 关于页按需重建 */
-    AXK_LOGI("[ui] set update leave (update view released)");
+    axk_set_show_page(AXK_SET_P_ABOUT);      /* 关于页按需重建（先建/显示新的） */
+    if ((s_upd_pg_pending_release != 0U) || (s_upd_root_pending_delete != 0U)) {
+        axk_set_release_schedule();
+    }
+    AXK_LOGI("[ui] set update leave (update view release pending)");
 }
 
 /* ---------------- ST1..ST4 页面切换与系统信息刷新 ---------------- */
@@ -4952,6 +4972,72 @@ static void axk_set_page_release(uint8_t p)
     axk_set_page_ptrs_reset(p);
 }
 
+/** @brief 把挂起的旧页（ST/U + 待删 update root）真正释放，并清 pending 掩码 */
+static void axk_set_release_flush(void)
+{
+    uint8_t i;
+
+    for (i = 0U; i < AXK_SET_P_NUM; i++) {
+        if ((s_set_pg_pending_release & (uint8_t)(1U << i)) != 0U) {
+            s_set_pg_pending_release &= (uint8_t)~(1U << i);
+            axk_set_page_release(i);
+        }
+    }
+    for (i = 0U; i < AXK_SET_U_NUM; i++) {
+        if ((s_upd_pg_pending_release & (uint8_t)(1U << i)) != 0U) {
+            s_upd_pg_pending_release &= (uint8_t)~(1U << i);
+            axk_set_upd_page_release(i);
+        }
+    }
+    if ((s_upd_root_pending_delete != 0U) && (s_upd_root != NULL)) {
+        lv_obj_delete(s_upd_root);
+        s_upd_root = NULL;
+    }
+    s_upd_root_pending_delete = 0U;
+}
+
+/**
+ * @brief 下一 tick 释放挂起的旧页（直接切子页等无动画场景：先让新页这一帧渲染完）
+ *
+ * @param[in] t 定时器
+ * @return void
+ */
+static void axk_set_release_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    s_set_release_timer = NULL;
+    lv_timer_delete(t);
+    if (s_set_release_hold == 0U) {
+        axk_set_release_flush();
+    }
+}
+
+/** @brief 预约「这一帧渲染完」后的释放（1ms 一次性 timer；动画中则等 finish_hold） */
+static void axk_set_release_schedule(void)
+{
+    if (s_set_release_hold != 0U) {
+        return;         /* 等展开动画完成：open_done / zoom_done 里再 flush */
+    }
+    if (s_set_release_timer != NULL) {
+        return;
+    }
+    s_set_release_timer = lv_timer_create(axk_set_release_timer_cb, 1U, NULL);
+    if (s_set_release_timer == NULL) {
+        axk_set_release_flush();     /* 没有 timer 通道：兜底立即释放 */
+    }
+}
+
+/** @brief 展开动画完成：此时新界面已完全展开 → 释放 pending 的旧页 */
+static void axk_set_release_finish_hold(void)
+{
+    s_set_release_hold = 0U;
+    if (s_set_release_timer != NULL) {
+        lv_timer_delete(s_set_release_timer);
+        s_set_release_timer = NULL;
+    }
+    axk_set_release_flush();
+}
+
 /** @brief 按需构建一页 ST 页（切到哪页建哪页；控件状态由持久的状态变量回填） */
 static void axk_set_page_ensure(uint8_t p)
 {
@@ -4995,12 +5081,15 @@ static void axk_set_show_page(uint8_t p)
         return;
     }
     if ((s_set_pg[p] == NULL) || (s_set_cur != p)) {
-        /* 未显示的设置页全部释放对象；目标页按需重建（状态变量不重置） */
+        /* 先构建/显示新页；旧页的释放挂起（pending）：
+         * 展开动画中 → 等 open_done；直接切子页 → 下一 tick（让新页这一帧先渲染完）。 */
         for (i = 0U; i < AXK_SET_P_NUM; i++) {
-            if (i != p) {
-                axk_set_page_release(i);
+            if ((i != p) && (s_set_pg[i] != NULL)) {
+                s_set_pg_pending_release |= (uint8_t)(1U << i);
+                lv_obj_add_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
             }
         }
+        s_set_pg_pending_release &= (uint8_t)~(1U << p);   /* 目标页不能还留在 pending 里 */
         axk_set_page_ensure(p);
     }
     s_set_cur = p;
@@ -5025,6 +5114,9 @@ static void axk_set_show_page(uint8_t p)
     }
     if (s_set_open != 0U) {
         AXK_LOGI("[ui] set page -> %s", s_set_page_names[p]);
+    }
+    if (s_set_pg_pending_release != 0U) {
+        axk_set_release_schedule();
     }
 }
 
@@ -5150,6 +5242,7 @@ static void axk_set_open_done(lv_anim_t *a)
     lv_obj_set_y(s_set, 0);
     lv_obj_invalidate(s_set);
     s_set_animating = 0U;
+    axk_set_release_finish_hold();     /* 展开完成：此时才释放 pending 的旧页 */
     AXK_LOGI("[ui] set opened");
 }
 
@@ -5166,6 +5259,15 @@ static void axk_set_close_done(lv_anim_t *a)
     s_set_closing = 0U;
     s_set_animating = 0U;
     axk_set_cover_hide();
+    /* 折叠：pending 状态清掉（下面照旧全量 release） */
+    s_set_pg_pending_release = 0U;
+    s_upd_pg_pending_release = 0U;
+    s_upd_root_pending_delete = 0U;
+    s_set_release_hold = 0U;
+    if (s_set_release_timer != NULL) {
+        lv_timer_delete(s_set_release_timer);
+        s_set_release_timer = NULL;
+    }
     if (s_upd_zoom_img != NULL) {
         lv_obj_delete(s_upd_zoom_img);
         s_upd_zoom_img = NULL;
@@ -5217,6 +5319,7 @@ static void axk_set_open_commit(void)
     lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_set);
     axk_set_cover_show();
+    s_set_release_hold = 1U;            /* 展开动画期间旧页先挂起，open_done 再释放 */
     axk_set_show_page(AXK_SET_P_MAIN);   /* 打开时才按需构建 ST1（折叠时已释放） */
     axk_set_refresh_all();
     axk_set_anim_y(0, axk_set_open_done);
@@ -5460,6 +5563,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_set);
             axk_set_cover_show();
+            s_set_release_hold = 1U;
             axk_set_show_page(AXK_SET_P_MAIN);   /* 首次展开跟手时按需构建 ST1（含内容） */
             axk_set_refresh_all();
             s_set_drag_shown = 1U;
@@ -5630,6 +5734,7 @@ static void axk_home_cc_released(void)
                 lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_set, 0, 460);
                 axk_set_cover_hide();
+                axk_set_release_finish_hold();
             }
             return;
         }
@@ -6174,6 +6279,11 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_decor = NULL;
     s_set = NULL;
     s_set_cover = NULL;
+    s_set_pg_pending_release = 0U;
+    s_upd_pg_pending_release = 0U;
+    s_set_release_hold = 0U;
+    s_set_release_timer = NULL;
+    s_upd_root_pending_delete = 0U;
     s_upd_root = NULL;
     s_set_sw_rot = NULL;
     s_set_sw_rot_knob = NULL;
