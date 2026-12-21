@@ -376,3 +376,16 @@
 - 临时仪器源码已不在 HEAD；日志中可能混有 SDK WiFi 调试输出（含敏感连接字段，**不要将这些 /tmp 日志提交到仓库或贴到交付文档**）。这些日志只用于交叉验证，不构成当前 HEAD 的重新上板测量。
 - 源码侧未能直接看到 ROM 内 `bflb_i2c_transfer` 实现的阻塞上限（只有头映射），因此文中其“超时/卡死上限”标注为待测；其余 I2C 线时、日志线时为按总线/波特率的推导。`ui_us`/`fill_us` 与 3 s duty 窗口来自不同日志窗口的可能性存在，预算表已注明为量级估算。
 - 本次复查未运行构建、未刷机、未接串口；只读命令与新增本文件。HEAD `af6e849`，额外依赖仓库内 LVGL v9 源的行号均已核对。
+
+---
+
+## 8. 整改记录（2026-12-21）
+
+| 提交 | 内容 | 实测 |
+|---|---|---|
+| `c6e02d2` | 热路径日志降级（`AXK_LOGD`）；WS2812 异步 worker（`xTaskNotify` 覆盖式最新帧）；色盘拖动快路径（PRESSING 只移 knob，整卡 `update_ui` 合并 ≥70ms，RELEASED 补一次） | `ui_us` 中位 3790→1164us（fast 894 / 整卡 3431），fps 19–28（原 17），duty 58–79%（原 80%）|
+| `cd542dd` | P0-1：独立 `touchin` 采样任务（prio 31）+ seqlock 快照，LVGL read_cb 只读快照不做 I2C；`s_axk_touch_ready` 门控<br>P1-4：rtc/imu 探针、`axk_orient_start()`、`axk_touch_lvgl_init()` 移到 `axk_lcd_lvgl_task_start()` 之前（lv_timer_create/lv_indev_create 不再与渲染任务并发）<br>I2C1 400 kHz（`AXK_I2C1_FREQ_HZ`） | 采样 **100 次/s**，**maxgap 10–14ms**（原来被量化到 ~45ms）；fps 25–27；事件率 **27.2/s**（Round-1 为 23.7/s）<br>400k 下 RTC/IMU/触摸 ack 均正常 |
+| `a314c86` | 修 `make ota`：`axk_ota_read()` 收块期间 `bflb_irq_save()` 关中断、轮询抽干 FIFO；idle ≥20ms 才恢复中断 | 之前 `AXKOTA:DBG-RX got=2037~2043/2048`（1.5M 下 RX FIFO 32B≈21µs 余量，中断 >21µs 即溢出丢字节）。修后 `make ota` 连续 PASS：38.01s / 38.45s（0 重试），43.04s（第2次尝试成功） |
+
+调试插曲：sim 注入若是每条命令都 `xTaskNotifyGive`，采样会被打到 220–250 次/s，高优先级任务 preempt 太频繁会把事件率压回 15.2/s；
+把 sim 通知去掉（自然 10ms 节拍，100 次/s）后事件率 27.2/s、maxgap 10–14ms —— 那是测量手段的副作用，不是产品代码问题。
