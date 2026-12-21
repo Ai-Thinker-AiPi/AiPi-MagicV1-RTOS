@@ -47,6 +47,7 @@ static struct bflb_dma_channel_config_s s_ws_dma_cfg;
 static ATTR_NOCACHE_RAM_SECTION struct bflb_dma_channel_lli_pool_s s_ws_lli[4];
 static ATTR_NOCACHE_RAM_SECTION struct bflb_dma_channel_lli_transfer_s s_ws_xfer[1];
 static uint8_t s_ws_dma_ok;
+static uint8_t s_ws_first_frame = 1U;   /* 1 = 还没发过帧（上电首帧要双发） */
 
 int32_t axk_ws2812_init(uint8_t leds)
 {
@@ -148,7 +149,11 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
         {
             uint32_t rep;
 
-            for (rep = 0U; rep < 2U; rep++) {   /* 重发一帧：上电时序不稳时第二帧把灯珠重新锁存 */
+            /* 上电首帧双发（上电时序不稳时第二帧把灯珠重新锁存）；之后每帧只发一遍 →
+             * 一次 fill 从 ~4.3ms 降到 ~2.2ms，WS2812 跟手所需的关键改动。 */
+            uint32_t reps = (s_ws_first_frame != 0U) ? 2U : 1U;
+            s_ws_first_frame = 0U;
+            for (rep = 0U; rep < reps; rep++) {
                 if (bflb_dma_channel_lli_reload(s_ws_dma, s_ws_lli,
                                                 (uint32_t)(sizeof(s_ws_lli) / sizeof(s_ws_lli[0])),
                                                 s_ws_xfer, 1U) < 0) {
@@ -162,7 +167,7 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
                 }
                 bflb_mtimer_delay_us(1500U);
             }
-            if (rep == 2U) {
+            if (rep == reps) {
                 return 0;
             }
         }
@@ -179,6 +184,7 @@ void axk_ws2812_power(bool on)
         return;
     }
     if (on) {
+        s_ws_first_frame = 1U;      /* 重新上电 → 下一帧再双发 */
         bflb_gpio_set(s_ws_gpio, AXK_WS2812_PIN_EN);
         bflb_mtimer_delay_ms(2U);   /* WS2812 上电复位/稳定时间，再发第一帧数据 */
     } else {

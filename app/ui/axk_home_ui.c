@@ -2751,7 +2751,7 @@ static void axk_home_rgb_led_submit(uint8_t r, uint8_t g, uint8_t b)
 
     if (s_rgb_led_task == NULL) {
         if (xTaskCreate(axk_home_rgb_led_task, "rgbled", (3U * 1024U) / sizeof(StackType_t), NULL,
-                        tskIDLE_PRIORITY + 2U, &s_rgb_led_task) != pdPASS) {
+                        configMAX_PRIORITIES - 1U, &s_rgb_led_task) != pdPASS) {
             s_rgb_led_task = NULL;
             (void)axk_ws2812_fill(r, g, b);
             return;

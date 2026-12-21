@@ -335,13 +335,19 @@ int32_t axk_touch_read(axk_touch_point_t *point)
  */
 static void axk_touch_input_task(void *arg)
 {
+    uint8_t skip_wait = 0U;
+
     (void)arg;
 
     for (;;) {
         axk_touch_point_t p;
-        uint32_t to_ms = (s_axk_touch_pressed != 0U) ? 10U : AXK_TOUCH_FALLBACK_MS;
 
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(to_ms));
+        if (skip_wait == 0U) {
+            uint32_t to_ms = (s_axk_touch_pressed != 0U) ? 10U : AXK_TOUCH_FALLBACK_MS;
+
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(to_ms));
+        }
+        skip_wait = 0U;
         if (s_axk_touch_ready == 0U) {
             continue;
         }
@@ -359,6 +365,14 @@ static void axk_touch_input_task(void *arg)
             s_axk_touch_pressed = 0U;
         }
         s_axk_touch_seq = s_axk_touch_seq + 1U;
+        if (s_axk_touch_pressed != 0U) {
+            /* 采样节拍上限 100Hz：TP_INT 可能每几 ms 就抖一次通知，不能让它一直
+             * 打断 LVGL（高优先级任务）；按住时固定 10ms 采一次，期间累积的重复
+             * 通知清掉，到点直接采（skip_wait）不再多等一个 timeout。 */
+            vTaskDelay(pdMS_TO_TICKS(10U));
+            (void)ulTaskNotifyTake(pdTRUE, 0U);
+            skip_wait = 1U;
+        }
     }
 }
 
@@ -513,4 +527,5 @@ void axk_touch_debug_set_idle_ms(uint32_t idle_ms)
 {
     s_axk_touch_last_ms = bflb_mtimer_get_time_ms() - idle_ms;
 }
+
 
