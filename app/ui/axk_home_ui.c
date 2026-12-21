@@ -1293,14 +1293,14 @@ static void axk_home_wfg_build_g1(void)
     } else {
         (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
     }
-    (void)snprintf(item0, sizeof(item0), "打开手机 Wi-Fi，找到并连接 #FFFFFF %s#", ssid);
+    (void)snprintf(item0, sizeof(item0), "打开手机 Wi-Fi，找到并连接 #6CB1FF %s#", ssid);
 
     axk_home_wfg_header(panel, "1 / 2", false);
     hot = axk_home_box(panel, 17, hot_y, 400, 61, 15, 0x0E131BU, LV_OPA_COVER, 0x1F8BFFU, 92, 1);
     ic = axk_home_box(hot, 13, 10, 40, 40, LV_RADIUS_CIRCLE, 0x1F8BFFU, 36, 0, LV_OPA_TRANSP, 0);
     (void)axk_home_pic(ic, &axk_wfg_icon_wifi21, 9, 9);
     (void)axk_home_label(hot, "请连接此热点", AXK_WFG_COL_DIM, &axk_set_font_small13, 64, 8);
-    (void)axk_home_label(hot, ssid, AXK_WFG_COL_TEXT, &axk_wfg_font_ssid20, 64, 24);
+    (void)axk_home_label(hot, ssid, AXK_WFG_COL_BLUE, &axk_wfg_font_ssid20, 64, 24);
     np = axk_home_box(hot, 400 - 13 - 52, 19, 52, 23, LV_RADIUS_CIRCLE, 0x12151AU, LV_OPA_COVER,
                       0x262B33U, LV_OPA_COVER, 1);
     lbl = axk_home_label(np, "无密码", AXK_WFG_COL_SUB, &axk_set_font_small13, 0, 0);
