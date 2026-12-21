@@ -413,6 +413,12 @@ bool axk_wifi_portal_page_opened(void)
     return s_wfp_page_opened != 0U;
 }
 
+/** @brief 清「配网页已打开」会话标志（回到等待页/手机离开 AP 时调用） */
+void axk_wifi_portal_page_opened_clear(void)
+{
+    s_wfp_page_opened = 0U;
+}
+
 /** @brief 是否已收到手机提交的 WiFi 凭据 */
 bool axk_wifi_portal_submit_seen(void)
 {
@@ -802,6 +808,7 @@ void axk_wifi_portal_poll(void)
     }
     if ((s_wfp_conn_due != 0U) && ((int32_t)(now - s_wfp_conn_due) >= 0)) {
         s_wfp_conn_due = 0U;
+        (void)axk_wifi_set_enabled(true);   /* 进配网时若暂停过 STA，这里恢复 WiFi 任务 */
         (void)axk_wifi_prov_connect(s_wfp_sub_ssid, s_wfp_sub_key, s_wfp_sub_channel);
         AXK_LOGI("[wfp] connecting to \"%s\" (ch=%u)", s_wfp_sub_ssid, (unsigned)s_wfp_sub_channel);
     }

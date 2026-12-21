@@ -974,6 +974,7 @@ static lv_obj_t *s_wfg_spin_obj;      /* 当前 spinner 弧对象 */
 static int16_t s_wfg_spin_deg;        /* 当前旋转角（度） */
 static uint32_t s_wfg_g4_ms;          /* 进入 G4 的 tick（兜底关弹窗） */
 static uint32_t s_wfg_close_at;       /* 手机取到 ok 后预约关弹窗的 tick */
+static axk_wifi_prov_state_t s_wfg_pst_seen; /* 上一轮 poll 已处理的配网状态（边沿触发用） */
 
 extern const lv_font_t axk_set_font_small13;
 extern const lv_font_t axk_set_font_body14;
@@ -1019,6 +1020,9 @@ static void axk_home_wfg_close(void)
     s_wfg_g4_ms = 0U;
     s_wfg_close_at = 0U;
     axk_wifi_portal_stop();     /* 离开配网弹窗：关 HTTP/DNS + SoftAP */
+    /* 若进配网时暂停过 STA（切换网络）：退出后恢复 WiFi；本来 enabled=true 时是空操作，
+     * 不会影响刚刚配网成功建立的连接。 */
+    axk_wifi_set_enabled(true);
 }
 
 extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
@@ -1268,10 +1272,12 @@ static void axk_home_wfg_back_cb(lv_event_t *e)
         s_wfg_g2_suppress = 1U;      /* 用户手动返回 G1 后，不再被 client_seen 立刻弹回 G2 */
         axk_home_wfg_show(AXK_WFG_G1);
         AXK_LOGI("[ui] wifi guide G2 back -> G1");
-    } else if (s_wfg_state == AXK_WFG_G3) {
+    } else if ((s_wfg_state == AXK_WFG_G3) || (s_wfg_state == AXK_WFG_G5)) {
+        /* 手动返回 G2：把「本页已打开」会话标志清掉，否则 poll 会按旧 page_opened
+         * 立刻又跳回 G3；失败态也不再用「FAIL 仍为当前状态」把 G5 弹回来（poll 边沿触发）。 */
+        axk_wifi_portal_page_opened_clear();
         axk_home_wfg_show(AXK_WFG_G2);
-    } else if (s_wfg_state == AXK_WFG_G5) {
-        axk_home_wfg_show(AXK_WFG_G2);
+        AXK_LOGI("[ui] wifi guide G%u back -> G2", (unsigned)(s_wfg_state + 1U));
     } else {
         /* G4 无返回按钮 */
     }
@@ -1297,6 +1303,8 @@ static void axk_home_wfg_g1_retry_cb(lv_event_t *e)
     }
     s_wfg_g2_suppress = 0U;
     s_wfg_seen_ms = 0U;
+    (void)axk_wifi_ap_client_gone_take();      /* 清掉上一轮留下的 AP 断开事件 */
+    s_wfg_pst_seen = axk_wifi_prov_state_get(); /* 旧的后端状态不要重新驱动界面 */
     AXK_LOGI("[ui] wifi guide G1 retry -> portal restarted (stay G1)");
 }
 
@@ -1328,6 +1336,7 @@ static void axk_home_wfg_retry_cb(lv_event_t *e)
         return;
     }
     if (s_wfg_state == AXK_WFG_G5) {
+        axk_wifi_portal_page_opened_clear();   /* 回等待页：旧页面的「已打开」不能立刻推 G3 */
         axk_home_wfg_show(AXK_WFG_G2);
         AXK_LOGI("[ui] wifi guide G5 retry -> G2");
     }
@@ -1586,6 +1595,20 @@ static void axk_home_wfg_open(void)
     if ((s_home_screen == NULL) || (s_wfg_modal != NULL)) {
         return;
     }
+    /* 若 STA 在线/在连（如「切换网络」时）：先停 STA 释放射频，否则 wifi_mgmr_ap_start 会因
+     * 带宽冲突失败（AP: unexpected bandwidth upgrade ... Failed to start AP）。配网提交时
+     * portal poll 里会再 axk_wifi_set_enabled(true) 恢复 STA 连接流程。 */
+    {
+        bool was_conn = false;
+
+        axk_wifi_get_status(&was_conn, NULL, NULL);
+        if (was_conn || axk_wifi_is_connecting()) {
+            AXK_LOGI("[ui] wifi guide open: pause STA for SoftAP (conn=%d connecting=%d)",
+                     (int)was_conn, (int)axk_wifi_is_connecting());
+            axk_wifi_set_enabled(false);
+            vTaskDelay(pdMS_TO_TICKS(300));      /* 等 STA 断开、射频切到 AP */
+        }
+    }
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
     s_wfg_modal = mask;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
@@ -1594,6 +1617,8 @@ static void axk_home_wfg_open(void)
     s_wfg_seen_ms = 0U;
     s_wfg_g4_ms = 0U;
     s_wfg_close_at = 0U;
+    (void)axk_wifi_ap_client_gone_take();       /* 丢弃上一轮 AP 断开事件 */
+    s_wfg_pst_seen = axk_wifi_prov_state_get(); /* 新一轮：以当前后端状态为基线，不追旧账 */
     axk_home_wfg_show(AXK_WFG_G1);
     /* 进 G1 同步起配网 SoftAP（SSID 与 G1 显示一致：AiPi-MagicV1- + MAC 后四位） */
     if (axk_home_wfg_portal_start() != 0) {
@@ -1612,7 +1637,6 @@ static void axk_home_wfg_open(void)
  */
 static void axk_home_wfg_poll_cb(lv_timer_t *t)
 {
-    bool conn = false;
     axk_wifi_prov_state_t pst;
     uint32_t now;
 
@@ -1620,18 +1644,42 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
     if (s_wfg_modal == NULL) {
         return;
     }
-    axk_wifi_portal_poll();      /* 挂起的 /api/wifi/scan 应答（等扫描结果） */
+    axk_wifi_portal_poll();      /* 挂起的扫描/凭据提交处理（等扫描结果、切信道、发起连接） */
 
-    axk_wifi_get_status(&conn, NULL, NULL);
     pst = axk_wifi_prov_state_get();
     now = lv_tick_get();
 
-    if (conn) {
-        if (s_wfg_state != AXK_WFG_G4) {
-            AXK_LOGI("[ui] wifi STA connected -> show G4");
-            axk_home_wfg_show(AXK_WFG_G4);
-            s_wfg_g4_ms = now;
-            s_wfg_close_at = 0U;
+    /* 阶段推进只在 pst 变化（边沿）时做。以前拿当前值反复驱动，陈留状态会拉回旧界面：
+     *   · 上次成功留下 OK → 「切换网络」重开 G1 立刻又弹 G4；
+     *   · G5 返回/重试回 G2 后 FAIL 还在 → 立刻又弹回 G5；
+     *   · G3 返回 G2 后 CONNECTING 还在 → 立刻又弹回 G3。
+     * 重开弹窗/手动返回只改 UI 状态，后端状态不变也不会把界面拉走。 */
+    if (pst != s_wfg_pst_seen) {
+        s_wfg_pst_seen = pst;
+        if ((pst == AXK_WIFI_PROV_CONNECTING) || (pst == AXK_WIFI_PROV_OBTAINING_IP)) {
+            if (s_wfg_state != AXK_WFG_G3) {
+                AXK_LOGI("[ui] provisioning in progress -> G3");
+                axk_home_wfg_show(AXK_WFG_G3);
+            }
+        } else if (pst == AXK_WIFI_PROV_OK) {
+            if (s_wfg_state != AXK_WFG_G4) {
+                AXK_LOGI("[ui] wifi STA connected -> show G4");
+                axk_home_wfg_show(AXK_WFG_G4);
+                s_wfg_g4_ms = now;
+                s_wfg_close_at = 0U;
+            }
+        } else if (pst == AXK_WIFI_PROV_FAIL) {
+            if (s_wfg_state != AXK_WFG_G5) {
+                AXK_LOGI("[ui] provisioning failed -> G5");
+                axk_home_wfg_show(AXK_WFG_G5);
+            }
+        }
+    }
+
+    if (s_wfg_state == AXK_WFG_G4) {
+        /* 成功页：手机取到 ok 后 1.5s 自动关闭；12s 内没取到也兜底关 */
+        if (pst != AXK_WIFI_PROV_OK) {
+            return;
         }
         if (axk_wifi_portal_result_delivered()) {
             if (s_wfg_close_at == 0U) {
@@ -1648,52 +1696,35 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
         return;
     }
 
-    if ((pst == AXK_WIFI_PROV_CONNECTING) || (pst == AXK_WIFI_PROV_OBTAINING_IP)) {
-        if (s_wfg_state != AXK_WFG_G3) {
-            AXK_LOGI("[ui] provisioning in progress -> G3");
-            axk_home_wfg_show(AXK_WFG_G3);
-        }
-        return;
-    }
-    if (pst == AXK_WIFI_PROV_FAIL) {
-        if (s_wfg_state != AXK_WFG_G5) {
-            AXK_LOGI("[ui] provisioning failed -> G5");
-            axk_home_wfg_show(AXK_WFG_G5);
-        }
-        return;
-    }
-
-    if ((s_wfg_state == AXK_WFG_G2) && axk_wifi_portal_page_opened()) {
-        AXK_LOGI("[ui] wifi guide: page served -> G3");
-        axk_home_wfg_show(AXK_WFG_G3);
-    }
-
     {
         bool gone = axk_wifi_ap_client_gone_take();     /* 始终消费掉，避免留下陈旧事件 */
 
         if (gone && (s_wfg_state >= AXK_WFG_G2)) {
-            /* 手机断开 AP → 自动返回上一页；回 G1 时把 client_seen 清掉，避免又自动跳回 G2 */
-            uint8_t prev = (uint8_t)((uint8_t)s_wfg_state - 1U);
+            /* 手机断开 AP → 自动返回上一页：G2→G1，G3/G5→G2。
+             * 本页会话的两个标志一起清掉（client_seen 会立刻拉 G2，page_opened 会立刻拉 G3）。 */
+            uint8_t prev = (s_wfg_state == AXK_WFG_G2) ? AXK_WFG_G1 : AXK_WFG_G2;
 
-            if (s_wfg_state == AXK_WFG_G5) {
-                prev = AXK_WFG_G2;
-            }
+            axk_wifi_portal_client_seen_clear();
+            axk_wifi_portal_page_opened_clear();
             s_wfg_seen_ms = 0U;
-            if (prev == AXK_WFG_G1) {
-                axk_wifi_portal_client_seen_clear();
-            }
             axk_home_wfg_show(prev);
             AXK_LOGI("[ui] wifi guide: AP client left -> auto back to G%u", (unsigned)(prev + 1U));
             return;
         }
     }
+
+    if ((s_wfg_state == AXK_WFG_G2) && axk_wifi_portal_page_opened()) {
+        AXK_LOGI("[ui] wifi guide: page served -> G3");
+        axk_home_wfg_show(AXK_WFG_G3);
+        return;
+    }
     if ((s_wfg_state == AXK_WFG_G1) && (s_wfg_g2_suppress == 0U) && axk_wifi_portal_client_seen()) {
         s_wfg_seen_ms = 0U;
         AXK_LOGI("[ui] wifi guide: client request seen -> auto G1 to G2");
         axk_home_wfg_show(AXK_WFG_G2);
-    } else {
-        s_wfg_seen_ms = 0U;
+        return;
     }
+    s_wfg_seen_ms = 0U;
 }
 
 static void axk_home_wifi_click_cb(lv_event_t *e)

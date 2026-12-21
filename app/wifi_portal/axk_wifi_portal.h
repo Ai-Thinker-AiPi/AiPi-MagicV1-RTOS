@@ -38,6 +38,11 @@ bool axk_wifi_portal_client_seen(void);
 bool axk_wifi_portal_page_opened(void);
 
 /**
+ * @brief 清「配网页已打开」会话标志（G3/G5 返回 G2 或 AP 客户端断开时调用）
+ */
+void axk_wifi_portal_page_opened_clear(void);
+
+/**
  * @brief 是否已收到手机提交的 WiFi 凭据（POST /api/wifi）
  *
  * @return bool true=收到过提交；portal start 时清

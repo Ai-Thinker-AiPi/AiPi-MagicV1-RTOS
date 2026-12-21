@@ -64,6 +64,9 @@ static bool s_axk_wifi_quick;                   /* 本轮凭据来自 Flash 保�
 static uint16_t s_axk_wifi_quick_freq;          /* 保存的频率1 (MHz) */
 static uint16_t s_axk_wifi_quick_freq2;         /* 保存的频率2 (MHz) */
 static uint16_t s_axk_wifi_got_freq;            /* GOT IP 时由信道换算的频率（保存用） */
+static volatile bool s_axk_wifi_switch_req;   /* 新提交了凭据：打断当前连接/等待，重新连 */
+static volatile bool s_axk_wifi_switching;    /* 主动断旧连接中：那一次 DISCONNECT 事件不算失败 */
+static volatile uint32_t s_axk_wifi_switch_expire; /* switching 的失效 tick */
 
 /** @brief 配网流程状态（axk_wifi_prov_state_t）；IDLE 表示不是配网触发的连接 */
 static volatile uint8_t s_axk_wifi_prov_state;
@@ -148,6 +151,26 @@ static void axk_wifi_task(void *arg)
     for (;;) {
         uint8_t ch = 0U;
 
+        if (s_axk_wifi_switch_req) {
+            /* 用户又提交了一份新凭据：先断掉旧 STA（哪怕当前在线），回到连接流程重来 */
+            s_axk_wifi_switch_req = false;
+            AXK_LOGI("[wifi] new credentials submitted -> disconnect old link & reconnect");
+            s_axk_wifi_switching = true;
+            s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 1500U;
+            if (s_axk_wifi_ip || s_axk_wifi_connecting) {
+                (void)wifi_sta_disconnect();
+            }
+            s_axk_wifi_ip = false;
+            s_axk_wifi_connecting = false;
+            s_axk_wifi_ps = false;
+            s_axk_wifi_ps_wanted = false;
+            s_axk_wifi_save_pending = false;
+            s_axk_wifi_error = false;
+            s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
         if (!s_axk_wifi_enabled) {
             /* 控制中心关闭 WiFi：不连接、不自动重连 */
             if (s_axk_wifi_ip || s_axk_wifi_connecting) {
@@ -194,8 +217,8 @@ static void axk_wifi_task(void *arg)
             }
 
             for (uint32_t i = 0U; (i < 30U) && !s_axk_wifi_ip; i++) {
-                if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
-                    break;      /* 配网失败（事件已置 FAIL）→ 不傻等 15s */
+                if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || s_axk_wifi_switch_req) {
+                    break;      /* 配网失败（事件已置 FAIL）/ 又提交了新凭据 → 不傻等 15s */
                 }
                 vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
             }
@@ -209,6 +232,9 @@ static void axk_wifi_task(void *arg)
                 break;
             }
 
+            if (s_axk_wifi_switch_req) {
+                break;          /* 新凭据：回外层顶部走「断旧连接→重连」流程 */
+            }
             if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
                 break;          /* 本次配网失败：停止换频段重试，等用户重新提交 */
             }
@@ -217,6 +243,9 @@ static void axk_wifi_task(void *arg)
         }
 
         if (!online) {
+            if (s_axk_wifi_switch_req) {
+                continue;
+            }
             s_axk_wifi_error = true;
             if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
                 AXK_LOGW("[wifi] provisioning failed -> wait for retry");
@@ -393,15 +422,26 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             break;
         }
 
-        case CODE_WIFI_ON_DISCONNECT:
+        case CODE_WIFI_ON_DISCONNECT: {
+            bool expected = false;
+
+            /* 切换网络时自己主动断旧连接：这一次 DISCONNECT 不是新凭据认证失败 */
+            if (s_axk_wifi_switching) {
+                if ((int32_t)(s_axk_wifi_switch_expire - (uint32_t)xTaskGetTickCount()) > 0) {
+                    expected = true;
+                }
+                s_axk_wifi_switching = false;
+            }
             s_axk_wifi_ip = false;
             s_axk_wifi_connecting = false;
-            if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
-                (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {
+            if (!expected &&
+                ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
+                 (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP))) {
                 s_axk_wifi_prov_state = AXK_WIFI_PROV_FAIL;   /* 配网途中断线/认证失败 */
             }
             AXK_LOGW("[wifi] disconnected, retry in 3 s");
             break;
+        }
 
         default:
             break;
@@ -517,6 +557,7 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     s_axk_wifi_quick = false;     /* 新凭据第一次普通 connect（定向扫描），成功后再存频率 */
     s_axk_wifi_error = false;
     s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
+    s_axk_wifi_switch_req = true; /* 让后台任务：当前若在线/在连 → 断旧、用新凭据重连 */
     AXK_LOGI("[wifi] set credentials \"%s\" -> connect", ssid);
     return 0;
 }
@@ -867,6 +908,8 @@ void axk_wifi_set_enabled(bool on)
     if (on) {
         axk_wifi_reconnect();
     } else {
+        s_axk_wifi_switching = true;             /* 主动断开（停 STA / 重连）不算认证失败 */
+        s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 1500U;
         (void)wifi_sta_disconnect();
         s_axk_wifi_ip = false;
         s_axk_wifi_connecting = false;
@@ -877,6 +920,8 @@ void axk_wifi_set_enabled(bool on)
 void axk_wifi_reconnect(void)
 {
     /* 断开并清掉在线标志：后台任务下一轮会用新的 listen_interval/频段重连 */
+    s_axk_wifi_switching = true;
+    s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 1500U;
     (void)wifi_sta_disconnect();
     s_axk_wifi_ip = false;
     s_axk_wifi_ps = false;
