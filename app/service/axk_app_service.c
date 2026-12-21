@@ -34,6 +34,7 @@
 #include "axk_link_app.h"
 #include "axk_diag_app.h"
 #include "axk_app_service.h"
+#include "axk_rtc.h"
 
 /** @brief 扇区大小 */
 #define AXK_SVC_SECTOR        4096U
@@ -64,12 +65,17 @@ static uint32_t s_con_out_len;
 static uint32_t s_flash_writes;
 static uint32_t s_flash_erases;
 
-/** @brief 默认参数键表：k1=2 字节，k2=4 字节 */
+/** @brief 「使用时长」基准（首次使用时间，自 2000-01-01 00:00:00 起的 RTC 秒）的参数键 id */
+#define AXK_SVC_KEY_USAGE_FIRST 3U
+
+/** @brief 默认参数键表：k1=2 字节，k2=4 字节，k3=4 字节（首次使用时间） */
 static const uint8_t s_key1_def[2] = { 0x00U, 0x00U };
 static const uint8_t s_key2_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
+static const uint8_t s_key3_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
 static const axk_param_key_t s_param_keys[] = {
     { 1U, 2U, s_key1_def },
     { 2U, 4U, s_key2_def },
+    { AXK_SVC_KEY_USAGE_FIRST, 4U, s_key3_def },
 };
 
 /** @brief 存储回调：off 相对区域起点，ctx 存区域基址 */
@@ -1114,3 +1120,133 @@ static int cmd_ptshow(int argc, char **argv)
 }
 
 SHELL_CMD_EXPORT_ALIAS(cmd_ptshow, ptshow, "打印当前分区表：地址/大小/active_index");
+
+
+/**
+ * @brief 把 RTC 日历时间换算为自 2000-01-01 00:00:00 起的秒数（RTC 为本地时间，无时区）
+ *
+ * @param[in] tm RTC 时间（字段越界按无效处理）
+ * @return uint32_t 秒数；0 = 时间无效
+ */
+static uint32_t axk_svc_rtc_to_sec(const axk_rtc_time_t *tm)
+{
+    static const uint16_t days_before_month[12] = { 0U, 31U, 59U, 90U, 120U, 151U, 181U,
+                                                    212U, 243U, 273U, 304U, 334U };
+    uint32_t days = 0U;
+    uint32_t year;
+    uint32_t mon;
+    bool leap;
+
+    if ((tm == NULL) || (tm->year < 2000) || (tm->year > 2099) || (tm->month < 1) || (tm->month > 12) ||
+        (tm->day < 1) || (tm->day > 31) || (tm->hour < 0) || (tm->hour > 23) ||
+        (tm->minute < 0) || (tm->minute > 59) || (tm->second < 0) || (tm->second > 59)) {
+        return 0U;
+    }
+    for (year = 2000U; year < (uint32_t)tm->year; year++) {
+        leap = (((year % 4U) == 0U) && ((year % 100U) != 0U)) || ((year % 400U) == 0U);
+        days += leap ? 366U : 365U;
+    }
+    mon = (uint32_t)tm->month;
+    leap = ((((uint32_t)tm->year % 4U) == 0U) && (((uint32_t)tm->year % 100U) != 0U)) ||
+           (((uint32_t)tm->year % 400U) == 0U);
+    days += days_before_month[mon - 1U];
+    if ((mon > 2U) && leap) {
+        days += 1U;
+    }
+    days += (uint32_t)tm->day - 1U;
+    return ((((days * 24U) + (uint32_t)tm->hour) * 60U) + (uint32_t)tm->minute) * 60U + (uint32_t)tm->second;
+}
+
+/**
+ * @brief 读「首次使用时间」：RTC 秒（自 2000-01-01 00:00:00 起），0 = 未记录
+ *
+ * @param[out] sec 首次使用时间输出，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数为空或参数模块未就绪
+ */
+int32_t axk_app_service_usage_first_get(uint32_t *sec)
+{
+    uint32_t val = 0U;
+    uint32_t len = 0U;
+
+    if (sec == NULL) {
+        return AXK_ERROR;
+    }
+    if (axk_param_get(&s_param, AXK_SVC_KEY_USAGE_FIRST, &val, sizeof(val), &len) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    *sec = val;
+    return AXK_OK;
+}
+
+/**
+ * @brief 保存「首次使用时间」到掉电保存参数（A/B 交替写）
+ *
+ * @param[in] sec 首次使用时间（RTC 秒）
+ * @return int32_t AXK_OK 成功；AXK_ERROR 设置或落盘失败
+ */
+int32_t axk_app_service_usage_first_set(uint32_t sec)
+{
+    if (axk_param_set(&s_param, AXK_SVC_KEY_USAGE_FIRST, &sec, sizeof(sec)) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    return axk_param_commit(&s_param);
+}
+
+/**
+ * @brief 确保「首次使用时间」已记录：无记录或记录晚于当前 RTC 时，写入当前 RTC 时间
+ *
+ * @return int32_t AXK_OK 成功（含首次写入）；AXK_ERROR RTC 读取失败或参数写入失败
+ */
+int32_t axk_app_service_usage_first_ensure(void)
+{
+    axk_rtc_time_t tm;
+    uint32_t now;
+    uint32_t first = 0U;
+
+    if (axk_rtc_read(&tm) != 0) {
+        return AXK_ERROR;
+    }
+    now = axk_svc_rtc_to_sec(&tm);
+    if (now == 0U) {
+        return AXK_ERROR;
+    }
+    if (axk_app_service_usage_first_get(&first) != AXK_OK) {
+        first = 0U;
+    }
+    if ((first == 0U) || (first > now)) {
+        if (axk_app_service_usage_first_set(now) != AXK_OK) {
+            return AXK_ERROR;
+        }
+        AXK_LOGI("[svc] usage first-use recorded (rtc epoch=%u)", (unsigned)now);
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief 计算「使用时长」= 当前 RTC 时间 − 首次使用时间
+ *
+ * @param[out] out_sec 使用时长秒数，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数为空或 RTC/参数不可用
+ */
+int32_t axk_app_service_usage_seconds(uint32_t *out_sec)
+{
+    axk_rtc_time_t tm;
+    uint32_t now;
+    uint32_t first = 0U;
+
+    if (out_sec == NULL) {
+        return AXK_ERROR;
+    }
+    if (axk_app_service_usage_first_ensure() != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if ((axk_rtc_read(&tm) != 0) || (axk_app_service_usage_first_get(&first) != AXK_OK)) {
+        return AXK_ERROR;
+    }
+    now = axk_svc_rtc_to_sec(&tm);
+    if ((now == 0U) || (first == 0U)) {
+        return AXK_ERROR;
+    }
+    *out_sec = (now >= first) ? (now - first) : 0U;
+    return AXK_OK;
+}

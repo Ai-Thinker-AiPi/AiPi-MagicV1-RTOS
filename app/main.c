@@ -448,6 +448,9 @@ static int32_t run_os_boot_task(void *arg)
     /* M5/M6：掉电保存（param/state）+ 调试控制台 / 日志转储（aipi-os v0.0.28） */
     if (axk_app_service_init() != AXK_OK) {
         AXK_LOGW("[svc] init failed");
+    } else {
+        /* 首次使用时间：开机即记录（掉电保存），系统信息页「使用时长」= 当前 RTC − 该时间 */
+        (void)axk_app_service_usage_first_ensure();
     }
 
     /* TC-CORE 真机测试胶水：core 命令 + T1 100 ms 任务 + axk_link 运行文件入口 */

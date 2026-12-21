@@ -32,4 +32,35 @@ int32_t axk_app_service_init(void);
 int32_t axk_app_service_console_feed(const uint8_t *in, uint32_t in_len, uint8_t *out,
                                      uint32_t out_cap, uint32_t *out_len);
 
+/**
+ * @brief 读「首次使用时间」：RTC 秒（自 2000-01-01 00:00:00 起），0 = 未记录
+ *
+ * @param[out] sec 首次使用时间输出，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数为空或参数模块未就绪
+ */
+int32_t axk_app_service_usage_first_get(uint32_t *sec);
+
+/**
+ * @brief 保存「首次使用时间」到掉电保存参数
+ *
+ * @param[in] sec 首次使用时间（RTC 秒）
+ * @return int32_t AXK_OK 成功；AXK_ERROR 设置或落盘失败
+ */
+int32_t axk_app_service_usage_first_set(uint32_t sec);
+
+/**
+ * @brief 确保「首次使用时间」已记录（无记录或晚于当前 RTC 时写入当前 RTC 时间）
+ *
+ * @return int32_t AXK_OK 成功；AXK_ERROR RTC 或参数不可用
+ */
+int32_t axk_app_service_usage_first_ensure(void);
+
+/**
+ * @brief 计算「使用时长」= 当前 RTC 时间 − 首次使用时间
+ *
+ * @param[out] out_sec 使用时长秒数，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数为空或 RTC/参数不可用
+ */
+int32_t axk_app_service_usage_seconds(uint32_t *out_sec);
+
 #endif /* AXK_APP_SERVICE_H */

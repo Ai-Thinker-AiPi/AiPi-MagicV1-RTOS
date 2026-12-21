@@ -38,6 +38,7 @@
 #include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
 #include "axk_ws2812.h"
+#include "axk_app_service.h"
 
 /* WiFi 连接中/连接错误查询（axk_wifi.c 提供 axk_wifi_is_connecting / axk_wifi_has_error） */
 bool axk_wifi_is_connecting(void);
@@ -3651,7 +3652,7 @@ static void axk_set_page_info_create(lv_obj_t *pg)
     axk_set_info_row(card, 4, "WiFi 名称", 0, ch, 1U);
     axk_set_info_row(card, 5, "IP 地址", 1, ch, 1U);
     axk_set_info_row(card, 6, "MAC 地址", 2, ch, 1U);
-    axk_set_info_row(card, 7, "运行时长", 3, ch, 0U);
+    axk_set_info_row(card, 7, "使用时长", 3, ch, 0U);
 
     axk_set_edge(pg);
 }
@@ -4487,18 +4488,22 @@ static void axk_set_info_refresh(void)
     } else {
         axk_set_info_set(6U, "—");
     }
-    sec = (uint32_t)(bflb_mtimer_get_time_ms() / 1000U);
-    d = sec / 86400U;
-    h = (sec % 86400U) / 3600U;
-    m = (sec % 3600U) / 60U;
-    if (d > 0U) {
-        snprintf(buf, sizeof(buf), "%u 天 %u 小时", (unsigned)d, (unsigned)h);
-    } else if (h > 0U) {
-        snprintf(buf, sizeof(buf), "%u 小时 %u 分钟", (unsigned)h, (unsigned)m);
+    /* 使用时长 = 当前 RTC 时间 − 首次使用时间（首次使用时间掉电保存在参数 key 3，RTC 秒） */
+    if (axk_app_service_usage_seconds(&sec) == AXK_OK) {
+        d = sec / 86400U;
+        h = (sec % 86400U) / 3600U;
+        m = (sec % 3600U) / 60U;
+        if (d > 0U) {
+            snprintf(buf, sizeof(buf), "%u 天 %u 小时", (unsigned)d, (unsigned)h);
+        } else if (h > 0U) {
+            snprintf(buf, sizeof(buf), "%u 小时 %u 分钟", (unsigned)h, (unsigned)m);
+        } else {
+            snprintf(buf, sizeof(buf), "%u 分钟", (unsigned)m);
+        }
+        axk_set_info_set(7U, buf);
     } else {
-        snprintf(buf, sizeof(buf), "%u 分钟", (unsigned)m);
+        axk_set_info_set(7U, "—");
     }
-    axk_set_info_set(7U, buf);
 }
 
 static void axk_set_info_timer_cb(lv_timer_t *t)
