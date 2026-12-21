@@ -57,6 +57,8 @@ static volatile bool s_axk_wifi_ps;
 static volatile bool s_axk_wifi_ps_wanted;
 
 static bool axk_wifi_begin(void);
+static void axk_wifi_mark_got_ip(const char *why);
+static bool axk_wifi_sta_netif_has_ip(void);
 static volatile uint8_t s_axk_wifi_ap_client;   /* SoftAP 是否有客户端（AP_STA_ADD/DEL 事件维护） */
 static volatile uint8_t s_axk_wifi_ap_gone;     /* 有 AP 客户端断开（待 UI take） */
 static volatile bool s_axk_wifi_save_pending;   /* GOT IP 后由任务上下文把凭据写 Flash */
@@ -221,6 +223,14 @@ static void axk_wifi_task(void *arg)
                     break;      /* 配网失败（事件已置 FAIL）/ 又提交了新凭据 → 不傻等 15s */
                 }
                 vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
+                if (!s_axk_wifi_ip && (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP) &&
+                    axk_wifi_sta_netif_has_ip()) {
+                    /* 只在已经 associated（OBTAINING_IP）后才信 netif 的 IP：密码错时 4way
+                     * 握手失败不会来 CODE_WIFI_ON_CONNECTED，此时 netif 上可能还留着上一次
+                     * 成功连接的旧 IP，不做这个限定就会误判 GOT IP → 错密码也显示 G4。 */
+                    axk_wifi_mark_got_ip("poll");   /* GOT_IP 事件被 SDK 吞掉时兜底 */
+                    break;
+                }
             }
 
             if (s_axk_wifi_ip) {
@@ -345,6 +355,54 @@ static bool axk_wifi_begin(void)
 
 
 /**
+ * @brief 标记 STA 已拿到 IP（GOT IP 事件 或 任务轮询 netif 兜底）
+ *
+ * @param[in] why 日志来源标记
+ * @return void
+ */
+static void axk_wifi_mark_got_ip(const char *why)
+{
+    int rssi = 0;
+    uint8_t ch = 0U;
+
+    s_axk_wifi_ip = true;
+    s_axk_wifi_connecting = false;
+    s_axk_wifi_error = false;
+    (void)wifi_mgmr_sta_rssi_get(&rssi);
+    (void)wifi_mgmr_sta_channel_get(&ch);
+    AXK_LOGI("[wifi] GOT IP(%s), rssi=%d dBm ch=%u", why, rssi, (unsigned)ch);
+    if (s_axk_wifi_prov_state != AXK_WIFI_PROV_IDLE) {
+        s_axk_wifi_prov_state = AXK_WIFI_PROV_OK;
+    }
+    /* 拿到 IP 才算连接成功 → 交给任务上下文把 SSID/密码/频率写 Flash（下次 quickconnect） */
+    s_axk_wifi_got_freq = (ch <= 14U) ? (uint16_t)(2407U + 5U * ch) : (uint16_t)(5000U + 5U * ch);
+    s_axk_wifi_save_pending = true;
+#if AXK_WIFI_PS_ENABLE
+    /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS */
+    s_axk_wifi_ps_wanted = true;
+#endif
+}
+
+/**
+ * @brief 兜底：GOT IP 事件可能被 SDK 的 static old_addr 比较吞掉（重连同 IP 时）
+ *
+ * lwIP netif status callback (wifi6 net_al_ext.c) 只有 IP 与上次不同才 post
+ * CODE_WIFI_ON_GOT_IP；断开时地址若没清成 0，重连拿到同一个 IP 就没事件 → 状态
+ * 永远卡 OBTAINING_IP，15s 后被 wait 循环超时当失败。这里直接看 STA netif。
+ *
+ * @return bool true=STA netif link up 且有非 0 IPv4
+ */
+static bool axk_wifi_sta_netif_has_ip(void)
+{
+    struct netif *sta = wifi_mgmr_netif_get(MGMR_VIF_STA);
+
+    if ((sta == NULL) || (netif_is_up(sta) == 0U) || (netif_is_link_up(sta) == 0U)) {
+        return false;
+    }
+    return !ip4_addr_isany_val(*netif_ip4_addr(sta));
+}
+
+/**
  * @brief WiFi 事件处理
  *
  * @param[in] ev  事件
@@ -399,28 +457,9 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             AXK_LOGI("[wifi] AP client leave");
             break;
 
-        case CODE_WIFI_ON_GOT_IP: {
-            int rssi = 0;
-            uint8_t ch = 0U;
-
-            s_axk_wifi_ip = true;
-            s_axk_wifi_connecting = false;
-            s_axk_wifi_error = false;
-            (void)wifi_mgmr_sta_rssi_get(&rssi);
-            (void)wifi_mgmr_sta_channel_get(&ch);
-            AXK_LOGI("[wifi] GOT IP, rssi=%d dBm ch=%u", rssi, (unsigned)ch);
-            if (s_axk_wifi_prov_state != AXK_WIFI_PROV_IDLE) {
-                s_axk_wifi_prov_state = AXK_WIFI_PROV_OK;
-            }
-            /* 拿到 IP 才算连接成功 → 交给任务上下文把 SSID/密码/频率写 Flash（下次 quickconnect） */
-            s_axk_wifi_got_freq = (ch <= 14U) ? (uint16_t)(2407U + 5U * ch) : (uint16_t)(5000U + 5U * ch);
-            s_axk_wifi_save_pending = true;
-#if AXK_WIFI_PS_ENABLE
-            /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS */
-            s_axk_wifi_ps_wanted = true;
-#endif
+        case CODE_WIFI_ON_GOT_IP:
+            axk_wifi_mark_got_ip("event");
             break;
-        }
 
         case CODE_WIFI_ON_DISCONNECT: {
             bool expected = false;
