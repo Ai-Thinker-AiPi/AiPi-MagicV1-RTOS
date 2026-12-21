@@ -31,6 +31,7 @@
 #include "axk_wifi.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
+#include "axk_orient.h"
 
 #include "bflb_mtimer.h"
 #include "axk_ddcp_app.h"
@@ -3269,9 +3270,1258 @@ static void axk_home_rgb_create(lv_obj_t *s)
     axk_home_rgb_update_ui();
 }
 
+/* =====================================================================
+ * 系统设置页（s_set）—— 设计稿 AiPi系统设置_预览.html（480→460 ×0.9583）
+ * 入口：主页上滑（与左滑切页同一套起手阈值/跟手/350ms ease-in-out 动画）。
+ *   ST1 设置主页 → ST2 系统信息 / ST3 关于 AiPi / ST4 休眠设置
+ *   ST3「检查更新」→ 更新视图从中心放大切入（s_upd_root）→ U1 检查中 → U2/U3/U5 → U4 更新中
+ * 页面容器初始在下方 y=460 且隐藏；上滑时从下方滑入。
+ * =================================================================== */
+typedef enum {
+    AXK_SET_P_MAIN = 0,     /* ST1 设置主页 */
+    AXK_SET_P_INFO,         /* ST2 系统信息 */
+    AXK_SET_P_ABOUT,        /* ST3 关于 AiPi */
+    AXK_SET_P_SLEEP,        /* ST4 休眠设置 */
+    AXK_SET_P_NUM
+} axk_set_page_t;
+
+/* 系统更新 U1..U5（s_upd_root 的子页） */
+typedef enum {
+    AXK_SET_U_CHECK = 0,    /* U1 检查中 */
+    AXK_SET_U_LATEST,       /* U2 已是最新版本 */
+    AXK_SET_U_FOUND,        /* U3 发现新版本 */
+    AXK_SET_U_DOWN,         /* U4 更新中 */
+    AXK_SET_U_FAIL,         /* U5 检查失败 */
+    AXK_SET_U_NUM
+} axk_set_upd_t;
+
+#define AXK_SET_COL_BG       0x050607U
+#define AXK_SET_COL_BD       0x20252DU
+#define AXK_SET_COL_CARD     0x0A0D11U
+#define AXK_SET_COL_CARDBD   0x1B222CU
+#define AXK_SET_COL_TEXT     0xEEF1F5U
+#define AXK_SET_COL_DIM      0x8A929EU
+#define AXK_SET_COL_VAL      0xE9EDF2U
+#define AXK_SET_COL_ACCENT   0x4AA3FFU
+#define AXK_SET_COL_BLUE     0x1F8BFFU
+#define AXK_SET_COL_LTBLUE   0x6CB1FFU
+/** @brief 切页起手阈值：与左滑（AXK_RGB_SWIPE_START）一致 */
+#define AXK_SET_SWIPE_START  24
+#define AXK_SET_ANIM_MS      350U
+/** @brief 字体/图标（生成物在 axk_set_font_*.c / axk_set_icons.c） */
+extern const lv_font_t axk_set_font_title23;
+extern const lv_font_t axk_set_font_item19;
+extern const lv_font_t axk_set_font_bold15;
+extern const lv_font_t axk_set_font_bold21;
+extern const lv_font_t axk_set_font_bold25;
+extern const lv_font_t axk_set_font_bold17;
+extern const lv_font_t axk_set_font_body14;
+extern const lv_font_t axk_set_font_body15;
+extern const lv_font_t axk_set_font_small13;
+extern const lv_font_t axk_set_font_num38;
+extern const lv_font_t axk_set_font_num54;
+extern const lv_image_dsc_t axk_set_icon_back;
+extern const lv_image_dsc_t axk_set_icon_chev;
+extern const lv_image_dsc_t axk_set_icon_chip;
+extern const lv_image_dsc_t axk_set_icon_rotate;
+extern const lv_image_dsc_t axk_set_icon_moon;
+extern const lv_image_dsc_t axk_set_icon_info;
+extern const lv_image_dsc_t axk_set_icon_refresh;
+extern const lv_image_dsc_t axk_set_icon_check;
+extern const lv_image_dsc_t axk_set_icon_check14;
+extern const lv_image_dsc_t axk_set_icon_warn;
+extern const lv_image_dsc_t axk_set_icon_warnsm;
+extern const lv_image_dsc_t axk_set_icon_logo;
+extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
+
+/* 系统更新的「最新版本」清单（暂无在线更新后端：用内置清单；接入真实服务时替换本段） */
+#define AXK_SET_REL_VERSION   "v1.5.0"
+#define AXK_SET_REL_SIZE      "12.4 MB"
+#define AXK_SET_REL_DATE      "2026-12-20"
+/** @brief 显示用的当前版本（"v" + axk_sys_version()） */
+#define AXK_SET_CUR_VER       "v0.1.0-dev"
+/** @brief U1 检查时长 / U4 下载演示时长（ms） */
+#define AXK_SET_UP_CHECK_MS   1800U
+#define AXK_SET_UP_DOWN_MS    8000U
+/** @brief 休眠时长档位（分钟）；0xFF = 永不 */
+static const uint16_t s_set_sleep_min[5] = {1U, 5U, 10U, 30U, 0xFFU};
+static const char *const s_set_sleep_txt[5] = {"1 分钟", "5 分钟", "10 分钟", "30 分钟", "永不"};
+
+static lv_obj_t *s_set;                 /* 460x460 设置页面容器（初始 y=460 隐藏） */
+static lv_obj_t *s_set_pg[AXK_SET_P_NUM];
+static uint8_t s_set_open;
+static uint8_t s_set_closing;
+static uint8_t s_set_animating;         /* 开合平移动画进行中 */
+static uint8_t s_set_cur = AXK_SET_P_MAIN;
+static uint8_t s_set_drag;              /* 主页上滑候选 */
+static uint8_t s_set_drag_shown;        /* 设置页已随手指滑入 */
+static int32_t s_set_drag_start_x;
+static int32_t s_set_drag_start_y;
+static int32_t s_set_drag_dy;
+static uint8_t s_set_close_drag;        /* 设置主页下滑/上滑关闭候选 */
+static uint8_t s_set_close_shown;
+static int32_t s_set_close_start_x;
+static int32_t s_set_close_start_y;
+static int32_t s_set_close_dy;
+
+/* 系统更新视图（中心缩放容器，挂在 s_set 下） */
+static lv_obj_t *s_upd_root;
+static lv_obj_t *s_upd_pg[AXK_SET_U_NUM];
+static uint8_t s_upd_active;
+static uint8_t s_upd_animating;
+static uint8_t s_upd_page = AXK_SET_U_CHECK;
+static uint32_t s_upd_t0;
+static uint32_t s_upd_pct;
+static uint8_t s_upd_done;
+
+/* ST1 / ST4 控件 */
+static lv_obj_t *s_set_sw_rot;
+static lv_obj_t *s_set_sw_rot_knob;
+static lv_obj_t *s_set_sw_sled;
+static lv_obj_t *s_set_sw_sled_knob;
+static lv_obj_t *s_set_sleep_val;       /* ST1 休眠设置右侧值 */
+static lv_obj_t *s_set_about_val;       /* ST1 关于 AiPi 右侧版本 */
+static lv_obj_t *s_set_rot_val;         /* 保留 */
+static lv_obj_t *s_sl_row[5];
+static lv_obj_t *s_sl_txt[5];
+static lv_obj_t *s_sl_radio[5];
+static lv_obj_t *s_sl_check[5];
+static lv_obj_t *s_info_scroll;
+static lv_obj_t *s_about_card_ver;
+static lv_obj_t *s_about_chip_lbl;
+static uint8_t s_sl_sel = 1U;           /* 0..4 → 1/5/10/30 分钟、永不（默认 5 分钟） */
+static uint8_t s_set_sled_on = 1U;      /* 休眠时关闭氛围灯（默认开） */
+
+/* ST2 系统信息动态值 */
+static lv_obj_t *s_info_val[8];
+static char s_info_cache[8][40];
+
+/* ST3 / 更新页文字 */
+static lv_obj_t *s_about_ver_chip;
+static lv_obj_t *s_about_ver_row;
+static lv_obj_t *s_upd_big;             /* U1 正在检查更新… */
+static lv_obj_t *s_upd_small;           /* U1 当前版本 */
+static lv_obj_t *s_upd_latest_sub;      /* U2 当前版本… */
+static lv_obj_t *s_upd_flow;            /* U4 版本迁移 */
+static lv_obj_t *s_upd_pct_lbl;
+static lv_obj_t *s_upd_status;
+static lv_obj_t *s_upd_fill;
+static lv_obj_t *s_upd_bm_l;
+static lv_obj_t *s_upd_bm_r;
+static lv_obj_t *s_upd_fail_sub;
+static lv_obj_t *s_upd_spinner;
+static lv_timer_t *s_set_info_timer;
+static lv_timer_t *s_set_upd_timer;
+
+static void axk_set_show_page(uint8_t p);
+static void axk_set_sw_rot_set(uint8_t on);
+static void axk_set_sleep_apply(uint8_t sel);
+static void axk_set_sled_set(uint8_t on);
+static void axk_set_upd_show(uint8_t idx);
+static void axk_set_update_enter(void);
+static void axk_set_update_leave(void);
+static void axk_set_refresh_about(void);
+static void axk_set_info_refresh(void);
+
+/* ---------------- 小工具 ---------------- */
+
+/** @brief 顶部居中标签（宽度 = 页面 460，文字自动水平居中） */
+static lv_obj_t *axk_set_center_label(lv_obj_t *parent, const char *text, uint32_t color,
+                                      const lv_font_t *font, int32_t top)
+{
+    lv_obj_t *l = axk_home_label(parent, text, color, font, 0, top);
+
+    lv_obj_set_width(l, 460);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    return l;
+}
+
+/** @brief 返回圆钮 (13,8) 42x42 + 页面标题 (67,14) 23px Bold */
+static lv_obj_t *axk_set_back(lv_obj_t *page, const char *title, lv_event_cb_t cb)
+{
+    lv_obj_t *b = axk_home_box(page, 13, 8, 42, 42, LV_RADIUS_CIRCLE, 0x0D1014U, LV_OPA_COVER,
+                               0x2B313AU, LV_OPA_COVER, 1);
+    lv_obj_t *ic = axk_home_pic(b, &axk_set_icon_back, (42 - 19) / 2, (42 - 19) / 2);
+    (void)ic;
+
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    axk_home_press_feedback(b, 0x151A21U, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    if (title != NULL) {
+        (void)axk_home_label(page, title, 0xFFFFFFU, &axk_set_font_title23, 67, 14);
+    }
+    return b;
+}
+
+/** @brief 页面底部蓝色短条（56×5，居中，提示上滑切页） */
+static void axk_set_edge(lv_obj_t *page)
+{
+    (void)axk_home_box(page, 202, 450, 56, 5, 3, AXK_SET_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+}
+
+/** @brief 开关视觉（58×33，钮 27）：on=蓝渐变+白钮右移；off=#252B33+灰钮 */
+static void axk_set_sw_paint(lv_obj_t *sw, lv_obj_t *knob, uint8_t on)
+{
+    lv_obj_set_style_bg_color(sw, lv_color_hex(on ? 0x1F8BFFU : 0x252B33U), 0);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_grad_color(sw, lv_color_hex(0x4AA8FFU), 0);
+    lv_obj_set_style_bg_grad_dir(sw, on ? LV_GRAD_DIR_VER : LV_GRAD_DIR_NONE, 0);
+    lv_obj_set_style_bg_color(knob, lv_color_hex(on ? 0xFFFFFFU : 0x9AA2AEU), 0);
+    lv_obj_set_pos(knob, on ? 28 : 3, 3);
+}
+
+/** @brief 造一个开关并返回 track（knob 放外部：调用方需要保存两个句柄） */
+static lv_obj_t *axk_set_sw(lv_obj_t *parent, int32_t x, int32_t y, lv_obj_t **knob_out)
+{
+    lv_obj_t *sw = axk_home_box(parent, x, y, 58, 33, LV_RADIUS_CIRCLE, 0x252B33U, LV_OPA_COVER,
+                                0, LV_OPA_TRANSP, 0);
+    lv_obj_t *kn = axk_home_box(sw, 3, 3, 27, 27, LV_RADIUS_CIRCLE, 0x9AA2AEU, LV_OPA_COVER,
+                                0, LV_OPA_TRANSP, 0);
+
+    axk_set_sw_paint(sw, kn, 0);
+    if (knob_out != NULL) {
+        *knob_out = kn;
+    }
+    return sw;
+}
+
+/** @brief 从主页上滑呼出前/切到设置页时刷新数据 */
+static void axk_set_refresh_all(void)
+{
+    /* 屏幕旋转开关：读当前实际角度（180°=开） */
+   axk_set_sw_rot_set((axk_orient_get_angle() == 180U) ? 1U : 0U);
+    axk_set_sleep_apply(s_sl_sel);
+    axk_set_sled_set(s_set_sled_on);
+    axk_set_refresh_about();
+    axk_set_info_refresh();
+}
+
+/* ---------------- ST1 设置主页 ---------------- */
+static uint8_t s_set_rot_on;
+
+static void axk_set_item_cb(lv_event_t *e)
+{
+    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
+
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    switch (idx) {
+    case 0U:
+        axk_set_show_page(AXK_SET_P_INFO);
+        break;
+    case 1U: {
+        uint8_t on = (s_set_rot_on != 0U) ? 0U : 1U;
+
+        axk_orient_set_auto(0U);
+        (void)axk_orient_set_angle((on != 0U) ? 180U : 0U);
+        s_set_rot_on = on;
+        axk_set_sw_paint(s_set_sw_rot, s_set_sw_rot_knob, on);
+        AXK_LOGI("[ui] set rotate -> %u deg (auto off)", (unsigned)(on ? 180U : 0U));
+        break;
+    }
+    case 2U:
+        axk_set_show_page(AXK_SET_P_SLEEP);
+        break;
+    case 3U:
+        axk_set_show_page(AXK_SET_P_ABOUT);
+        break;
+    default:
+        break;
+    }
+}
+
+static void axk_set_sw_rot_set(uint8_t on)
+{
+    s_set_rot_on = (on != 0U) ? 1U : 0U;
+    axk_set_sw_paint(s_set_sw_rot, s_set_sw_rot_knob, s_set_rot_on);
+}
+
+static void axk_set_page_main_create(lv_obj_t *pg)
+{
+    static const char *const names[4] = {"系统信息", "屏幕旋转", "休眠设置", "关于 AiPi"};
+    const lv_image_dsc_t *const icons[4] = {&axk_set_icon_chip, &axk_set_icon_rotate,
+                                            &axk_set_icon_moon, &axk_set_icon_info};
+    int32_t i;
+    const int32_t top = 58;
+    const int32_t ih = 84;
+    const int32_t gap = 10;
+
+    (void)axk_home_label(pg, "设置", 0xFFFFFFU, &axk_set_font_title23, 19, 12);
+
+    for (i = 0; i < 4; i++) {
+        int32_t y = top + i * (ih + gap);
+        lv_obj_t *it = axk_home_box(pg, 12, y, 436, ih, 19, AXK_SET_COL_CARD, LV_OPA_COVER,
+                                    AXK_SET_COL_CARDBD, LV_OPA_COVER, 1);
+
+        (void)axk_home_pic(it, icons[i], 15, (ih - 33) / 2);
+        {
+            lv_obj_t *t = axk_home_label(it, names[i], AXK_SET_COL_TEXT, &axk_set_font_item19, 61, 0);
+
+            lv_obj_align(t, LV_ALIGN_LEFT_MID, 61, 0);
+        }
+        lv_obj_add_flag(it, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(it, axk_set_item_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        axk_home_press_feedback(it, 0x10161DU, 0x243245U);
+
+        if (i == 1) {
+            /* 屏幕旋转：只放 58×33 开关（无箭头/无子页） */
+            s_set_sw_rot = axk_set_sw(it, 436 - 13 - 58, (ih - 33) / 2, &s_set_sw_rot_knob);
+        } else {
+            lv_obj_t *chev = axk_home_pic(it, &axk_set_icon_chev, 436 - 13 - 21, (ih - 17) / 2);
+
+            (void)chev;
+            if (i == 2) {
+                s_set_sleep_val = axk_home_label(it, s_set_sleep_txt[s_sl_sel], AXK_SET_COL_DIM,
+                                                  &axk_set_font_body15, 0, 0);
+                lv_obj_align(s_set_sleep_val, LV_ALIGN_RIGHT_MID, -40, 0);
+            } else if (i == 3) {
+                s_set_about_val = axk_home_label(it, AXK_SET_CUR_VER, AXK_SET_COL_DIM,
+                                                  &axk_set_font_body15, 0, 0);
+                lv_obj_align(s_set_about_val, LV_ALIGN_RIGHT_MID, -40, 0);
+            }
+        }
+    }
+    axk_set_edge(pg);
+}
+
+/* ---------------- ST2 系统信息（可上下滚动） ---------------- */
+static void axk_set_back_cb(lv_event_t *e);
+
+static void axk_set_info_row(lv_obj_t *card, int32_t slot, const char *key, int32_t row,
+                             int32_t cardh, uint8_t divider)
+{
+    lv_obj_t *k = axk_home_label(card, key, AXK_SET_COL_DIM, &axk_set_font_body15, 0, 0);
+    lv_obj_t *v = axk_home_label(card, "--", AXK_SET_COL_VAL, &axk_set_font_body15, 0, 0);
+    int32_t cy = 4 + row * 46 + 23 - cardh / 2;
+
+    lv_obj_align(k, LV_ALIGN_LEFT_MID, 15, cy);
+    lv_obj_align(v, LV_ALIGN_RIGHT_MID, -15, cy);
+    s_info_val[slot] = v;
+    s_info_cache[slot][0] = '\0';
+    if (divider != 0U) {
+        (void)axk_home_box(card, 15, 4 + row * 46 + 45, 430 - 2 - 30, 1, 0, 0xFFFFFFU, 14, 0,
+                           LV_OPA_TRANSP, 0);
+    }
+}
+
+static void axk_set_page_info_create(lv_obj_t *pg)
+{
+    lv_obj_t *sc;
+    lv_obj_t *sec;
+    lv_obj_t *card;
+    const int32_t cw = 430;
+    const int32_t ch = 4 + 4 * 46 + 4;
+
+    (void)axk_set_back(pg, "系统信息", axk_set_back_cb);
+    sc = lv_obj_create(pg);
+    lv_obj_remove_flag(sc, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_set_pos(sc, 0, 58);
+    lv_obj_set_size(sc, 460, 460 - 58 - 42);
+    lv_obj_set_style_bg_opa(sc, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(sc, 0, 0);
+    lv_obj_set_style_pad_left(sc, 15, 0);
+    lv_obj_set_style_pad_right(sc, 15, 0);
+    lv_obj_set_style_pad_top(sc, 0, 0);
+    lv_obj_set_style_pad_bottom(sc, 12, 0);
+    lv_obj_set_style_pad_row(sc, 0, 0);
+    lv_obj_set_style_radius(sc, 0, 0);
+    lv_obj_set_style_shadow_width(sc, 0, 0);
+    lv_obj_set_scrollbar_mode(sc, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_dir(sc, LV_DIR_VER);
+    lv_obj_add_flag(sc, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+
+    sec = axk_home_label(sc, "设备", AXK_SET_COL_DIM, &axk_set_font_small13, 4, 0);
+    (void)sec;
+    card = axk_home_box(sc, 0, 22, cw, ch, 19, AXK_SET_COL_CARD, LV_OPA_COVER, AXK_SET_COL_CARDBD,
+                        LV_OPA_COVER, 1);
+    axk_set_info_row(card, 0, "设备名称", 0, ch, 1U);
+    axk_set_info_row(card, 1, "设备型号", 1, ch, 1U);
+    axk_set_info_row(card, 2, "固件版本", 2, ch, 1U);
+    axk_set_info_row(card, 3, "序列号", 3, ch, 0U);
+
+    (void)axk_home_label(sc, "网络与运行", AXK_SET_COL_DIM, &axk_set_font_small13, 4, 228);
+    card = axk_home_box(sc, 0, 250, cw, ch, 19, AXK_SET_COL_CARD, LV_OPA_COVER, AXK_SET_COL_CARDBD,
+                        LV_OPA_COVER, 1);
+    axk_set_info_row(card, 4, "WiFi 名称", 0, ch, 1U);
+    axk_set_info_row(card, 5, "IP 地址", 1, ch, 1U);
+    axk_set_info_row(card, 6, "MAC 地址", 2, ch, 1U);
+    axk_set_info_row(card, 7, "运行时长", 3, ch, 0U);
+
+    axk_set_edge(pg);
+}
+
+/* ---------------- ST4 休眠设置 ---------------- */
+static void axk_set_sl_refresh(void)
+{
+    uint8_t i;
+
+    for (i = 0U; i < 5U; i++) {
+        uint8_t on = (i == s_sl_sel) ? 1U : 0U;
+
+        if (s_sl_txt[i] != NULL) {
+            lv_obj_set_style_text_color(s_sl_txt[i], lv_color_hex(on ? 0xFFFFFFU : 0xCFD4DBU), 0);
+        }
+        if (s_sl_radio[i] != NULL) {
+            lv_obj_set_style_bg_opa(s_sl_radio[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_color(s_sl_radio[i], lv_color_hex(AXK_SET_COL_BLUE), 0);
+            lv_obj_set_style_border_color(s_sl_radio[i], lv_color_hex(on ? AXK_SET_COL_BLUE : 0x3A414CU), 0);
+        }
+        if (s_sl_check[i] != NULL) {
+            if (on) {
+                lv_obj_remove_flag(s_sl_check[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_sl_check[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    }
+    if (s_set_sleep_val != NULL) {
+        lv_label_set_text(s_set_sleep_val, s_set_sleep_txt[s_sl_sel]);
+    }
+}
+
+static void axk_set_sl_cb(lv_event_t *e)
+{
+    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
+
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if (idx < 5U) {
+        s_sl_sel = (uint8_t)idx;
+        axk_set_sl_refresh();
+        /* 自动休眠时长：0=永不；否则为毫秒。同时按比例收紧 DIM/OFF 档位（见 axk_backlight.c） */
+        uint16_t mn = s_set_sleep_min[s_sl_sel];
+
+        (void)axk_backlight_set_sleep_timeout((mn == 0xFFU) ? 0U : (uint32_t)mn * 60000U);
+        AXK_LOGI("[ui] set sleep -> %s", s_set_sleep_txt[s_sl_sel]);
+    }
+}
+
+static void axk_set_sled_refresh(void)
+{
+    if (s_set_sw_sled != NULL) {
+        axk_set_sw_paint(s_set_sw_sled, s_set_sw_sled_knob, s_set_sled_on);
+    }
+}
+
+static void axk_set_sled_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    axk_set_sled_set((s_set_sled_on != 0U) ? 0U : 1U);
+}
+
+static void axk_set_sled_set(uint8_t on)
+{
+    s_set_sled_on = (on != 0U) ? 1U : 0U;
+    axk_set_sled_refresh();
+    axk_backlight_set_sleep_led(s_set_sled_on);
+    AXK_LOGI("[ui] set sleep-led-off -> %s", (s_set_sled_on != 0U) ? "on" : "off");
+}
+
+static void axk_set_sleep_apply(uint8_t sel)
+{
+    if (sel >= 5U) {
+        sel = 1U;
+    }
+    s_sl_sel = sel;
+    axk_set_sl_refresh();
+}
+
+static void axk_set_page_sleep_create(lv_obj_t *pg)
+{
+    lv_obj_t *list;
+    lv_obj_t *tg;
+    uint8_t i;
+
+    (void)axk_set_back(pg, "休眠设置", axk_set_back_cb);
+    (void)axk_home_label(pg, "自动休眠（无操作后）", AXK_SET_COL_DIM, &axk_set_font_small13, 19, 61);
+    list = axk_home_box(pg, 15, 82, 430, 268, 19, AXK_SET_COL_CARD, LV_OPA_COVER, AXK_SET_COL_CARDBD,
+                        LV_OPA_COVER, 1);
+    for (i = 0U; i < 5U; i++) {
+        lv_obj_t *row = axk_home_box(list, 15, 4 + (int32_t)i * 52, 400, 52, 0, 0, LV_OPA_TRANSP,
+                                      0, LV_OPA_TRANSP, 0);
+        lv_obj_t *tx = axk_home_label(row, s_set_sleep_txt[i], 0xCFD4DBU, &axk_set_font_body15, 0, 0);
+
+        lv_obj_align(tx, LV_ALIGN_LEFT_MID, 4, 0);
+        s_sl_txt[i] = tx;
+        s_sl_radio[i] = axk_home_box(row, 400 - 25, (52 - 25) / 2, 25, 25, LV_RADIUS_CIRCLE,
+                                     0x1F8BFFU, LV_OPA_TRANSP, 0x3A414CU, LV_OPA_COVER, 2);
+        s_sl_check[i] = axk_home_pic(s_sl_radio[i], &axk_set_icon_check14, (25 - 14) / 2, (25 - 14) / 2);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, axk_set_sl_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        s_sl_row[i] = row;
+        if (i < 4U) {
+            (void)axk_home_box(list, 15, 4 + (int32_t)i * 52 + 51, 400, 1, 0, 0xFFFFFFU, 14, 0,
+                               LV_OPA_TRANSP, 0);
+        }
+    }
+    tg = axk_home_box(pg, 15, 360, 430, 61, 19, AXK_SET_COL_CARD, LV_OPA_COVER, AXK_SET_COL_CARDBD,
+                      LV_OPA_COVER, 1);
+    {
+        lv_obj_t *tl = axk_home_label(tg, "休眠时关闭氛围灯", AXK_SET_COL_TEXT, &axk_set_font_bold15, 0, 0);
+
+        lv_obj_align(tl, LV_ALIGN_LEFT_MID, 15, 0);
+    }
+    s_set_sw_sled = axk_set_sw(tg, 430 - 15 - 58, (61 - 33) / 2, &s_set_sw_sled_knob);
+    lv_obj_add_flag(tg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tg, axk_set_sled_cb, LV_EVENT_CLICKED, NULL);
+    axk_set_sl_refresh();
+    axk_set_sled_refresh();
+    axk_set_edge(pg);
+}
+
+/* ---------------- ST3 关于 AiPi ---------------- */
+static void axk_set_check_update_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if ((s_upd_active != 0U) || (s_upd_animating != 0U)) {
+        return;
+    }
+    AXK_LOGI("[ui] set about: check update");
+    axk_set_update_enter();
+}
+
+static void axk_set_refresh_about(void)
+{
+    if (s_set_about_val != NULL) {
+        lv_label_set_text(s_set_about_val, AXK_SET_CUR_VER);
+    }
+    if (s_about_card_ver != NULL) {
+        lv_label_set_text(s_about_card_ver, AXK_SET_CUR_VER);
+    }
+    if (s_about_chip_lbl != NULL) {
+        lv_label_set_text(s_about_chip_lbl, "固件 " AXK_SET_CUR_VER);
+    }
+}
+
+static void axk_set_about_row(lv_obj_t *card, int32_t i, const char *key, const char *val,
+                              int32_t cardh, uint8_t divider)
+{
+    int32_t cy = 4 + i * 44 + 22 - cardh / 2;
+    lv_obj_t *k = axk_home_label(card, key, AXK_SET_COL_DIM, &axk_set_font_body14, 0, 0);
+    lv_obj_t *v = axk_home_label(card, val, AXK_SET_COL_VAL, &axk_set_font_body14, 0, 0);
+
+    lv_obj_align(k, LV_ALIGN_LEFT_MID, 15, cy);
+    lv_obj_align(v, LV_ALIGN_RIGHT_MID, -15, cy);
+    if (divider != 0U) {
+        (void)axk_home_box(card, 15, 4 + i * 44 + 43, 430 - 2 - 30, 1, 0, 0xFFFFFFU, 14, 0,
+                           LV_OPA_TRANSP, 0);
+    }
+    if (i == 0) {
+        s_about_card_ver = v;
+        lv_label_set_text(v, AXK_SET_CUR_VER);
+    }
+}
+
+static void axk_set_page_about_create(lv_obj_t *pg)
+{
+    lv_obj_t *card;
+    lv_obj_t *chip;
+    lv_obj_t *btn;
+    const int32_t ch = 4 + 3 * 44 + 4;
+
+    (void)axk_set_back(pg, "关于 AiPi", axk_set_back_cb);
+    (void)axk_home_pic(pg, &axk_set_icon_logo, 134, 61);
+    (void)axk_set_center_label(pg, "小安派", 0xFFFFFFU, &axk_set_font_bold25, 122);
+    (void)axk_set_center_label(pg, "开源硬件 · 桌面智能中枢", AXK_SET_COL_DIM, &axk_set_font_body14, 160);
+
+    chip = axk_home_box(pg, 0, 194, 76, 27, LV_RADIUS_CIRCLE, AXK_SET_COL_BLUE, 31, AXK_SET_COL_BLUE, 87, 1);
+    lv_obj_set_width(chip, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_left(chip, 13, 0);
+    lv_obj_set_style_pad_right(chip, 13, 0);
+    lv_obj_align(chip, LV_ALIGN_TOP_MID, 0, 194);
+    s_about_chip_lbl = axk_home_label(chip, "固件 " AXK_SET_CUR_VER, AXK_SET_COL_LTBLUE, &axk_set_font_small13, 0, 0);
+    lv_obj_center(s_about_chip_lbl);
+
+    card = axk_home_box(pg, 15, 234, 430, ch, 19, AXK_SET_COL_CARD, LV_OPA_COVER, AXK_SET_COL_CARDBD,
+                        LV_OPA_COVER, 1);
+    axk_set_about_row(card, 0, "固件版本", AXK_SET_CUR_VER, ch, 1U);
+    axk_set_about_row(card, 1, "开源协议", "MIT License", ch, 1U);
+    axk_set_about_row(card, 2, "官方网站", "aipi.ai-thinker.com", ch, 0U);
+
+    btn = axk_home_box(pg, 134, 383, 192, 44, 12, AXK_SET_COL_BLUE, 38, AXK_SET_COL_BLUE, 128, 1);
+    (void)axk_home_pic(btn, &axk_set_icon_refresh, 53, (44 - 16) / 2);
+    {
+        lv_obj_t *bl = axk_home_label(btn, "检查更新", 0x5AA9FFU, &axk_set_font_bold15, 0, 0);
+
+        lv_obj_align(bl, LV_ALIGN_LEFT_MID, 78, 0);
+    }
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(btn, axk_set_check_update_cb, LV_EVENT_CLICKED, NULL);
+    axk_home_press_feedback(btn, 0x1A3550U, 0);
+    axk_set_edge(pg);
+}
+
+/* ---------------- 系统更新（U1–U5，均在 s_upd_root 内，460 坐标） ---------------- */
+static void axk_set_upd_btn_cb(lv_event_t *e)
+{
+    uintptr_t a = (uintptr_t)lv_event_get_user_data(e);
+
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if (s_upd_animating != 0U) {
+        return;
+    }
+    switch (a) {
+    case 0U:    /* 完成 / 稍后 / 返回：回到 ST3 关于 */
+        AXK_LOGI("[ui] set update: leave (user)");
+        axk_set_update_leave();
+        break;
+    case 1U:    /* 立即更新 → U4 */
+        AXK_LOGI("[ui] set update: install now (demo progress)");
+        axk_set_upd_show(AXK_SET_U_DOWN);
+        break;
+    case 2U:    /* 取消更新 → U3 */
+        AXK_LOGI("[ui] set update: cancel -> U3");
+        axk_set_upd_show(AXK_SET_U_FOUND);
+        break;
+    case 3U:    /* 重试 → U1 */
+        AXK_LOGI("[ui] set update: retry -> U1");
+        axk_set_upd_show(AXK_SET_U_CHECK);
+        break;
+    default:
+        break;
+    }
+}
+
+static lv_obj_t *axk_set_upd_btn(lv_obj_t *pg, int32_t x, int32_t y, int32_t w, const char *text,
+                                 uint8_t primary, uintptr_t action)
+{
+    lv_obj_t *b = axk_home_box(pg, x, y, w, 44, 12,
+                               primary ? AXK_SET_COL_BLUE : 0x111419U,
+                               primary ? (lv_opa_t)46 : LV_OPA_COVER,
+                               primary ? AXK_SET_COL_BLUE : 0x2B313AU,
+                               primary ? (lv_opa_t)140 : LV_OPA_COVER, 1);
+    lv_obj_t *l = axk_home_label(b, text, primary ? AXK_SET_COL_LTBLUE : 0xE9EDF2U,
+                                 &axk_set_font_bold15, 0, 0);
+
+    lv_obj_center(l);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(b, axk_set_upd_btn_cb, LV_EVENT_CLICKED, (void *)action);
+    axk_home_press_feedback(b, primary ? 0x1A3550U : 0x1B2129U, 0);
+    return b;
+}
+
+/** @brief U2/U5 的大圆图标：86→82，位置 (189,90) */
+static void axk_set_upd_big_icon(lv_obj_t *pg, uint32_t bg, lv_opa_t bg_opa, uint32_t bd, lv_opa_t bd_opa,
+                                 const lv_image_dsc_t *icon)
+{
+    lv_obj_t *o = axk_home_box(pg, 189, 90, 82, 82, LV_RADIUS_CIRCLE, bg, bg_opa, bd, bd_opa, 1);
+
+    (void)axk_home_pic(o, icon, (82 - 38) / 2, (82 - 38) / 2);
+}
+
+static void axk_set_upd_create(lv_obj_t *parent)
+{
+    lv_obj_t *u1;
+    lv_obj_t *u2;
+    lv_obj_t *u3;
+    lv_obj_t *u4;
+    lv_obj_t *u5;
+    uint8_t i;
+
+    s_upd_root = axk_home_box(parent, 0, 0, 460, 460, 13, AXK_SET_COL_BG, LV_OPA_COVER,
+                              AXK_SET_COL_BD, LV_OPA_COVER, 1);
+    lv_obj_add_flag(s_upd_root, LV_OBJ_FLAG_HIDDEN);
+
+    for (i = 0U; i < AXK_SET_U_NUM; i++) {
+        s_upd_pg[i] = axk_home_box(s_upd_root, 0, 0, 460, 460, 0, 0, LV_OPA_TRANSP, 0,
+                                   LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(s_upd_pg[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    u1 = s_upd_pg[AXK_SET_U_CHECK];
+    u2 = s_upd_pg[AXK_SET_U_LATEST];
+    u3 = s_upd_pg[AXK_SET_U_FOUND];
+    u4 = s_upd_pg[AXK_SET_U_DOWN];
+    u5 = s_upd_pg[AXK_SET_U_FAIL];
+
+    /* U1 检查中 */
+    (void)axk_set_back(u1, "系统更新", axk_set_back_cb);
+    s_upd_spinner = lv_spinner_create(u1);
+    lv_obj_set_size(s_upd_spinner, 56, 56);
+    lv_obj_set_pos(s_upd_spinner, 202, 140);
+    lv_obj_set_style_arc_width(s_upd_spinner, 4, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_upd_spinner, lv_color_hex(0x1A2330U), LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(s_upd_spinner, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_upd_spinner, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_upd_spinner, lv_color_hex(0x3F9BFFU), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(s_upd_spinner, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_spinner_set_anim_params(s_upd_spinner, 900, 240);
+    s_upd_big = axk_set_center_label(u1, "正在检查更新…", 0xFFFFFFU, &axk_set_font_bold21, 222);
+    s_upd_small = axk_set_center_label(u1, "当前版本 " AXK_SET_CUR_VER, AXK_SET_COL_DIM,
+                                       &axk_set_font_body14, 257);
+    axk_set_edge(u1);
+
+    /* U2 已是最新版本 */
+    (void)axk_set_back(u2, "系统更新", axk_set_back_cb);
+    axk_set_upd_big_icon(u2, AXK_SET_COL_BLUE, 31, AXK_SET_COL_BLUE, 97, &axk_set_icon_check);
+    (void)axk_set_center_label(u2, "已是最新版本", 0xFFFFFFU, &axk_set_font_title23, 197);
+    s_upd_latest_sub = axk_set_center_label(u2, "当前版本 " AXK_SET_CUR_VER " · 暂无可用更新",
+                                             AXK_SET_COL_DIM, &axk_set_font_body14, 234);
+    (void)axk_set_upd_btn(u2, 134, 374, 192, "完成", 1U, 0U);
+    axk_set_edge(u2);
+
+    /* U3 发现新版本 */
+    (void)axk_set_back(u3, "系统更新", axk_set_back_cb);
+    {
+        lv_obj_t *chip = axk_home_box(u3, 0, 63, 90, 27, LV_RADIUS_CIRCLE, AXK_SET_COL_BLUE, 31,
+                                      AXK_SET_COL_BLUE, 87, 1);
+        lv_obj_t *cl = axk_home_label(chip, "发现新版本", AXK_SET_COL_LTBLUE, &axk_set_font_small13, 0, 0);
+
+        lv_obj_set_width(chip, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_left(chip, 13, 0);
+        lv_obj_set_style_pad_right(chip, 13, 0);
+        lv_obj_align(chip, LV_ALIGN_TOP_MID, 0, 63);
+        lv_obj_center(cl);
+    }
+    (void)axk_set_center_label(u3, AXK_SET_REL_VERSION, 0xFFFFFFU, &axk_set_font_num38, 94);
+    (void)axk_set_center_label(u3, "更新包 12.4 MB · 2026-12-20 发布 · 当前 " AXK_SET_CUR_VER,
+                               AXK_SET_COL_DIM, &axk_set_font_small13, 142);
+    {
+        lv_obj_t *notes = axk_home_box(u3, 15, 176, 430, 126, 19, AXK_SET_COL_CARD, LV_OPA_COVER,
+                                       AXK_SET_COL_CARDBD, LV_OPA_COVER, 1);
+        static const char *const nt[3] = {
+            "新增 氛围灯 HSV 调色板与亮度竖条",
+            "优化 设置页字号与滑动体验",
+            "修复 WiFi 断开后状态不同步问题"
+        };
+        uint8_t k;
+
+        (void)axk_home_label(notes, "更新内容", AXK_SET_COL_DIM, &axk_set_font_small13, 15, 13);
+        for (k = 0U; k < 3U; k++) {
+            int32_t yy = 37 + (int32_t)k * 28;
+
+            (void)axk_home_box(notes, 15, yy + 7, 6, 6, 3, AXK_SET_COL_ACCENT, LV_OPA_COVER, 0,
+                               LV_OPA_TRANSP, 0);
+            (void)axk_home_label(notes, nt[k], 0xE6EAF0U, &axk_set_font_body14, 30, yy);
+        }
+    }
+    (void)axk_set_center_label(u3, "更新期间请保持通电与联网", 0x7D8590U, &axk_set_font_small13, 316);
+    (void)axk_set_upd_btn(u3, 15, 374, 210, "稍后", 0U, 0U);
+    (void)axk_set_upd_btn(u3, 235, 374, 210, "立即更新", 1U, 1U);
+    axk_set_edge(u3);
+
+    /* U4 更新中（无返回按钮） */
+    (void)axk_home_label(u4, "系统更新", 0xFFFFFFU, &axk_set_font_title23, 19, 12);
+    s_upd_flow = axk_set_center_label(u4, AXK_SET_CUR_VER "  →  " AXK_SET_REL_VERSION, AXK_SET_COL_DIM,
+                                      &axk_set_font_body15, 82);
+    (void)s_upd_flow;
+    s_upd_pct_lbl = axk_set_center_label(u4, "0%", 0xFFFFFFU, &axk_set_font_num54, 106);
+    s_upd_status = axk_set_center_label(u4, "正在下载更新包…", 0xEEF1F5U, &axk_set_font_bold17, 178);
+    {
+        lv_obj_t *bar = axk_home_box(u4, 31, 217, 398, 21, 10, 0x1A212BU, LV_OPA_COVER, 0,
+                                     LV_OPA_TRANSP, 0);
+
+        s_upd_fill = axk_home_box(bar, 0, 0, 0, 21, 10, 0x1F8BFFU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_grad_color(s_upd_fill, lv_color_hex(0x5BB6FFU), 0);
+        lv_obj_set_style_bg_grad_dir(s_upd_fill, LV_GRAD_DIR_VER, 0);
+    }
+    s_upd_bm_l = axk_home_label(u4, "0.0 MB / 12.4 MB", AXK_SET_COL_DIM, &axk_set_font_small13, 31, 247);
+    s_upd_bm_r = axk_home_label(u4, "剩余约 8 秒", AXK_SET_COL_DIM, &axk_set_font_small13, 0, 247);
+
+    lv_obj_align(s_upd_bm_r, LV_ALIGN_TOP_RIGHT, -31, 247);
+    {
+        lv_obj_t *wb = axk_home_box(u4, 19, 286, 422, 42, 15, 0xFFB020U, 20, 0xFFB020U, 71, 1);
+
+        (void)axk_home_pic(wb, &axk_set_icon_warnsm, 14, (42 - 17) / 2);
+        {
+            lv_obj_t *wl = axk_home_label(wb, "更新期间请勿断电或关闭屏幕，完成后自动重启", 0xFFB020U,
+                                          &axk_set_font_small13, 0, 0);
+
+            lv_obj_align(wl, LV_ALIGN_LEFT_MID, 41, 0);
+        }
+    }
+    (void)axk_set_upd_btn(u4, 144, 383, 172, "取消更新", 0U, 2U);
+    axk_set_edge(u4);
+
+    /* U5 检查失败 */
+    (void)axk_set_back(u5, "系统更新", axk_set_back_cb);
+    axk_set_upd_big_icon(u5, 0xFFB020U, 26, 0xFFB020U, 107, &axk_set_icon_warn);
+    (void)axk_set_center_label(u5, "检查失败", 0xFFFFFFU, &axk_set_font_title23, 197);
+    s_upd_fail_sub = axk_set_center_label(u5, "无法连接更新服务器\n请检查网络后重试", AXK_SET_COL_DIM,
+                                          &axk_set_font_body14, 234);
+    (void)s_upd_fail_sub;
+    (void)axk_set_upd_btn(u5, 15, 374, 210, "返回", 0U, 0U);
+    (void)axk_set_upd_btn(u5, 235, 374, 210, "重试", 1U, 3U);
+    axk_set_edge(u5);
+}
+
+static void axk_set_upd_progress_set(uint32_t pct)
+{
+    char buf[48];
+    uint32_t dl;
+
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    s_upd_pct = pct;
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
+    lv_label_set_text(s_upd_pct_lbl, buf);
+    lv_obj_set_width(s_upd_fill, (398 * (int32_t)pct) / 100);
+    dl = (124U * pct + 50U) / 100U;                 /* 0.1 MB 单位 */
+    snprintf(buf, sizeof(buf), "%u.%u MB / 12.4 MB", (unsigned)(dl / 10U), (unsigned)(dl % 10U));
+    lv_label_set_text(s_upd_bm_l, buf);
+    {
+        uint32_t left_s = ((AXK_SET_UP_DOWN_MS - (s_upd_t0 == 0U ? 0U : (uint32_t)(lv_tick_elaps(s_upd_t0) < AXK_SET_UP_DOWN_MS ? lv_tick_elaps(s_upd_t0) : AXK_SET_UP_DOWN_MS))) + 999U) / 1000U;
+
+        snprintf(buf, sizeof(buf), "剩余约 %u 秒", (unsigned)left_s);
+        lv_label_set_text(s_upd_bm_r, buf);
+    }
+}
+
+static void axk_set_upd_show(uint8_t idx)
+{
+    uint8_t i;
+
+    if (idx >= AXK_SET_U_NUM) {
+        return;
+    }
+    for (i = 0U; i < AXK_SET_U_NUM; i++) {
+        if (i == idx) {
+            lv_obj_remove_flag(s_upd_pg[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_upd_pg[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    s_upd_page = idx;
+    s_upd_done = 0U;
+    if (idx == AXK_SET_U_DOWN) {
+        s_upd_t0 = lv_tick_get();
+        s_upd_pct = 0xFFFFFFFFU;      /* 强制刷新 */
+        s_upd_pct = 0U;
+        lv_label_set_text(s_upd_status, "正在下载更新包…");
+        axk_set_upd_progress_set(0U);
+    } else if (idx == AXK_SET_U_CHECK) {
+        s_upd_t0 = lv_tick_get();
+    }
+    AXK_LOGI("[ui] set update page -> %s",
+             (idx == AXK_SET_U_CHECK) ? "U1 checking" :
+             (idx == AXK_SET_U_LATEST) ? "U2 latest" :
+             (idx == AXK_SET_U_FOUND) ? "U3 found" :
+             (idx == AXK_SET_U_DOWN) ? "U4 downloading" : "U5 failed");
+}
+
+static void axk_set_upd_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if ((s_upd_active == 0U) || (s_upd_animating != 0U)) {
+        return;
+    }
+    if (s_upd_page == AXK_SET_U_CHECK) {
+        if (lv_tick_elaps(s_upd_t0) >= AXK_SET_UP_CHECK_MS) {
+            bool conn = false;
+
+            axk_wifi_get_status(&conn, NULL, NULL);
+            if (conn) {
+                AXK_LOGI("[ui] set update: check -> new version %s available", AXK_SET_REL_VERSION);
+                axk_set_upd_show(AXK_SET_U_FOUND);
+            } else {
+                AXK_LOGI("[ui] set update: check failed (no wifi)");
+                axk_set_upd_show(AXK_SET_U_FAIL);
+            }
+        }
+    } else if ((s_upd_page == AXK_SET_U_DOWN) && (s_upd_done == 0U)) {
+        uint32_t el = lv_tick_elaps(s_upd_t0);
+        uint32_t pct = (el >= AXK_SET_UP_DOWN_MS) ? 100U : (el * 100U) / AXK_SET_UP_DOWN_MS;
+
+        if (pct != s_upd_pct) {
+            axk_set_upd_progress_set(pct);
+        }
+        if (pct >= 100U) {
+            s_upd_done = 1U;
+            lv_label_set_text(s_upd_status, "更新完成，请重启设备");
+            AXK_LOGI("[ui] set update: demo progress 100%%（无真实下载源，未刷机）");
+        }
+    }
+}
+
+/* ---------------- 「检查更新」中心放大切入（快照 + lv_image 缩放，不走 transform 层） ----------------
+ * 说明：LVGL 的 style transform_scale 会把整棵子树画进 ARGB8888 变换层（460×460×4 ≈ 884 KB），
+ * 本机 LVGL 堆容不下（实测 free≈476 KB）会挂死。这里改为：把 U1 页快照成 RGB565 的 lv_image
+ * （lv_image 的 scale 是直接绘制缩放，不建层），从中心 0.39× 放大到 1× 300 ms，完成后释放快照。 */
+static lv_obj_t *s_upd_zoom_img;
+static lv_draw_buf_t *s_upd_zoom_snap;
+
+static void axk_set_upd_scale_exec(void *var, int32_t v)
+{
+    lv_image_set_scale((lv_obj_t *)var, (uint32_t)v);
+}
+
+static void axk_set_upd_zoom_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_upd_zoom_img != NULL) {
+        lv_obj_delete(s_upd_zoom_img);
+        s_upd_zoom_img = NULL;
+    }
+    if (s_upd_zoom_snap != NULL) {
+        lv_draw_buf_destroy(s_upd_zoom_snap);
+        s_upd_zoom_snap = NULL;
+    }
+    if (s_upd_root != NULL) {
+        lv_obj_remove_flag(s_upd_root, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_upd_root);
+    }
+    s_upd_animating = 0U;
+    s_upd_t0 = lv_tick_get();
+    AXK_LOGI("[ui] set update zoom-in done");
+}
+
+static void axk_set_update_enter(void)
+{
+    lv_anim_t a;
+
+    if ((s_upd_active != 0U) || (s_upd_animating != 0U) || (s_upd_root == NULL)) {
+        return;
+    }
+    s_upd_active = 1U;
+    s_upd_animating = 1U;
+    {
+        uint8_t i;
+
+        for (i = 0U; i < AXK_SET_P_NUM; i++) {
+            lv_obj_add_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    lv_obj_set_style_opa(s_upd_root, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_upd_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_upd_root);
+    axk_set_upd_show(AXK_SET_U_CHECK);
+    lv_obj_update_layout(s_upd_root);
+    s_upd_zoom_snap = lv_snapshot_take(s_upd_root, LV_COLOR_FORMAT_RGB565);
+    if (s_upd_zoom_snap == NULL) {
+        s_upd_animating = 0U;
+        s_upd_t0 = lv_tick_get();
+        AXK_LOGI("[ui] set update enter (snapshot unavailable: direct show)");
+        return;
+    }
+    lv_obj_add_flag(s_upd_root, LV_OBJ_FLAG_HIDDEN);
+    s_upd_zoom_img = lv_image_create(s_set);
+    lv_image_set_src(s_upd_zoom_img, s_upd_zoom_snap);
+    lv_obj_set_pos(s_upd_zoom_img, 0, 0);
+    lv_obj_move_foreground(s_upd_zoom_img);
+    lv_image_set_scale(s_upd_zoom_img, 100U);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_upd_zoom_img);
+    lv_anim_set_values(&a, 100, 256);
+    lv_anim_set_time(&a, 300U);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, axk_set_upd_scale_exec);
+    lv_anim_set_completed_cb(&a, axk_set_upd_zoom_done);
+    (void)lv_anim_start(&a);
+    AXK_LOGI("[ui] set update enter (snapshot zoom 100->256, 300ms)");
+}
+
+static void axk_set_update_leave(void)
+{
+    if ((s_upd_active == 0U) || (s_upd_animating != 0U) || (s_upd_root == NULL)) {
+        return;
+    }
+    s_upd_active = 0U;
+    if (s_upd_zoom_img != NULL) {
+        lv_obj_delete(s_upd_zoom_img);
+        s_upd_zoom_img = NULL;
+    }
+    if (s_upd_zoom_snap != NULL) {
+        lv_draw_buf_destroy(s_upd_zoom_snap);
+        s_upd_zoom_snap = NULL;
+    }
+    lv_obj_add_flag(s_upd_root, LV_OBJ_FLAG_HIDDEN);
+    axk_set_show_page(AXK_SET_P_ABOUT);
+    AXK_LOGI("[ui] set update leave");
+}
+
+/* ---------------- ST1..ST4 页面切换与系统信息刷新 ---------------- */
+static const char *const s_set_page_names[AXK_SET_P_NUM] = {"main", "info", "about", "sleep"};
+
+static void axk_set_back_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if ((s_upd_active != 0U) || (s_upd_animating != 0U)) {
+        if (s_upd_animating != 0U) {
+            return;
+        }
+        if (s_upd_page == AXK_SET_U_DOWN) {
+            return;                       /* U4 无返回 */
+        }
+        axk_set_update_leave();
+        return;
+    }
+    if (s_set_cur != AXK_SET_P_MAIN) {
+        axk_set_show_page(AXK_SET_P_MAIN);
+    }
+}
+
+static void axk_set_show_page(uint8_t p)
+{
+    uint8_t i;
+
+    if (p >= AXK_SET_P_NUM) {
+        return;
+    }
+    if ((s_upd_active != 0U) || (s_upd_animating != 0U)) {
+        return;
+    }
+    for (i = 0U; i < AXK_SET_P_NUM; i++) {
+        if (i == p) {
+            lv_obj_remove_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    s_set_cur = p;
+    if (p == AXK_SET_P_INFO) {
+        axk_set_info_refresh();
+        if (s_info_scroll != NULL) {
+            lv_obj_scroll_to_y(s_info_scroll, 0, LV_ANIM_OFF);
+        }
+    } else if (p == AXK_SET_P_SLEEP) {
+        axk_set_sl_refresh();
+        axk_set_sled_refresh();
+    } else if (p == AXK_SET_P_ABOUT) {
+        axk_set_refresh_about();
+    } else if (p == AXK_SET_P_MAIN) {
+        axk_set_sw_rot_set((axk_orient_get_angle() == 180U) ? 1U : 0U);
+        if (s_set_sleep_val != NULL) {
+            lv_label_set_text(s_set_sleep_val, s_set_sleep_txt[s_sl_sel]);
+        }
+    }
+    if (s_set_open != 0U) {
+        AXK_LOGI("[ui] set page -> %s", s_set_page_names[p]);
+    }
+}
+
+static void axk_set_info_set(uint8_t i, const char *txt)
+{
+    if (s_info_val[i] == NULL) {
+        return;
+    }
+    if (strcmp(s_info_cache[i], txt) == 0) {
+        return;
+    }
+    (void)strncpy(s_info_cache[i], txt, sizeof(s_info_cache[i]) - 1U);
+    s_info_cache[i][sizeof(s_info_cache[i]) - 1U] = '\0';
+    lv_label_set_text(s_info_val[i], txt);
+}
+
+static void axk_set_info_refresh(void)
+{
+    char ssid[64];
+    char ip[24];
+    char gw[24];
+    char buf[48];
+    uint8_t mac[6] = {0};
+    uint32_t sec;
+    uint32_t d;
+    uint32_t h;
+    uint32_t m;
+
+    if (s_info_val[0] == NULL) {
+        return;
+    }
+    axk_set_info_set(0U, "小安派");
+    axk_set_info_set(1U, "AiPi-MagicV1");
+    axk_set_info_set(2U, AXK_SET_CUR_VER);
+    axk_set_info_set(3U, "—");
+
+    ssid[0] = '\0';
+    if (axk_wifi_get_ssid(ssid, sizeof(ssid)) != 0) {
+        ssid[0] = '\0';
+    }
+    axk_set_info_set(4U, (ssid[0] != '\0') ? ssid : "—");
+    ip[0] = '\0';
+    gw[0] = '\0';
+    axk_wifi_get_netinfo(ip, sizeof(ip), gw, sizeof(gw));
+    axk_set_info_set(5U, (ip[0] != '\0') ? ip : "—");
+    if (wifi_mgmr_sta_mac_get(mac) == 0) {
+        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+                 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+        axk_set_info_set(6U, buf);
+    } else {
+        axk_set_info_set(6U, "—");
+    }
+    sec = (uint32_t)(bflb_mtimer_get_time_ms() / 1000U);
+    d = sec / 86400U;
+    h = (sec % 86400U) / 3600U;
+    m = (sec % 3600U) / 60U;
+    if (d > 0U) {
+        snprintf(buf, sizeof(buf), "%u 天 %u 小时", (unsigned)d, (unsigned)h);
+    } else if (h > 0U) {
+        snprintf(buf, sizeof(buf), "%u 小时 %u 分钟", (unsigned)h, (unsigned)m);
+    } else {
+        snprintf(buf, sizeof(buf), "%u 分钟", (unsigned)m);
+    }
+    axk_set_info_set(7U, buf);
+}
+
+static void axk_set_info_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_INFO)) {
+        axk_set_info_refresh();
+    }
+}
+
+/* ---------------- 上滑切页：与左滑同一套阈值/跟手/350ms ease-in-out 平移动画 ---------------- */
+static void axk_set_y_exec(void *var, int32_t v)
+{
+    lv_obj_set_y((lv_obj_t *)var, v);
+}
+
+static void axk_set_open_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_set == NULL) {
+        return;
+    }
+    lv_obj_set_y(s_set, 0);
+    lv_obj_invalidate(s_set);
+    s_set_animating = 0U;
+    AXK_LOGI("[ui] set opened");
+}
+
+static void axk_set_close_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_set == NULL) {
+        return;
+    }
+    lv_obj_set_pos(s_set, 0, 460);
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+    s_set_closing = 0U;
+    s_set_animating = 0U;
+    /* 下一轮上滑重新从 ST1 开始 */
+    if (s_upd_zoom_img != NULL) {
+        lv_obj_delete(s_upd_zoom_img);
+        s_upd_zoom_img = NULL;
+    }
+    if (s_upd_zoom_snap != NULL) {
+        lv_draw_buf_destroy(s_upd_zoom_snap);
+        s_upd_zoom_snap = NULL;
+    }
+    if (s_upd_root != NULL) {
+        lv_obj_add_flag(s_upd_root, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_opa(s_upd_root, LV_OPA_COVER, 0);
+    }
+    s_upd_active = 0U;
+    s_upd_animating = 0U;
+    s_set_cur = AXK_SET_P_MAIN;
+    {
+        uint8_t i;
+
+        for (i = 0U; i < AXK_SET_P_NUM; i++) {
+            if (i == AXK_SET_P_MAIN) {
+                lv_obj_remove_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    }
+    AXK_LOGI("[ui] set closed");
+}
+
+static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
+{
+    lv_anim_t a;
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_set);
+    lv_anim_set_values(&a, lv_obj_get_y(s_set), to);
+    lv_anim_set_time(&a, AXK_SET_ANIM_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, axk_set_y_exec);
+    lv_anim_set_completed_cb(&a, done);
+    (void)lv_anim_start(&a);
+}
+
+/** @brief 松手结算：上滑已跟手超过阈值 → 从当前 y 动画到 0（350ms ease-in-out） */
+static void axk_set_open_commit(void)
+{
+    if ((s_set == NULL) || (s_set_open != 0U) || (s_set_closing != 0U)) {
+        return;
+    }
+    s_set_open = 1U;
+    s_set_closing = 0U;
+    s_set_animating = 1U;
+    (void)lv_anim_delete(s_set, axk_set_y_exec);
+    lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_set);
+    axk_set_refresh_all();
+    axk_set_anim_y(0, axk_set_open_done);
+    AXK_LOGI("[ui] set open");
+}
+
+/** @brief 关闭：dir>0 向下滑出 y→460；dir<0 向上滑出 y→-460 */
+static void axk_set_close_anim(int8_t dir)
+{
+    if ((s_set == NULL) || (s_set_open == 0U)) {
+        return;
+    }
+    s_set_open = 0U;
+    s_set_closing = 1U;
+    s_set_animating = 1U;
+    s_set_close_drag = 0U;
+    s_set_close_shown = 0U;
+    (void)lv_anim_delete(s_set, axk_set_y_exec);
+    axk_set_anim_y((dir > 0) ? 460 : -460, axk_set_close_done);
+    AXK_LOGI("[ui] set close dir=%d (anim 350ms)", (int)dir);
+}
+
+/** @brief 创建整个系统设置页（ST1–ST4）与更新视图（U1–U5） */
+static void axk_home_set_create(lv_obj_t *s)
+{
+    uint8_t i;
+
+    s_set = axk_home_box(s, 0, 460, 460, 460, 13, AXK_SET_COL_BG, LV_OPA_COVER, AXK_SET_COL_BD,
+                         LV_OPA_COVER, 1);
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+
+    for (i = 0U; i < AXK_SET_P_NUM; i++) {
+        s_set_pg[i] = axk_home_box(s_set, 0, 0, 460, 460, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+        if (i != AXK_SET_P_MAIN) {
+            lv_obj_add_flag(s_set_pg[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    axk_set_page_main_create(s_set_pg[AXK_SET_P_MAIN]);
+    axk_set_page_info_create(s_set_pg[AXK_SET_P_INFO]);
+    axk_set_page_about_create(s_set_pg[AXK_SET_P_ABOUT]);
+    axk_set_page_sleep_create(s_set_pg[AXK_SET_P_SLEEP]);
+    axk_set_upd_create(s_set);
+
+    s_set_open = 0U;
+    s_set_closing = 0U;
+    s_set_animating = 0U;
+    s_set_cur = AXK_SET_P_MAIN;
+    s_set_drag = 0U;
+    s_set_drag_shown = 0U;
+    s_set_close_drag = 0U;
+    s_set_close_shown = 0U;
+    s_upd_active = 0U;
+    s_upd_animating = 0U;
+    s_upd_page = AXK_SET_U_CHECK;
+    s_sl_sel = 1U;
+    s_set_sled_on = 1U;
+    s_set_info_timer = lv_timer_create(axk_set_info_timer_cb, 1000U, NULL);
+    s_set_upd_timer = lv_timer_create(axk_set_upd_timer_cb, 100U, NULL);
+    axk_set_refresh_all();
+    AXK_LOGI("[ui] set page built (ST1-ST4 + U1-U5)");
+}
+
 static void axk_home_cc_open(void)
 {
-    if ((s_cc == NULL) || (s_cc_open != 0U) || (s_rgb_open != 0U) || (s_rgb_closing != 0U)) {
+    if ((s_cc == NULL) || (s_cc_open != 0U) || (s_rgb_open != 0U) || (s_rgb_closing != 0U) ||
+        (s_set_open != 0U) || (s_set_closing != 0U) || (s_set_animating != 0U) || (s_upd_active != 0U)) {
         return;
     }
     s_cc_open = 1U;
@@ -3343,13 +4593,25 @@ static void axk_home_cc_pressed(lv_point_t p)
     s_rgb_close_drag = 0U;
     s_rgb_close_dx = 0;
     s_rgb_close_shown = 0U;
+    s_set_drag = 0U;
+    s_set_drag_shown = 0U;
+    s_set_drag_dy = 0;
+    s_set_close_drag = 0U;
+    s_set_close_shown = 0U;
+    s_set_close_dy = 0;
     if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
         (s_wifi_modal == NULL) && (s_alert_modal == NULL)) {
-        if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U)) {
+        if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
+            (s_set_open == 0U) && (s_set_closing == 0U) && (s_set_animating == 0U) &&
+            (s_upd_active == 0U)) {
             /* 主页横向滑动 → 氛围灯页跟手（左滑下一页 / 右滑上一页；与顶部下拉按方向仲裁） */
             s_rgb_drag = 1U;
             s_rgb_drag_start_x = p.x;
             s_rgb_drag_start_y = p.y;
+            /* 主页纵向候选：上滑 → 系统设置页（与左滑共用同一套阈值/跟手/动画） */
+            s_set_drag = 1U;
+            s_set_drag_start_x = p.x;
+            s_set_drag_start_y = p.y;
             if (p.y <= 60) {
                 s_cc_drag = 1U;
                 s_cc_drag_start_y = p.y;
@@ -3368,6 +4630,13 @@ static void axk_home_cc_pressed(lv_point_t p)
         s_rgb_close_start_x = p.x;
         s_rgb_close_start_y = p.y;
     }
+    if ((s_set_open != 0U) && (s_set_closing == 0U) && (s_set_animating == 0U) &&
+        (s_upd_active == 0U) && (s_set_cur == AXK_SET_P_MAIN)) {
+        /* 设置主页：上/下滑关闭（上滑下一屏回主页 / 下滑退回主页；阈值见 PRESSING） */
+        s_set_close_drag = 1U;
+        s_set_close_start_x = p.x;
+        s_set_close_start_y = p.y;
+    }
 }
 
 /** @brief PRESSING：按状态机跟手（氛围灯页横滑 / 主页横滑 / CC 上滑收起 / 顶部下拉） */
@@ -3375,6 +4644,68 @@ static void axk_home_cc_pressing(lv_point_t p)
 {
     int32_t dy;
 
+    if (s_set_close_drag != 0U) {
+        int32_t dxs = p.x - s_set_close_start_x;
+        int32_t dys = p.y - s_set_close_start_y;
+        int32_t adxs = (dxs >= 0) ? dxs : -dxs;
+        int32_t adys = (dys >= 0) ? dys : -dys;
+
+        if (s_set_close_shown == 0U) {
+            if ((adys >= AXK_SET_SWIPE_START) && (adys * 2 > adxs * 3)) {
+                s_set_close_shown = 1U;
+            } else {
+                return;
+            }
+        }
+        if (dys > 460) {
+            dys = 460;
+        }
+        if (dys < -460) {
+            dys = -460;
+        }
+        s_set_close_dy = dys;
+        lv_obj_set_y(s_set, dys);         /* 上滑 → y 负方向滑出；下滑 → 退回 460 */
+        return;
+    }
+    if (s_set_drag != 0U) {
+        int32_t dxs = p.x - s_set_drag_start_x;
+        int32_t dys = p.y - s_set_drag_start_y;
+        int32_t adxs = (dxs >= 0) ? dxs : -dxs;
+        int32_t adys = (dys >= 0) ? dys : -dys;
+
+        if (s_set_drag_shown != 0U) {
+            if (dys > 0) {
+                dys = 0;
+            }
+            if (dys < -460) {
+                dys = -460;
+            }
+            s_set_drag_dy = dys;
+            lv_obj_set_y(s_set, 460 + dys);    /* 上滑：设置页从下方跟手滑入 */
+            return;
+        }
+        if ((dys <= -AXK_SET_SWIPE_START) && (adys * 2 > adxs * 3)) {
+            /* 上滑 ≥24px 且纵向占优 → 系统设置页跟手（同左滑的阈值与跟手方式） */
+            s_rgb_drag = 0U;
+            s_rgb_drag_shown = 0U;
+            s_cc_drag = 0U;
+            s_cc_drag_shown = 0U;
+            lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_set);
+            axk_set_refresh_all();
+            s_set_drag_shown = 1U;
+            s_set_drag_dy = dys;
+            lv_obj_set_y(s_set, 460 + dys);
+            return;
+        }
+        if (s_rgb_drag_shown != 0U) {
+            s_set_drag = 0U;
+        } else if ((adxs >= AXK_SET_SWIPE_START) && (adxs * 2 > adys * 3)) {
+            s_set_drag = 0U;               /* 横向带优 → 交给 rgb 左滑分支 */
+        } else if ((dys > 0) && (adys * 2 > adxs * 3)) {
+            s_set_drag = 0U;               /* 明确下拉 → 交给 CC 顶部下拉 */
+        }
+    }
     if (s_rgb_close_drag != 0U) {
         int32_t dxc = p.x - s_rgb_close_start_x;
         int32_t dyc = p.y - s_rgb_close_start_y;
@@ -3487,6 +4818,37 @@ static void axk_home_cc_pressing(lv_point_t p)
 /** @brief RELEASED：松手结算（横滑开合 / CC 展开收起 / 纯点击不展开） */
 static void axk_home_cc_released(void)
 {
+    if (s_set_close_drag != 0U) {
+        int32_t dys = s_set_close_dy;
+        uint8_t shown = s_set_close_shown;
+
+        s_set_close_drag = 0U;
+        s_set_close_shown = 0U;
+        if ((shown != 0U) && ((dys >= AXK_SET_SWIPE_START) || (dys <= -AXK_SET_SWIPE_START))) {
+            axk_set_close_anim((dys > 0) ? 1 : -1);
+            AXK_LOGI("[ui] set drag close dy=%d", (int)dys);
+        } else if (shown != 0U) {
+            axk_set_anim_y(0, axk_set_open_done);   /* 未过阈值：弹回打开态 */
+        }
+        return;
+    }
+    if (s_set_drag != 0U) {
+        uint8_t shown = s_set_drag_shown;
+        int32_t dys = s_set_drag_dy;
+
+        s_set_drag = 0U;
+        s_set_drag_shown = 0U;
+        if (shown != 0U) {
+            if (dys <= -AXK_SET_SWIPE_START) {
+                axk_set_open_commit();
+                AXK_LOGI("[ui] set release open dy=%d", (int)dys);
+            } else {
+                lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_pos(s_set, 0, 460);
+            }
+            return;
+        }
+    }
     if (s_rgb_close_drag != 0U) {
         int32_t dxc = s_rgb_close_dx;
 
@@ -3557,6 +4919,19 @@ static void axk_home_cc_released(void)
 /** @brief PRESS_LOST：复位并隐藏跟手中的页面（氛围灯/控制中心） */
 static void axk_home_cc_lost(void)
 {
+    if (s_set_close_drag != 0U) {
+        s_set_close_drag = 0U;
+        s_set_close_shown = 0U;
+        lv_obj_set_y(s_set, 0);
+    }
+    if (s_set_drag != 0U) {
+        if (s_set_drag_shown != 0U) {
+            lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(s_set, 0, 460);
+        }
+        s_set_drag = 0U;
+        s_set_drag_shown = 0U;
+    }
     if (s_rgb_close_drag != 0U) {
         s_rgb_close_drag = 0U;
         s_rgb_close_shown = 0U;
@@ -3649,7 +5024,8 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     uint32_t i;
 
     (void)t;
-    if ((s_rgb_open != 0U) || (s_rgb_closing != 0U)) {
+    if ((s_rgb_open != 0U) || (s_rgb_closing != 0U) || (s_set_open != 0U) ||
+        (s_set_closing != 0U) || (s_upd_active != 0U)) {
         /* 氛围灯页打开时主页被覆盖：暂停主页 1s 刷新，收起后下一拍自动恢复。
          * 期间唯一可能“漏”的是插入提示的中途边沿：axk_ddcp_app_power_notif_mask() 是
          * 粘滞状态（s_power_notif_mask 被事件 OR/AND 更新，非队列），恢复后按最新值差分；
@@ -3931,6 +5307,16 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 /**
  * @brief 构建 V7 版主页；host SDL 模拟器与实机共用同一份源码
  */
+/**
+ * @brief 深睡唤醒后（SLEEP→ACTIVE）由 axk_backlight 调用：灯环重新上电后补发当前颜色
+ */
+void axk_home_led_after_wake(void)
+{
+    if (s_cc_led_on != 0U) {
+        axk_home_rgb_apply_now();
+    }
+}
+
 lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
 {
     lv_obj_t *s = screen;
@@ -3940,6 +5326,14 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     if (s_refresh_timer != NULL) {
         lv_timer_delete(s_refresh_timer);
         s_refresh_timer = NULL;
+    }
+    if (s_set_info_timer != NULL) {
+        lv_timer_delete(s_set_info_timer);
+        s_set_info_timer = NULL;
+    }
+    if (s_set_upd_timer != NULL) {
+        lv_timer_delete(s_set_upd_timer);
+        s_set_upd_timer = NULL;
     }
     if (s == NULL) {
         s = lv_obj_create(NULL);
@@ -3987,6 +5381,32 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_rgb_cardtop = NULL;
     s_rgb_cardglow = NULL;
     s_decor = NULL;
+    s_set = NULL;
+    s_upd_root = NULL;
+    s_set_sw_rot = NULL;
+    s_set_sw_rot_knob = NULL;
+    s_set_sw_sled = NULL;
+    s_set_sw_sled_knob = NULL;
+    s_set_sleep_val = NULL;
+    s_set_about_val = NULL;
+    s_info_scroll = NULL;
+    s_about_card_ver = NULL;
+    s_about_chip_lbl = NULL;
+    s_upd_big = NULL;
+    s_upd_small = NULL;
+    s_upd_latest_sub = NULL;
+    s_upd_flow = NULL;
+    s_upd_pct_lbl = NULL;
+    s_upd_status = NULL;
+    s_upd_fill = NULL;
+    s_upd_bm_l = NULL;
+    s_upd_bm_r = NULL;
+    s_upd_fail_sub = NULL;
+    s_upd_spinner = NULL;
+    for (uint32_t si = 0U; si < 8U; si++) {
+        s_info_val[si] = NULL;
+        s_info_cache[si][0] = '\0';
+    }
     s_last_hour = -1;
     s_last_minute = -1;
     s_last_second = -1;
@@ -4025,6 +5445,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     axk_home_alert_create(s);
     axk_home_cc_create(s);
     axk_home_rgb_create(s);
+    axk_home_set_create(s);
 
     for (uint32_t i = 0; i < 6U; i++) {
         axk_home_card_apply(i, AXK_HOME_PORT_UNKNOWN);
@@ -4032,6 +5453,27 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     axk_home_gesture_bubble(s);
     lv_obj_add_event_cb(s, axk_home_gesture_cb, LV_EVENT_GESTURE, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESSED, NULL);
+    {
+        /* 空白区手势兜底：屏幕本体上的按压收不到（LVGL 命中测试只认可点击子对象/屏幕自身？
+         * 实测只有卡片等子对象冒泡上来才有 PRESSED）。这里在最底层放一个全屏透明「按压收集器」，
+         * 空白区按压命中它 → 复用同一套 axk_home_cc_press_cb；有子控件的地方仍命中子控件。 */
+        lv_obj_t *grab = lv_obj_create(s);
+
+        lv_obj_remove_flag(grab, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(grab, 0, 0);
+        lv_obj_set_size(grab, 460, 460);
+        lv_obj_set_style_bg_opa(grab, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(grab, 0, 0);
+        lv_obj_set_style_radius(grab, 0, 0);
+        lv_obj_set_style_pad_all(grab, 0, 0);
+        lv_obj_set_style_shadow_width(grab, 0, 0);
+        lv_obj_set_style_outline_width(grab, 0, 0);
+        lv_obj_move_to_index(grab, 0);
+        lv_obj_add_event_cb(grab, axk_home_cc_press_cb, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(grab, axk_home_cc_press_cb, LV_EVENT_PRESSING, NULL);
+        lv_obj_add_event_cb(grab, axk_home_cc_press_cb, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(grab, axk_home_cc_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    }
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESS_LOST, NULL);

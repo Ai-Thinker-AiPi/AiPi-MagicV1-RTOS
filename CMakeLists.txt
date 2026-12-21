@@ -147,6 +147,18 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_icons.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_cardglow.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_clock.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_title23.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_item19.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_bold15.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_bold21.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_bold25.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_bold17.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_body14.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_body15.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_small13.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_num38.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_num54.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_icons.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c)
 
 # 开机界面：boot splash 动画（已删除 lv_demo_widgets 显示）

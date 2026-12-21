@@ -22,6 +22,8 @@
 #include "axk_lcd_co5300.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
+#include "axk_ws2812.h"
+#include "axk_home_ui.h"
 
 /** @brief 各档亮度 */
 #define AXK_BL_BRIGHT 0xFFU
@@ -32,6 +34,15 @@
 #define AXK_BL_IDLE_SLEEP_MS 300000U /**< 300 s：面板 Sleep In */
 /** @brief 唤醒判定：空闲小于该值认为刚被触摸 */
 #define AXK_BL_WAKE_MS       800U
+
+/** @brief 运行时可调的自动休眠档位（默认 = 原固定值 30 s / 90 s / 300 s；由系统设置 ST4 修改）
+ *  s_bl_idle_sleep_ms == 0 表示“永不自动休眠”（同时不自动调暗/熄屏）。 */
+static uint32_t s_bl_idle_dim_ms = AXK_BL_IDLE_DIM_MS;
+static uint32_t s_bl_idle_off_ms = AXK_BL_IDLE_OFF_MS;
+static uint32_t s_bl_idle_sleep_ms = AXK_BL_IDLE_SLEEP_MS;
+/** @brief 休眠时关闭氛围灯（默认开）；s_bl_led_cut=1 表示本次 SLEEP 已切了灯环供电 */
+static uint8_t s_bl_sleep_led = 1U;
+static uint8_t s_bl_led_cut;
 
 /** @brief 各状态下的 LVGL 刷新周期（ms）：交互要 240 fps，暗屏/熄屏时不必 */
 #define AXK_BL_REFR_ACTIVE_MS 4U
@@ -127,6 +138,12 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         if (s_bl_state == AXK_BL_STATE_SLEEP) {
             (void)axk_lcd_panel_reenable();
             AXK_LOGI("[bl] wake from sleep");
+            if (s_bl_led_cut != 0U) {
+                s_bl_led_cut = 0U;
+                axk_ws2812_power(true);
+                axk_home_led_after_wake();     /* 重新上电后补发当前色（若灯环开关为开） */
+                AXK_LOGI("[bl] wake: ws2812 restored");
+            }
         }
         /* 半暗、全暗，或正在渐暗途中（state 仍 ACTIVE 但 target 已是 DIM）都要回亮 */
         if ((s_bl_state != AXK_BL_STATE_ACTIVE) || (s_bl_target_state != AXK_BL_STATE_ACTIVE)) {
@@ -142,7 +159,7 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         return;
     }
 
-    if ((idle >= AXK_BL_IDLE_SLEEP_MS) && (s_bl_state < AXK_BL_STATE_SLEEP)) {
+    if ((s_bl_idle_sleep_ms != 0U) && (idle >= s_bl_idle_sleep_ms) && (s_bl_state < AXK_BL_STATE_SLEEP)) {
         s_bl_target_state = AXK_BL_STATE_SLEEP;
         s_bl_state = AXK_BL_STATE_SLEEP;
         /* 先刷一帧：让 DPU 里的当前帧就是黑幕，唤醒时不会露出旧画面 */
@@ -150,12 +167,17 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         if (axk_lcd_panel_sleep() == 0) {
             s_bl_level = 0U;
             AXK_LOGI("[bl] sleep (panel off + sleep in)");
+            if ((s_bl_sleep_led != 0U) && (s_bl_led_cut == 0U)) {
+                s_bl_led_cut = 1U;
+                axk_ws2812_power(false);
+                AXK_LOGI("[bl] sleep: ws2812 power off (sleep-led setting)");
+            }
         }
-    } else if ((idle >= AXK_BL_IDLE_OFF_MS) && (s_bl_state < AXK_BL_STATE_OFF)) {
+    } else if ((s_bl_idle_off_ms != 0U) && (idle >= s_bl_idle_off_ms) && (s_bl_state < AXK_BL_STATE_OFF)) {
         s_bl_target_state = AXK_BL_STATE_OFF;
         axk_bl_fade_start(s_fade_opa, 255U); /* 200 ms 渐暗到全黑 */
         AXK_LOGI("[bl] off fade-out (%ums)", (unsigned)AXK_BL_FADE_MS);
-    } else if ((idle >= AXK_BL_IDLE_DIM_MS) && (s_bl_state < AXK_BL_STATE_DIM)) {
+    } else if ((s_bl_idle_dim_ms != 0U) && (idle >= s_bl_idle_dim_ms) && (s_bl_state < AXK_BL_STATE_DIM)) {
         s_bl_target_state = AXK_BL_STATE_DIM;
         axk_bl_fade_start(s_fade_opa, AXK_BL_DIM_OPA);
         AXK_LOGI("[bl] dim fade (%ums)", (unsigned)AXK_BL_FADE_MS);
@@ -421,4 +443,68 @@ int32_t axk_backlight_start(void)
     (void)axk_bl_fade_obj(); /* 提前建好黑幕，唤醒时零延迟 */
     AXK_LOGI("[bl] ready (auto dim after %u ms)", (unsigned)AXK_BL_IDLE_DIM_MS);
     return 0;
+}
+
+/**
+ * @brief 设置“自动休眠（无操作后）”时长；0 = 永不
+ *
+ * 档位来自系统设置 ST4（1/5/10/30 分钟/永不）：休眠时刻 = ms；
+ * DIM/OFF 档按比例收紧（1 分钟 → dim 20 s / off 45 s；5 分钟及以上仍为 30 s / 90 s）。
+ */
+int32_t axk_backlight_set_sleep_timeout(uint32_t ms)
+{
+    if (ms == 0U) {
+        s_bl_idle_dim_ms = 0U;
+        s_bl_idle_off_ms = 0U;
+        s_bl_idle_sleep_ms = 0U;
+    } else {
+        uint32_t dim = ms / 3U;
+        uint32_t off = (ms / 4U) * 3U;
+
+        if (dim > AXK_BL_IDLE_DIM_MS) {
+            dim = AXK_BL_IDLE_DIM_MS;
+        }
+        if (off > AXK_BL_IDLE_OFF_MS) {
+            off = AXK_BL_IDLE_OFF_MS;
+        }
+        if ((off <= dim) && (ms > 2U)) {
+            off = dim + 1U;
+        }
+        if ((ms <= off) && (ms > 1U)) {
+            off = ms - 1U;
+        }
+        if ((dim >= off) && (off > 1U)) {
+            dim = off / 2U;
+        }
+        s_bl_idle_dim_ms = dim;
+        s_bl_idle_off_ms = off;
+        s_bl_idle_sleep_ms = ms;
+    }
+    AXK_LOGI("[bl] sleep timeout -> %u ms (dim %u / off %u)", (unsigned)s_bl_idle_sleep_ms,
+             (unsigned)s_bl_idle_dim_ms, (unsigned)s_bl_idle_off_ms);
+    return 0;
+}
+
+/** @brief 当前自动休眠时长（毫秒；0 = 永不） */
+uint32_t axk_backlight_get_sleep_timeout(void)
+{
+    return s_bl_idle_sleep_ms;
+}
+
+/** @brief “休眠时关闭氛围灯”开关 */
+void axk_backlight_set_sleep_led(bool on)
+{
+    s_bl_sleep_led = on ? 1U : 0U;
+    if ((!on) && (s_bl_led_cut != 0U)) {
+        /* 熄灯状态下把开关关掉：立刻恢复灯环供电并补发颜色 */
+        s_bl_led_cut = 0U;
+        axk_ws2812_power(true);
+        axk_home_led_after_wake();
+    }
+}
+
+/** @brief 查询“休眠时关闭氛围灯”开关 */
+bool axk_backlight_get_sleep_led(void)
+{
+    return s_bl_sleep_led != 0U;
 }

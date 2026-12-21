@@ -27,4 +27,12 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant);
 }
 #endif
 
+
+/**
+ * @brief 唤醒后恢复氛围灯：重新上电后补发当前 HSV 颜色（由 axk_backlight 在 SLEEP 唤醒时调用）
+ *
+ * @return void
+ */
+void axk_home_led_after_wake(void);
+
 #endif /* AXK_HOME_UI_H */

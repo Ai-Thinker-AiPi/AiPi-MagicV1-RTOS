@@ -41,4 +41,35 @@ bool axk_backlight_is_off(void);
  */
 bool axk_backlight_is_dim(void);
 
+
+/**
+ * @brief 设置“自动休眠（无操作后）”时长（系统设置 ST4）
+ *
+ * @param[in] ms 毫秒；0 = 永不（同时关闭自动 DIM/OFF）
+ * @return int32_t 0 成功
+ */
+int32_t axk_backlight_set_sleep_timeout(uint32_t ms);
+
+/**
+ * @brief 读取当前自动休眠时长
+ *
+ * @return uint32_t 毫秒；0 = 永不
+ */
+uint32_t axk_backlight_get_sleep_timeout(void);
+
+/**
+ * @brief 设置“休眠时关闭氛围灯”（进入 SLEEP 时切 WS2812 供电；唤醒恢复）
+ *
+ * @param[in] on true=开
+ * @return void
+ */
+void axk_backlight_set_sleep_led(bool on);
+
+/**
+ * @brief 读取“休眠时关闭氛围灯”
+ *
+ * @return bool true=开
+ */
+bool axk_backlight_get_sleep_led(void);
+
 #endif /* AXK_BACKLIGHT_H */
