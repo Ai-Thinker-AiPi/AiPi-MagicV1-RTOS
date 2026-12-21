@@ -17,6 +17,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_wifi.h"
+#include "axk_wifi_cred.h"
 
 static char s_axk_wifi_ssid_24g[MGMR_SSID_LEN + 1U];
 static char s_axk_wifi_ssid_5g[MGMR_SSID_LEN + 1U];
@@ -56,6 +57,11 @@ static volatile bool s_axk_wifi_ps;
 static volatile bool s_axk_wifi_ps_wanted;
 
 static bool axk_wifi_begin(void);
+static volatile bool s_axk_wifi_save_pending;   /* GOT IP 后由任务上下文把凭据写 Flash */
+static bool s_axk_wifi_quick;                   /* 本轮凭据来自 Flash 保存 → 用 quickconnect 快连 */
+static uint16_t s_axk_wifi_quick_freq;          /* 保存的频率1 (MHz) */
+static uint16_t s_axk_wifi_quick_freq2;         /* 保存的频率2 (MHz) */
+static uint16_t s_axk_wifi_got_freq;            /* GOT IP 时由信道换算的频率（保存用） */
 
 /** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
 static volatile uint8_t s_axk_wifi_band;
@@ -99,12 +105,20 @@ static void axk_wifi_task(void *arg)
     if ((s_axk_wifi_ssid_24g[0] == '\0') && (s_axk_wifi_ssid_5g[0] == '\0')) {
         AXK_LOGW("[wifi] no credentials, scan only");
         for (;;) {
-            vTaskDelay(pdMS_TO_TICKS(30000)); /* 无目标 SSID 时不做扫描 */
+            vTaskDelay(pdMS_TO_TICKS(1000)); /* 无目标 SSID：每秒看是否通过配网 API 写入了凭据 */
+            if ((s_axk_wifi_ssid_24g[0] != '\0') || (s_axk_wifi_ssid_5g[0] != '\0')) {
+                AXK_LOGI("[wifi] credentials set at runtime -> connect");
+                s_axk_wifi_quick = false;
+                break;
+            }
         }
     }
 
-    /* 定向扫描一次目标 SSID 并打印列表（bring-up 诊断：确认加密方式/PMF/信道） */
-    {
+    /* 定向扫描一次目标 SSID 并打印列表（bring-up 诊断：确认加密方式/PMF/信道）
+     * 保存的凭据走 quickconnect → 不做扫描。 */
+    if (s_axk_wifi_quick) {
+        AXK_LOGI("[wifi] saved credentials -> quickconnect (skip scan)");
+    } else {
         wifi_mgmr_scan_params_t scan = { 0 };
         const char *probe_ssid = (s_axk_wifi_ssid_24g[0] != '\0') ? s_axk_wifi_ssid_24g : s_axk_wifi_ssid_5g;
         uint8_t len = (uint8_t)strlen(probe_ssid);
@@ -139,6 +153,10 @@ static void axk_wifi_task(void *arg)
         bool online = false;
 
         if (s_axk_wifi_ip) {
+            if (s_axk_wifi_save_pending) {
+                s_axk_wifi_save_pending = false;
+                (void)axk_wifi_cred_save(s_axk_wifi_ssid, s_axk_wifi_key, s_axk_wifi_got_freq, 0U);
+            }
 #if AXK_WIFI_PS_ENABLE
             /* 联网稳定后再进 PS：DHCP/握手期间进入会拖慢甚至失败。
              * 必须在任务上下文调用：事件回调里调用会触发 FreeRTOS 断言
@@ -227,6 +245,21 @@ static bool axk_wifi_begin(void)
     s_axk_wifi_connecting = true;
     s_axk_wifi_error = false;
 
+    if (s_axk_wifi_quick) {
+        int32_t qret = wifi_mgmr_sta_quickconnect(s_axk_wifi_ssid, s_axk_wifi_key, s_axk_wifi_quick_freq,
+                                                   s_axk_wifi_quick_freq2);
+
+        if (qret < 0) {
+            s_axk_wifi_connecting = false;
+            s_axk_wifi_error = true;
+            AXK_LOGE("[wifi] wifi_mgmr_sta_quickconnect FAILED ret=%d", (int)qret);
+            return false;
+        }
+        AXK_LOGI("[wifi] quickconnect ok \"%s\" freq=%u/%u", s_axk_wifi_ssid,
+                 (unsigned)s_axk_wifi_quick_freq, (unsigned)s_axk_wifi_quick_freq2);
+        return true;
+    }
+
     /* 与 SDK demo 的 shell 命令 wifi_sta_connect 完全一致的调用：
      *   wifi_mgmr_sta_connect(&conn_param)，conn_param 全零，
      *   只设 use_dhcp=1、pmf_cfg=1、ssid、key（不设 akm/freq/BSSID）。 */
@@ -306,6 +339,9 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             (void)wifi_mgmr_sta_rssi_get(&rssi);
             (void)wifi_mgmr_sta_channel_get(&ch);
             AXK_LOGI("[wifi] GOT IP, rssi=%d dBm ch=%u", rssi, (unsigned)ch);
+            /* 拿到 IP 才算连接成功 → 交给任务上下文把 SSID/密码/频率写 Flash（下次 quickconnect） */
+            s_axk_wifi_got_freq = (ch <= 14U) ? (uint16_t)(2407U + 5U * ch) : (uint16_t)(5000U + 5U * ch);
+            s_axk_wifi_save_pending = true;
 #if AXK_WIFI_PS_ENABLE
             /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS */
             s_axk_wifi_ps_wanted = true;
@@ -338,6 +374,27 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
     }
     if (key != NULL) {
         (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
+    }
+    s_axk_wifi_quick = false;
+    s_axk_wifi_quick_freq = 0U;
+    s_axk_wifi_quick_freq2 = 0U;
+    if ((s_axk_wifi_ssid_24g[0] == '\0') && (s_axk_wifi_ssid_5g[0] == '\0')) {
+        /* 没传凭据 → 读上次成功保存到 Flash 的 WiFi；有则 quickconnect 快连（不做全扫描） */
+        char ss[33];
+        char kk[65];
+        uint16_t f1 = 0U;
+        uint16_t f2 = 0U;
+
+        if (axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), &f1, &f2)) {
+            (void)strncpy(s_axk_wifi_ssid_24g, ss, sizeof(s_axk_wifi_ssid_24g) - 1U);
+            (void)strncpy(s_axk_wifi_ssid_5g, ss, sizeof(s_axk_wifi_ssid_5g) - 1U);
+            (void)strncpy(s_axk_wifi_key, kk, sizeof(s_axk_wifi_key) - 1U);
+            s_axk_wifi_quick = true;
+            s_axk_wifi_quick_freq = f1;
+            s_axk_wifi_quick_freq2 = f2;
+            AXK_LOGI("[wifi] saved credentials loaded: \"%s\" (freq=%u) -> quickconnect", ss,
+                     (unsigned)f1);
+        }
     }
 
     async_register_event_filter(EV_WIFI, axk_wifi_event, NULL);
@@ -372,7 +429,48 @@ int32_t axk_wifi_get_ssid(char *buf, uint32_t len)
  */
 bool axk_wifi_has_credentials(void)
 {
-    return (s_axk_wifi_ssid_24g[0] != '\0') || (s_axk_wifi_ssid_5g[0] != '\0');
+    char ss[33];
+    char kk[65];
+
+    /* 以掉电保存的凭据为准：上次成功连过并写入 Flash 才算「有凭据」 */
+    return axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), NULL, NULL);
+}
+
+/**
+ * @brief 设置 WiFi 凭据：写 Flash + 让后台任务发起连接（供配网后端调用）
+ *
+ * @param[in] ssid SSID
+ * @param[in] key  密码（开放网络传 NULL 或 ""）
+ * @return int32_t 0 成功；-1 参数/写入失败
+ */
+int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
+{
+    size_t sl;
+    size_t kl;
+
+    if ((ssid == NULL) || (ssid[0] == '\0')) {
+        return -1;
+    }
+    sl = strlen(ssid);
+    kl = (key != NULL) ? strlen(key) : 0U;
+    if ((sl > MGMR_SSID_LEN) || (kl > MGMR_KEY_LEN)) {
+        return -1;
+    }
+    if (axk_wifi_cred_save(ssid, key, 0U, 0U) != 0) {
+        return -1;
+    }
+    memset(s_axk_wifi_ssid_24g, 0, sizeof(s_axk_wifi_ssid_24g));
+    memset(s_axk_wifi_ssid_5g, 0, sizeof(s_axk_wifi_ssid_5g));
+    memset(s_axk_wifi_key, 0, sizeof(s_axk_wifi_key));
+    (void)strncpy(s_axk_wifi_ssid_24g, ssid, sizeof(s_axk_wifi_ssid_24g) - 1U);
+    (void)strncpy(s_axk_wifi_ssid_5g, ssid, sizeof(s_axk_wifi_ssid_5g) - 1U);
+    if (key != NULL) {
+        (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
+    }
+    s_axk_wifi_quick = false;     /* 新凭据第一次普通 connect（定向扫描），成功后再存频率 */
+    s_axk_wifi_error = false;
+    AXK_LOGI("[wifi] set credentials \"%s\" -> connect", ssid);
+    return 0;
 }
 
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)

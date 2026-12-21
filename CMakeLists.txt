@@ -117,6 +117,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ddcp_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ch_ddcp.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cred.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cli.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/link/axk_link_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_orient.c
@@ -170,6 +171,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_font_ssid20.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal/axk_wifi_portal.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal/axk_wifi_page_blob.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal/axk_wifi_page_blob.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal/axk_wifi_page_gz_blob.c)
 
 # 开机界面：boot splash 动画（已删除 lv_demo_widgets 显示）

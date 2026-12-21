@@ -24,6 +24,13 @@ int32_t axk_wifi_portal_start(const char *ssid);
 void axk_wifi_portal_stop(void);
 
 /**
+ * @brief 门户是否已收到客户端请求（DNS/TCP）——用于 G1 自动跳到 G2
+ *
+ * @return bool true=有客户端来过了（portal start 时清）
+ */
+bool axk_wifi_portal_client_seen(void);
+
+/**
  * @brief 配网门户是否正在运行
  *
  * @return bool true=运行中

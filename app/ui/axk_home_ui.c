@@ -737,6 +737,7 @@ static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t 
 
 /* 配网引导弹窗（G1–G5，实现在 WiFi 弹窗代码之后） */
 static void axk_home_wfg_open(void);
+static int32_t axk_home_wfg_portal_start(void);
 
 static void axk_home_wifi_switch_cb(lv_event_t *e)
 {
@@ -965,6 +966,8 @@ enum {
 static lv_obj_t *s_wfg_modal;   /* 弹窗遮罩（整屏） */
 static lv_obj_t *s_wfg_panel;   /* 当前状态的面板（切换状态时删掉重建） */
 static uint8_t s_wfg_state = AXK_WFG_G1;
+static uint8_t s_wfg_g2_suppress;      /* G2「返回」→G1 后不再自动跳回 G2（重试/重开时清） */
+static lv_timer_t *s_wfg_poll_timer;   /* 100ms：G1→G2 自动跳 + STA 连上后自动关弹窗 */
 
 extern const lv_font_t axk_set_font_small13;
 extern const lv_font_t axk_set_font_body14;
@@ -1002,6 +1005,26 @@ static void axk_home_wfg_close(void)
     s_wfg_panel = NULL;
     s_wfg_state = AXK_WFG_G1;
     axk_wifi_portal_stop();     /* 离开配网弹窗：关 HTTP/DNS + SoftAP */
+}
+
+extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
+
+/**
+ * @brief 用 G1 相同的 SSID 启动配网门户（wfg_open / G1「重试」共用）
+ *
+ * @return int32_t 0 成功；-1 失败
+ */
+static int32_t axk_home_wfg_portal_start(void)
+{
+    char ssid[24];
+    uint8_t mac[6];
+
+    if (wifi_mgmr_sta_mac_get(mac) == 0) {
+        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-%02X%02X", (unsigned)mac[4], (unsigned)mac[5]);
+    } else {
+        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
+    }
+    return axk_wifi_portal_start(ssid);
 }
 
 /**
@@ -1203,6 +1226,7 @@ static void axk_home_wfg_back_cb(lv_event_t *e)
         axk_home_wifi_modal_open();
         AXK_LOGI("[ui] wifi guide G1 back -> wifi modal");
     } else if (s_wfg_state == AXK_WFG_G2) {
+        s_wfg_g2_suppress = 1U;      /* 用户手动返回 G1 后，不再被 client_seen 立刻弹回 G2 */
         axk_home_wfg_show(AXK_WFG_G1);
         AXK_LOGI("[ui] wifi guide G2 back -> G1");
     } else if (s_wfg_state == AXK_WFG_G3) {
@@ -1215,20 +1239,25 @@ static void axk_home_wfg_back_cb(lv_event_t *e)
 }
 
 /**
- * @brief 下一步：G1 → G2（G2 之后的真实配网流程暂无后端，不自动推进）
+ * @brief G1「重试」：重启 SoftAP / 门户（stop → start：重新广播 + 重启 DHCP/HTTP/DNS），留在 G1
  *
  * @param[in] e 事件
  * @return void
  */
-static void axk_home_wfg_next_cb(lv_event_t *e)
+static void axk_home_wfg_g1_retry_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
         return;
     }
-    if (s_wfg_state == AXK_WFG_G1) {
-        axk_home_wfg_show(AXK_WFG_G2);
-        AXK_LOGI("[ui] wifi guide G1 next -> G2");
+    if (s_wfg_state != AXK_WFG_G1) {
+        return;
     }
+    axk_wifi_portal_stop();
+    if (axk_home_wfg_portal_start() != 0) {
+        AXK_LOGW("[ui] wifi guide G1 retry: portal start failed");
+    }
+    s_wfg_g2_suppress = 0U;
+    AXK_LOGI("[ui] wifi guide G1 retry -> portal restarted (stay G1)");
 }
 
 /**
@@ -1271,8 +1300,9 @@ static void axk_home_wfg_build_g1(void)
 {
     const int32_t hot_y = 55;
     const int32_t list_y = 127;
-    const int32_t act_y = 186;
-    const int32_t ph = 245;
+    const int32_t hint_y = 184;
+    const int32_t act_y = 206;
+    const int32_t ph = 265;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
     lv_obj_t *hot;
     lv_obj_t *ic;
@@ -1283,7 +1313,7 @@ static void axk_home_wfg_build_g1(void)
     uint8_t mac[6];
     const char *items[2] = {
         item0,
-        "连接后若提示「无互联网」，属正常现象，请点「下一步」"
+        "连接后若提示「无互联网」，属正常现象"
     };
     int32_t i;
 
@@ -1318,8 +1348,11 @@ static void axk_home_wfg_build_g1(void)
         lv_obj_set_width(lbl, 372);
         lv_label_set_recolor(lbl, true);
     }
+    lbl = axk_home_label(panel, "如没找到相应的WiFi，请点击重试按钮", AXK_WFG_COL_DIM,
+                         &axk_set_font_small13, 17, hint_y);
+    lv_obj_set_width(lbl, 420);
     axk_home_wfg_button(panel, 17, act_y, 195, "返回", false, axk_home_wfg_back_cb);
-    axk_home_wfg_button(panel, 222, act_y, 195, "下一步", true, axk_home_wfg_next_cb);
+    axk_home_wfg_button(panel, 222, act_y, 195, "重试", true, axk_home_wfg_g1_retry_cb);
 }
 
 /** @brief G2 第二步 · 等待手机配网页面 */
@@ -1489,22 +1522,41 @@ static void axk_home_wfg_open(void)
     s_wfg_modal = mask;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mask, axk_home_wfg_mask_cb, LV_EVENT_CLICKED, NULL);
+    s_wfg_g2_suppress = 0U;
     axk_home_wfg_show(AXK_WFG_G1);
-    {
-        /* 进 G1 同步起配网 SoftAP（SSID 与 G1 显示一致：AiPi-MagicV1- + MAC 后四位） */
-        char ssid[24];
-        uint8_t mac[6];
-
-        if (wifi_mgmr_sta_mac_get(mac) == 0) {
-            (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-%02X%02X", (unsigned)mac[4], (unsigned)mac[5]);
-        } else {
-            (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
-        }
-        if (axk_wifi_portal_start(ssid) != 0) {
-            AXK_LOGW("[ui] wifi portal start failed (ssid=%s)", ssid);
-        }
+    /* 进 G1 同步起配网 SoftAP（SSID 与 G1 显示一致：AiPi-MagicV1- + MAC 后四位） */
+    if (axk_home_wfg_portal_start() != 0) {
+        AXK_LOGW("[ui] wifi portal start failed");
     }
     AXK_LOGI("[ui] wifi guide open (G1)");
+}
+
+/**
+ * @brief 100ms 轮询（配网弹窗打开时）：
+ *        · AP 有客户端来请求（DNS/TCP）→ G1 自动跳 G2
+ *        · STA 拿到 IP（axk_wifi_get_status connected）→ 自动关配网弹窗（并停门户）
+ *
+ * @param[in] t 定时器
+ * @return void
+ */
+static void axk_home_wfg_poll_cb(lv_timer_t *t)
+{
+    bool conn = false;
+
+    (void)t;
+    if (s_wfg_modal == NULL) {
+        return;
+    }
+    axk_wifi_get_status(&conn, NULL, NULL);
+    if (conn) {
+        AXK_LOGI("[ui] wifi STA connected -> auto close guide");
+        axk_home_wfg_close();
+        return;
+    }
+    if ((s_wfg_state == AXK_WFG_G1) && (s_wfg_g2_suppress == 0U) && axk_wifi_portal_client_seen()) {
+        AXK_LOGI("[ui] wifi guide: client request seen -> auto G1 to G2");
+        axk_home_wfg_show(AXK_WFG_G2);
+    }
 }
 
 static void axk_home_wifi_click_cb(lv_event_t *e)
@@ -2407,6 +2459,7 @@ static const uint8_t s_rgb_preset_sat[AXK_RGB_NUM_DOTS] = {34U, 84U, 70U, 45U, 9
 static const int16_t s_rgb_dot_x[AXK_RGB_NUM_DOTS] = {41, 106, 171, 237, 302, 367};
 
 static lv_obj_t *s_rgb;
+static lv_obj_t *s_rgb_cover;          /* 横滑/动画期间垫在 s_rgb 正下方的不透明无圆角同色底（顶层覆盖优化） */
 static uint8_t s_rgb_open;
 static uint8_t s_rgb_closing;
 static uint8_t s_rgb_drag;         /* 1 = 主页横向滑动候选（未见页） */
@@ -3553,10 +3606,41 @@ static void axk_home_rgb_sw_cb(lv_event_t *e)
     AXK_LOGI("[ui] rgb power -> %s", (s_cc_led_on != 0U) ? "on" : "off");
 }
 
-/** @brief 开合动画的 exec 回调：把 var 的 x 设为 v */
+/** @brief 设置 s_rgb 的 x，并同步移动其下的方形垫底（保持同 x） */
+static void axk_home_rgb_set_x(int32_t x)
+{
+    lv_obj_set_x(s_rgb, x);
+    if (s_rgb_cover != NULL) {
+        lv_obj_set_x(s_rgb_cover, x);
+    }
+}
+
+/** @brief 显示 s_rgb 的垫底（放在 s_rgb 正下方、同 x） */
+static void axk_home_rgb_cover_show(void)
+{
+    if ((s_rgb_cover == NULL) || (s_rgb == NULL)) {
+        return;
+    }
+    lv_obj_remove_flag(s_rgb_cover, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(s_rgb_cover, lv_obj_get_x(s_rgb));
+    lv_obj_move_to_index(s_rgb_cover, lv_obj_get_index(s_rgb));   /* s_rgb 正下方 */
+}
+
+/** @brief 隐藏 s_rgb 的垫底（离开 RGB 页 / 取消跟手时） */
+static void axk_home_rgb_cover_hide(void)
+{
+    if (s_rgb_cover != NULL) {
+        lv_obj_add_flag(s_rgb_cover, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/** @brief 开合动画的 exec 回调：把 var 的 x 设为 v（s_rgb 的垫底一起移动） */
 static void axk_home_rgb_x_exec(void *var, int32_t v)
 {
     lv_obj_set_x((lv_obj_t *)var, v);
+    if ((var == (void *)s_rgb) && (s_rgb_cover != NULL)) {
+        lv_obj_set_x(s_rgb_cover, v);
+    }
 }
 
 /** @brief 关闭动画完成：隐藏页面、复位 x=-460、清 closing/animating */
@@ -3570,6 +3654,7 @@ static void axk_home_rgb_close_done(lv_anim_t *a)
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
     s_rgb_closing = 0U;
     s_rgb_animating = 0U;
+    axk_home_rgb_cover_hide();
     axk_home_rgb_led_stop();           /* 离开 RGB 页 → 删掉 WS2812 worker */
 }
 
@@ -3579,7 +3664,7 @@ static void axk_home_rgb_open_done(lv_anim_t *a)
     (void)a;
     if (s_rgb != NULL) {
         /* lv_anim_path_ease_in_out 的贝塞尔是整数近似，末帧停在 -2 而非 0 → 显式吸附终点 */
-        lv_obj_set_x(s_rgb, 0);
+        axk_home_rgb_set_x(0);
         lv_obj_invalidate(s_rgb);
     }
     s_rgb_animating = 0U;
@@ -3632,6 +3717,7 @@ static void axk_home_rgb_open(void)
     (void)lv_anim_delete(s_rgb, axk_home_rgb_x_exec);
     lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_rgb);
+    axk_home_rgb_cover_show();
     axk_home_rgb_update_ui();
 
     x = lv_obj_get_x(s_rgb);
@@ -3674,6 +3760,12 @@ static void axk_home_rgb_create(lv_obj_t *s)
                          AXK_RGB_COL_BD, LV_OPA_COVER, 1);
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+    /* 顶层覆盖垫底：与 s_rgb 同色、无圆角、460×460，跟随 s_rgb 一起移动；让 LVGL 的 top-object
+     * 覆盖检查通过 → 只画 垫底+s_rgb，不再每帧重画下面的首页（之前 80-120ms/帧 → ~10fps）。 */
+    s_rgb_cover = axk_home_box(s, -460, 0, 460, 460, 0, AXK_RGB_COL_BG, LV_OPA_COVER,
+                               0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_rgb_cover, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(s_rgb_cover, lv_obj_get_index(s_rgb));
 
     /* 标题（20px 微软雅黑 Bold） */
     (void)axk_home_label(s_rgb, "氛围灯", 0xFFFFFFU, &axk_rgb_font_title, 19, 15);
@@ -5601,7 +5693,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             dxc = -460;
         }
         s_rgb_close_dx = dxc;
-        lv_obj_set_x(s_rgb, dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
+        axk_home_rgb_set_x(dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
         return;
     }
     if (s_rgb_drag != 0U) {
@@ -5621,6 +5713,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                 }
                 lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_move_foreground(s_rgb);
+                axk_home_rgb_cover_show();
                 axk_home_rgb_update_ui();
                 s_rgb_drag_dir = (dxr > 0) ? 1 : -1;
                 s_rgb_drag_shown = 1U;
@@ -5640,7 +5733,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                 if (dxr > 460) {
                     dxr = 460;
                 }
-                lv_obj_set_x(s_rgb, dxr - 460);   /* 右滑：上一页（RGB 从左进，像主页往右滑出） */
+                axk_home_rgb_set_x(dxr - 460);   /* 右滑：上一页（RGB 从左进，像主页往右滑出） */
             } else {
                 if (dxr > 0) {
                     dxr = 0;
@@ -5648,7 +5741,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                 if (dxr < -460) {
                     dxr = -460;
                 }
-                lv_obj_set_x(s_rgb, dxr + 460);   /* 左滑：下一页，页从右进 */
+                axk_home_rgb_set_x(dxr + 460);   /* 左滑：下一页，页从右进 */
             }
             s_rgb_drag_dx = dxr;
             return;
@@ -5751,7 +5844,7 @@ static void axk_home_cc_released(void)
             axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
             AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
         } else {
-            lv_obj_set_x(s_rgb, 0);
+            axk_home_rgb_set_x(0);
         }
         return;
     }
@@ -5771,6 +5864,7 @@ static void axk_home_cc_released(void)
             } else {
                 lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_rgb, -460, 0);
+                axk_home_rgb_cover_hide();
             }
             return;
         }
@@ -5827,12 +5921,13 @@ static void axk_home_cc_lost(void)
     if (s_rgb_close_drag != 0U) {
         s_rgb_close_drag = 0U;
         s_rgb_close_shown = 0U;
-        lv_obj_set_x(s_rgb, 0);
+        axk_home_rgb_set_x(0);
     }
     if (s_rgb_drag != 0U) {
         if (s_rgb_drag_shown != 0U) {
             lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_pos(s_rgb, -460, 0);
+            axk_home_rgb_cover_hide();
         }
         s_rgb_drag = 0U;
         s_rgb_drag_shown = 0U;
@@ -6220,6 +6315,10 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
         lv_timer_delete(s_refresh_timer);
         s_refresh_timer = NULL;
     }
+    if (s_wfg_poll_timer != NULL) {
+        lv_timer_delete(s_wfg_poll_timer);
+        s_wfg_poll_timer = NULL;
+    }
     if (s_set_info_timer != NULL) {
         lv_timer_delete(s_set_info_timer);
         s_set_info_timer = NULL;
@@ -6237,6 +6336,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_wfg_modal = NULL;
     s_wfg_panel = NULL;
     s_wfg_state = AXK_WFG_G1;
+    s_wfg_g2_suppress = 0U;
     s_alert_modal = NULL;
     s_card_modal = NULL;
     s_card_modal_age = NULL;
@@ -6246,6 +6346,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_cc_time_on = 1U;
     s_cc_led_on = 1U;
     s_rgb = NULL;
+    s_rgb_cover = NULL;
     s_rgb_open = 0U;
     s_rgb_closing = 0U;
     s_rgb_drag = 0U;
@@ -6380,6 +6481,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESS_LOST, NULL);
     s_refresh_timer = lv_timer_create(axk_home_refresh_cb, 1000U, NULL);
+    s_wfg_poll_timer = lv_timer_create(axk_home_wfg_poll_cb, 100U, NULL);
     axk_home_refresh_cb(NULL);
     AXK_LOGI("[ui] home built (V7 narrow clock / stretched cards, blue)");
     return s;

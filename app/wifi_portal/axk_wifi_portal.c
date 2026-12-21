@@ -3,7 +3,7 @@
  * @brief   配网门户：把 AiPi 配网页写入 Flash（0x300000 的 64KB 对齐余量区，OTA 不覆盖）；
  *          起开放 SoftAP AiPi-MagicV1-XXXX（2.4G，192.168.4.1/24 + DHCP）；
  *          HTTP 80：本地 Host → 页面（从 Flash 读）；非本地 Host → 302 → http://192.168.4.1/ ；
- *          UDP 53：任何域名 A 查询都答 192.168.4.1（TTL 30），其它类型回 NOERROR 空答。
+ *          UDP 53：任何域名 A 查询都答 192.168.4.1（TTL 1），其它类型回 NOERROR 空答。
  *
  * 说明：lwIP 只有 raw API（LWIP_SOCKET=0），HTTP/DNS 都用 raw pcb + 回调；
  *       本模块的 API 从 LVGL 任务调用，lwip 核心操作都套 LOCK_TCPIP_CORE()/UNLOCK_TCPIP_CORE()。
@@ -24,6 +24,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_wifi_portal.h"
 #include "axk_wifi_page_blob.h"
+#include "axk_wifi_page_gz_blob.h"
 #include "wifi_mgmr_ext.h"
 
 /** @brief 配网页在 Flash 中的存放区：bank0/bank1 之间 0x300000..0x310000 的 64KB 对齐余量（未分配、OTA 不动） */
@@ -35,6 +36,9 @@
 
 #define AXK_WFP_MAX_CONN     4U
 #define AXK_WFP_REQ_MAX      768U
+#define AXK_WFP_GZ_BASE      0x30A000U     /* 配网页(gzip) 的 Flash 区，0x30A000..0x30D000 */
+#define AXK_WFP_GZ_MAX       (16U * 1024U)
+#define AXK_WFP_GZ_MAGIC     0x5A504657U    /* "WFPZ" */
 
 /** @brief Flash 页头：magic + len + crc32 + rsvd */
 typedef struct {
@@ -52,6 +56,8 @@ typedef struct {
     uint32_t page_off;
     uint8_t used;
     uint8_t sending;
+    const uint8_t *body;       /* 本次回包的 body（纯页 or gzip 页） */
+    uint32_t body_len;
 } axk_wfp_conn_t;
 
 static uint8_t s_wfp_started;
@@ -62,9 +68,13 @@ static axk_wfp_conn_t s_wfp_conns[AXK_WFP_MAX_CONN];
 static uint32_t s_wfp_req_n;
 static uint32_t s_wfp_redir_n;
 static uint32_t s_wfp_dns_n;
+static volatile uint8_t s_wfp_client_seen;   /* 是否已有客户端来请求（DNS/TCP）→ G1 自动跳 G2 */
 /** @brief 从 Flash 读出的配网页（HTTP 回包直接从这里分块发） */
 __attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_wfp_page[AXK_WFP_PAGE_MAX];
 static uint32_t s_wfp_page_len;
+/** @brief 从 Flash 读出的 gzip 页面（Accept-Encoding: gzip 的客户端发这份，9582B → 约 1/3 大小） */
+__attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_wfp_gz_page[AXK_WFP_GZ_MAX];
+static uint32_t s_wfp_gz_len;
 
 /**
  * @brief 标准 CRC32（多项式 0xEDB88320），用于校验 Flash 里的配网页是否完整
@@ -157,6 +167,65 @@ static int32_t axk_wfp_page_ensure(void)
     return 0;
 }
 
+/**
+ * @brief 确保 gzip 配网页（9582B）已写入 Flash 0x30A000，并读入 s_wfp_gz_page
+ *
+ * @return int32_t 0 成功；-1 失败（失败时仍可只用纯页）
+ */
+static int32_t axk_wfp_gz_ensure(void)
+{
+    axk_wfp_hdr_t h;
+    uint32_t want_len = axk_wifi_page_gz_len;
+    uint32_t want_crc;
+    bool ok = false;
+
+    if ((want_len == 0U) || (want_len > AXK_WFP_GZ_MAX)) {
+        return -1;
+    }
+    want_crc = axk_wfp_crc32(axk_wifi_page_gz, want_len);
+    if (bflb_flash_read(AXK_WFP_GZ_BASE, (uint8_t *)&h, (uint32_t)sizeof(h)) == 0) {
+        if ((h.magic == AXK_WFP_GZ_MAGIC) && (h.len == want_len) && (h.crc32 == want_crc)) {
+            if (bflb_flash_read(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_wfp_gz_page, want_len) == 0) {
+                if (axk_wfp_crc32(s_wfp_gz_page, want_len) == want_crc) {
+                    ok = true;
+                }
+            }
+        }
+    }
+    if (!ok) {
+        uint32_t total = AXK_WFP_HDR_SIZE + want_len;
+        uint32_t erase_len = (total + 4095U) & ~4095U;
+
+        AXK_LOGI("[wfp] gz page not in flash -> write %u bytes @0x%x", (unsigned)want_len,
+                 (unsigned)AXK_WFP_GZ_BASE);
+        memcpy(s_wfp_gz_page, axk_wifi_page_gz, want_len);
+        if (bflb_flash_erase(AXK_WFP_GZ_BASE, erase_len) != 0) {
+            return -1;
+        }
+        h.magic = AXK_WFP_GZ_MAGIC;
+        h.len = want_len;
+        h.crc32 = want_crc;
+        h.rsvd = 0U;
+        if ((bflb_flash_write(AXK_WFP_GZ_BASE, (const uint8_t *)&h, (uint32_t)sizeof(h)) != 0) ||
+            (bflb_flash_write(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_wfp_gz_page, want_len) != 0)) {
+            return -1;
+        }
+        memset(&h, 0, sizeof(h));
+        (void)bflb_flash_read(AXK_WFP_GZ_BASE, (uint8_t *)&h, (uint32_t)sizeof(h));
+        (void)bflb_flash_read(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_wfp_gz_page, want_len);
+        if ((h.magic != AXK_WFP_GZ_MAGIC) || (h.len != want_len) ||
+            (axk_wfp_crc32(s_wfp_gz_page, want_len) != want_crc)) {
+            return -1;
+        }
+        AXK_LOGI("[wfp] gz page written to flash ok: %u bytes crc=%08x", (unsigned)want_len,
+                 (unsigned)want_crc);
+    } else {
+        AXK_LOGI("[wfp] gz page from flash: %u bytes @0x%x", (unsigned)want_len, (unsigned)AXK_WFP_GZ_BASE);
+    }
+    s_wfp_gz_len = want_len;
+    return 0;
+}
+
 /* ============================== HTTP (raw tcp, port 80) ============================== */
 
 /** @brief 小写化比较：s 的前 n 字节是否等于已小写的 lit */
@@ -193,6 +262,29 @@ static const char *axk_wfp_req_host(const char *req, uint16_t n, uint16_t *len)
         i++;
     }
     return NULL;
+}
+
+/** @brief 请求头里 Accept-Encoding 是否含 gzip（决定发 9582B 的 gzip 页，还是 31044B 的原始页） */
+static bool axk_wfp_req_accepts_gzip(const char *req, uint16_t n)
+{
+    uint16_t i = 0U;
+
+    while (i + 16U < n) {
+        if ((i == 0U || (req[i - 1U] == '\n')) && axk_wfp_starts_ci(req + i, "accept-encoding:", 16U)) {
+            uint16_t j = (uint16_t)(i + 16U);
+            uint16_t e;
+
+            while ((j < n) && (req[j] != '\r') && (req[j] != '\n')) j++;
+            e = j;
+            for (i = (uint16_t)(i + 16U); i + 4U <= e; i++) {
+                if (axk_wfp_starts_ci(req + i, "gzip", 4U)) return true;
+            }
+            return false;
+        }
+        while ((i < n) && (req[i] != '\n')) i++;
+        i++;
+    }
+    return false;
 }
 
 /** @brief 释放一个连接槽 */
@@ -235,9 +327,9 @@ static void axk_wfp_send_body(axk_wfp_conn_t *c)
     if ((pcb == NULL) || (c->sending == 0U)) {
         return;
     }
-    while (c->page_off < s_wfp_page_len) {
+    while (c->page_off < c->body_len) {
         uint32_t room = (uint32_t)tcp_sndbuf(pcb);
-        uint32_t n = s_wfp_page_len - c->page_off;
+        uint32_t n = c->body_len - c->page_off;
         err_t e;
 
         if (room == 0U) {
@@ -245,7 +337,7 @@ static void axk_wfp_send_body(axk_wfp_conn_t *c)
         }
         if (n > room) n = room;
         if (n > 4096U) n = 4096U;
-        e = tcp_write(pcb, s_wfp_page + c->page_off, (uint16_t)n, TCP_WRITE_FLAG_COPY);
+        e = tcp_write(pcb, c->body + c->page_off, (uint16_t)n, TCP_WRITE_FLAG_COPY);
         if (e == ERR_MEM) {
             break;
         }
@@ -256,7 +348,7 @@ static void axk_wfp_send_body(axk_wfp_conn_t *c)
         c->page_off += n;
     }
     (void)tcp_output(pcb);
-    if (c->page_off >= s_wfp_page_len) {
+    if (c->page_off >= c->body_len) {
         /* 全部入队：摘回调，让 lwip 把剩余数据发完后自己回收 pcb */
         tcp_arg(pcb, NULL);
         tcp_recv(pcb, NULL);
@@ -309,18 +401,23 @@ static void axk_wfp_handle_req(axk_wfp_conn_t *c)
         }
     }
     if (local) {
-        char hdr[256];
+        char hdr[320];
         int n;
+        bool use_gz = (s_wfp_gz_len != 0U) && axk_wfp_req_accepts_gzip(req, c->len);
 
         s_wfp_req_n++;
+        c->body = use_gz ? s_wfp_gz_page : s_wfp_page;
+        c->body_len = use_gz ? s_wfp_gz_len : s_wfp_page_len;
         n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 200 OK\r\n"
                      "Content-Type: text/html; charset=utf-8\r\n"
+                     "%s"
                      "Content-Length: %u\r\n"
                      "Cache-Control: no-store, no-cache, must-revalidate\r\n"
                      "Connection: close\r\n"
                      "\r\n",
-                     (unsigned)s_wfp_page_len);
+                     use_gz ? "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n" : "",
+                     (unsigned)c->body_len);
         if ((n <= 0) || ((uint32_t)n >= sizeof(hdr)) ||
             (axk_wfp_write_all(c->pcb, hdr, (uint16_t)n) != ERR_OK)) {
             axk_wfp_conn_abort(c);
@@ -329,7 +426,8 @@ static void axk_wfp_handle_req(axk_wfp_conn_t *c)
         c->sending = 1U;
         c->page_off = 0U;
         axk_wfp_send_body(c);
-        AXK_LOGI("[wfp] http GET host=192.168.4.1 -> page %u bytes", (unsigned)s_wfp_page_len);
+        AXK_LOGI("[wfp] http GET host=192.168.4.1 -> page %u bytes%s", (unsigned)c->body_len,
+                 use_gz ? " (gzip)" : "");
     } else {
         static const char redir[] =
             "HTTP/1.1 302 Found\r\n"
@@ -425,6 +523,7 @@ static err_t axk_wfp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
         return ERR_ABRT;
     }
     AXK_LOGI("[wfp] tcp accept (client connected)");
+    s_wfp_client_seen = 1U;
     for (i = 0U; i < AXK_WFP_MAX_CONN; i++) {
         if (s_wfp_conns[i].used == 0U) {
             c = &s_wfp_conns[i];
@@ -483,9 +582,9 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
     if (p == NULL) {
         return;
     }
+    s_wfp_client_seen = 1U;
     n = pbuf_copy_partial(p, q, (uint16_t)sizeof(q), 0U);
     pbuf_free(p);
-    AXK_LOGI("[wfp] dns rx len=%u", (unsigned)n);
     if (n < 12U) {
         return;
     }
@@ -497,7 +596,6 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
         return;
     }
     qtype = (uint16_t)(((uint16_t)q[qend] << 8) | q[qend + 1U]);
-    AXK_LOGI("[wfp] dns qtype=%u qend=%u", (unsigned)qtype, (unsigned)qend);
     /* 头：QR=1 AA=1（保留 RD），RA=0 rcode=0；QDCOUNT=1；ANCOUNT 按类型 */
     q[2] = (uint8_t)(0x84U | (q[2] & 0x01U));
     q[3] = 0x80U;   /* RA=1：有递归解析服务（部分客户端要求） */
@@ -513,7 +611,7 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
         q[o++] = 0xC0U; q[o++] = 0x0CU;            /* 指向问题里的域名 */
         q[o++] = 0x00U; q[o++] = 0x01U;            /* TYPE A */
         q[o++] = 0x00U; q[o++] = 0x01U;            /* CLASS IN */
-        q[o++] = 0x00U; q[o++] = 0x00U; q[o++] = 0x00U; q[o++] = 30U;   /* TTL 30s */
+        q[o++] = 0x00U; q[o++] = 0x00U; q[o++] = 0x00U; q[o++] = 1U;    /* TTL 1s（更快重新查询） */
         q[o++] = 0x00U; q[o++] = 0x04U;            /* RDLENGTH 4 */
         q[o++] = 192U; q[o++] = 168U; q[o++] = 4U; q[o++] = 1U;
     }
@@ -540,6 +638,16 @@ bool axk_wifi_portal_running(void)
 }
 
 /**
+ * @brief 门户是否已收到客户端请求（DNS/TCP accept）——G1 自动跳 G2 用
+ *
+ * @return bool true=有客户端来过（start 时清）
+ */
+bool axk_wifi_portal_client_seen(void)
+{
+    return s_wfp_client_seen != 0U;
+}
+
+/**
  * @brief 启动配网门户：页面写 Flash → SoftAP（开放）→ HTTP 80 / DNS 53
  *
  * @param[in] ssid SoftAP SSID（AiPi-MagicV1-XXXX）
@@ -559,6 +667,10 @@ int32_t axk_wifi_portal_start(const char *ssid)
     }
     if (axk_wfp_page_ensure() != 0) {
         return -1;
+    }
+    if (axk_wfp_gz_ensure() != 0) {
+        AXK_LOGW("[wfp] gzip page unavailable -> serve plain only");
+        s_wfp_gz_len = 0U;
     }
     memset(&ap, 0, sizeof(ap));
     ap.ssid = (char *)ssid;
@@ -614,6 +726,7 @@ int32_t axk_wifi_portal_start(const char *ssid)
         return -1;
     }
     memset(s_wfp_conns, 0, sizeof(s_wfp_conns));
+    s_wfp_client_seen = 0U;
     s_wfp_started = 1U;
     AXK_LOGI("[wfp] portal ready: HTTP :80 + DNS :53 -> 192.168.4.1 (captive 302)");
     return 0;

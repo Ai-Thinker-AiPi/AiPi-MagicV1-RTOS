@@ -54,6 +54,15 @@ bool axk_wifi_has_error(void);
 int32_t axk_wifi_get_ssid(char *buf, uint32_t len);
 
 /**
+ * @brief 设置 WiFi 凭据（写 Flash + 发起连接）
+ *
+ * @param[in] ssid SSID
+ * @param[in] key  密码（开放网络传 NULL/""）
+ * @return int32_t 0 成功；-1 失败
+ */
+int32_t axk_wifi_set_credentials(const char *ssid, const char *key);
+
+/**
  * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗用：无凭据时按钮显示「配置WiFi」）
  *
  * @return bool true=有凭据；false=无凭据
