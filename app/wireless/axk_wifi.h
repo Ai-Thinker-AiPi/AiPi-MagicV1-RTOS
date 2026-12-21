@@ -62,12 +62,112 @@ int32_t axk_wifi_get_ssid(char *buf, uint32_t len);
  */
 int32_t axk_wifi_set_credentials(const char *ssid, const char *key);
 
+/** @brief 配网流程状态（门户 /api/wifi/status 与设备 UI 共用） */
+typedef enum {
+    AXK_WIFI_PROV_IDLE = 0,        /**< 没有进行中的配网尝试 */
+    AXK_WIFI_PROV_CONNECTING = 1,  /**< 已提交凭据，正在连接路由器 */
+    AXK_WIFI_PROV_OBTAINING_IP = 2,/**< 已关联，等待 DHCP 拿 IP */
+    AXK_WIFI_PROV_OK = 3,          /**< 已拿到 IP（配网成功） */
+    AXK_WIFI_PROV_FAIL = 4,        /**< 本次尝试失败，等用户重试 */
+} axk_wifi_prov_state_t;
+
+/** @brief 一条扫描结果（门户 /api/wifi/scan 用） */
+typedef struct {
+    char ssid[33];  /**< SSID（以 \0 结尾） */
+    int8_t rssi;    /**< 信号强度 dBm */
+    uint8_t lock;   /**< 1=加密，0=开放 */
+} axk_wifi_scan_ap_t;
+
+/**
+ * @brief 取配网流程状态（POST 凭据后由 WiFi 事件推进）
+ *
+ * @return axk_wifi_prov_state_t 当前状态
+ */
+axk_wifi_prov_state_t axk_wifi_prov_state_get(void);
+
+/**
+ * @brief 配网用：用已知的目标信道直接 quickconnect（跳过扫描）
+ *
+ * @param[in] ssid    SSID
+ * @param[in] key     密码（可空）
+ * @param[in] channel 目标 2.4G/5G 信道（1..14 / 36..165）；0=未知（走普通连接）
+ * @return int32_t 0 成功；-1 失败
+ */
+int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel);
+
+/**
+ * @brief 配网用：让当前 SoftAP 通过 CSA 迁移到指定信道（不踢已关联客户端）
+ *
+ * @param[in] channel 目标信道（需与当前 AP 同频段）
+ * @return int32_t 0 成功排队；<0 失败
+ */
+int32_t axk_wifi_ap_move_channel(uint8_t channel);
+
+/**
+ * @brief 在上次扫描结果里查某个 SSID 的信道
+ *
+ * @param[in]  ssid SSID
+ * @param[out] ch   信道
+ * @return int32_t 0 找到；-1 没找到
+ */
+int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch);
+
+/**
+ * @brief 取「当前/上次尝试的 STA SSID」（页面显示当前连接的 WiFi 名用）
+ *
+ * @param[out] buf 输出缓冲
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 有名字；-1 没有
+ */
+int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len);
+
+/**
+ * @brief 取配网成功后的 STA IPv4 地址
+ *
+ * @param[out] buf 输出缓冲
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 成功；-1 未拿到地址/参数错
+ */
+int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len);
+
+/**
+ * @brief 发起一次全信道 WiFi 扫描（门户 /api/wifi/scan 用，异步）
+ *
+ * @return int32_t 0=已发起/正在扫描；<0=失败
+ */
+int32_t axk_wifi_scan_start(void);
+
+/**
+ * @brief 扫描是否已完成（结果可读）
+ *
+ * @return bool true=结果就绪
+ */
+bool axk_wifi_scan_ready(void);
+
+/**
+ * @brief 消费扫描结果（读完清 done，允许再次扫描）
+ *
+ * @return void
+ */
+void axk_wifi_scan_ack(void);
+
+/**
+ * @brief 把最近一次扫描结果压成页面要的 [{ssid,signal,lock}]（按信号降序、同 SSID 去重）
+ *
+ * @param[out] out 输出数组
+ * @param[in]  max 最多写多少条
+ * @return uint32_t 实际条数
+ */
+uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max);
+
 /**
  * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗用：无凭据时按钮显示「配置WiFi」）
  *
  * @return bool true=有凭据；false=无凭据
  * @note 目前凭据来自 axk_wifi_start() 的入参（无掉电存储，main 传 NULL → false）。
  */
+bool axk_wifi_ap_client_gone_take(void);
+bool axk_wifi_ap_client_connected(void);
 bool axk_wifi_has_credentials(void);
 
 /**

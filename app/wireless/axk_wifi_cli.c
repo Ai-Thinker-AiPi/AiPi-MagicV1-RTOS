@@ -17,6 +17,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_wifi.h"
+#include "axk_wifi_cred.h"
 
 /**
  * @brief wifi 命令入口
@@ -54,6 +55,18 @@ static int cmd_wifi(int argc, char **argv)
 
     if (strcmp(argv[1], "reconnect") == 0) {
         axk_wifi_reconnect();
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "cred") == 0) && (argc >= 3)) {
+        if (strcmp(argv[2], "clear") == 0) {
+            int32_t cr = axk_wifi_cred_clear();
+            AXK_LOGI("wifi cred clear ret=%d", (int)cr);
+        } else if (strcmp(argv[2], "status") == 0) {
+            AXK_LOGI("wifi cred saved=%d", (int)axk_wifi_has_credentials());
+        } else {
+            AXK_LOGE("wifi cred status|clear");
+        }
         return 0;
     }
 

@@ -967,7 +967,13 @@ static lv_obj_t *s_wfg_modal;   /* 弹窗遮罩（整屏） */
 static lv_obj_t *s_wfg_panel;   /* 当前状态的面板（切换状态时删掉重建） */
 static uint8_t s_wfg_state = AXK_WFG_G1;
 static uint8_t s_wfg_g2_suppress;      /* G2「返回」→G1 后不再自动跳回 G2（重试/重开时清） */
+static uint32_t s_wfg_seen_ms;         /* client_seen 首次看到的 tick：等 1s 让 HTTP 页面发完再跳 G2 */
 static lv_timer_t *s_wfg_poll_timer;   /* 100ms：G1→G2 自动跳 + STA 连上后自动关弹窗 */
+static lv_timer_t *s_wfg_spin_timer;  /* 「等待…」旋转指示自驱定时器（低帧率） */
+static lv_obj_t *s_wfg_spin_obj;      /* 当前 spinner 弧对象 */
+static int16_t s_wfg_spin_deg;        /* 当前旋转角（度） */
+static uint32_t s_wfg_g4_ms;          /* 进入 G4 的 tick（兜底关弹窗） */
+static uint32_t s_wfg_close_at;       /* 手机取到 ok 后预约关弹窗的 tick */
 
 extern const lv_font_t axk_set_font_small13;
 extern const lv_font_t axk_set_font_body14;
@@ -1001,9 +1007,17 @@ static void axk_home_wfg_close(void)
     if (s_wfg_modal != NULL) {
         lv_obj_delete(s_wfg_modal);
     }
+    if (s_wfg_spin_timer != NULL) {
+        lv_timer_delete(s_wfg_spin_timer);
+        s_wfg_spin_timer = NULL;
+    }
+    s_wfg_spin_obj = NULL;
     s_wfg_modal = NULL;
     s_wfg_panel = NULL;
     s_wfg_state = AXK_WFG_G1;
+    s_wfg_seen_ms = 0U;
+    s_wfg_g4_ms = 0U;
+    s_wfg_close_at = 0U;
     axk_wifi_portal_stop();     /* 离开配网弹窗：关 HTTP/DNS + SoftAP */
 }
 
@@ -1116,6 +1130,20 @@ static lv_obj_t *axk_home_wfg_status_card(lv_obj_t *panel, int32_t y, uint8_t ro
                         LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
 }
 
+/** @brief 自驱低速 spinner：每 160ms 走 30°，代替 lv_spinner 的 60fps 内置动画 */
+static void axk_home_wfg_spin_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_wfg_spin_obj == NULL) {
+        return;
+    }
+    s_wfg_spin_deg = (int16_t)(s_wfg_spin_deg + 30);
+    if (s_wfg_spin_deg >= 360) {
+        s_wfg_spin_deg = (int16_t)(s_wfg_spin_deg - 360);
+    }
+    lv_arc_set_angles(s_wfg_spin_obj, s_wfg_spin_deg, s_wfg_spin_deg + 240);
+}
+
 /**
  * @brief 配网引导状态卡一行：左键 + 右侧状态（图标在文字左：蓝勾/转圈/空圆/琥珀叉）
  *
@@ -1161,7 +1189,18 @@ static void axk_home_wfg_status_row(lv_obj_t *card, uint8_t idx, const char *key
         lv_obj_set_style_arc_width(sp, 2, LV_PART_INDICATOR);
         lv_obj_set_style_arc_color(sp, lv_color_hex(0x3F9BFFU), LV_PART_INDICATOR);
         lv_obj_set_style_arc_opa(sp, LV_OPA_COVER, LV_PART_INDICATOR);
-        lv_spinner_set_anim_params(sp, 900, 240);
+        /* 保留 spinner 的弧外观，但停掉它自带的每帧弧角动画（60fps → LVGL 每帧整屏
+         * flush，duty 96%）。改为自驱定时器 160ms 转 30°（≈6fps）：看得见在转，
+         * 而每帧的整帧拷贝只有约 1/10，不再拖慢 lwIP 的回应。 */
+        lv_anim_delete(sp, NULL);
+        lv_arc_set_angles(sp, 0, 240);
+        if (s_wfg_spin_timer != NULL) {
+            lv_timer_delete(s_wfg_spin_timer);
+            s_wfg_spin_timer = NULL;
+        }
+        s_wfg_spin_obj = sp;
+        s_wfg_spin_deg = 0;
+        s_wfg_spin_timer = lv_timer_create(axk_home_wfg_spin_timer_cb, 160U, NULL);
     } else if (kind == 2U) {
         (void)axk_home_box(card, ix, y + 13, 19, 19, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
                            0x3A414CU, LV_OPA_COVER, 1);
@@ -1257,6 +1296,7 @@ static void axk_home_wfg_g1_retry_cb(lv_event_t *e)
         AXK_LOGW("[ui] wifi guide G1 retry: portal start failed");
     }
     s_wfg_g2_suppress = 0U;
+    s_wfg_seen_ms = 0U;
     AXK_LOGI("[ui] wifi guide G1 retry -> portal restarted (stay G1)");
 }
 
@@ -1433,8 +1473,22 @@ static void axk_home_wfg_build_g4(void)
     lv_obj_set_width(lbl, 400);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     card = axk_home_wfg_status_card(panel, card_y, 2U);
-    axk_home_wfg_value_row(card, 0U, "WiFi 名称", "FAE@Seahi");
-    axk_home_wfg_value_row(card, 1U, "IP 地址", "192.168.1.42");
+    {
+        char gssid[33];
+        char gip[24];
+
+        gssid[0] = '\0';
+        gip[0] = '\0';
+        (void)axk_wifi_get_ssid(gssid, (uint32_t)sizeof(gssid));
+        if (gssid[0] == '\0') {
+            (void)snprintf(gssid, sizeof(gssid), "--");
+        }
+        if (axk_wifi_prov_ip_get(gip, (uint32_t)sizeof(gip)) != 0) {
+            (void)snprintf(gip, sizeof(gip), "--");
+        }
+        axk_home_wfg_value_row(card, 0U, "WiFi 名称", gssid);
+        axk_home_wfg_value_row(card, 1U, "IP 地址", gip);
+    }
     axk_home_wfg_button(panel, 121, act_y, 192, "完成", true, axk_home_wfg_done_cb);
 }
 
@@ -1456,8 +1510,17 @@ static void axk_home_wfg_build_g5(void)
     lbl = axk_home_label(panel, "配网未完成", AXK_WFG_COL_TEXT, &axk_wfg_font_title21, 17, 130);
     lv_obj_set_width(lbl, 400);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lbl = axk_home_label(panel, "无法连接到 FAE@Seahi，请检查 WiFi 密码后重试", AXK_WFG_COL_DIM,
-                         &axk_set_font_small13, 17, 156);
+    {
+        char fssid[33];
+        char fmsg[110];
+
+        fssid[0] = '\0';
+        (void)axk_wifi_get_ssid(fssid, (uint32_t)sizeof(fssid));
+        (void)snprintf(fmsg, sizeof(fmsg), "无法连接到 %s，请检查 WiFi 密码后重试",
+                       (fssid[0] != '\0') ? fssid : "WiFi");
+        lbl = axk_home_label(panel, fmsg, AXK_WFG_COL_DIM,
+                             &axk_set_font_small13, 17, 156);
+    }
     lv_obj_set_width(lbl, 400);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     card = axk_home_wfg_status_card(panel, card_y, 3U);
@@ -1479,6 +1542,11 @@ static void axk_home_wfg_show(uint8_t st)
     if ((s_wfg_modal == NULL) || (st >= AXK_WFG_STATE_NUM)) {
         return;
     }
+    if (s_wfg_spin_timer != NULL) {
+        lv_timer_delete(s_wfg_spin_timer);
+        s_wfg_spin_timer = NULL;
+    }
+    s_wfg_spin_obj = NULL;
     if (s_wfg_panel != NULL) {
         lv_obj_delete(s_wfg_panel);
         s_wfg_panel = NULL;
@@ -1523,6 +1591,9 @@ static void axk_home_wfg_open(void)
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mask, axk_home_wfg_mask_cb, LV_EVENT_CLICKED, NULL);
     s_wfg_g2_suppress = 0U;
+    s_wfg_seen_ms = 0U;
+    s_wfg_g4_ms = 0U;
+    s_wfg_close_at = 0U;
     axk_home_wfg_show(AXK_WFG_G1);
     /* 进 G1 同步起配网 SoftAP（SSID 与 G1 显示一致：AiPi-MagicV1- + MAC 后四位） */
     if (axk_home_wfg_portal_start() != 0) {
@@ -1542,20 +1613,86 @@ static void axk_home_wfg_open(void)
 static void axk_home_wfg_poll_cb(lv_timer_t *t)
 {
     bool conn = false;
+    axk_wifi_prov_state_t pst;
+    uint32_t now;
 
     (void)t;
     if (s_wfg_modal == NULL) {
         return;
     }
+    axk_wifi_portal_poll();      /* 挂起的 /api/wifi/scan 应答（等扫描结果） */
+
     axk_wifi_get_status(&conn, NULL, NULL);
+    pst = axk_wifi_prov_state_get();
+    now = lv_tick_get();
+
     if (conn) {
-        AXK_LOGI("[ui] wifi STA connected -> auto close guide");
-        axk_home_wfg_close();
+        if (s_wfg_state != AXK_WFG_G4) {
+            AXK_LOGI("[ui] wifi STA connected -> show G4");
+            axk_home_wfg_show(AXK_WFG_G4);
+            s_wfg_g4_ms = now;
+            s_wfg_close_at = 0U;
+        }
+        if (axk_wifi_portal_result_delivered()) {
+            if (s_wfg_close_at == 0U) {
+                s_wfg_close_at = now + 1500U;
+                AXK_LOGI("[ui] wifi STA connected; phone got ok -> close guide in 1.5s");
+            } else if ((int32_t)(now - s_wfg_close_at) >= 0) {
+                AXK_LOGI("[ui] wifi STA connected -> auto close guide");
+                axk_home_wfg_close();
+            }
+        } else if ((uint32_t)(now - s_wfg_g4_ms) >= 12000U) {
+            AXK_LOGW("[ui] wifi STA connected but phone did not fetch result -> auto close guide");
+            axk_home_wfg_close();
+        }
         return;
     }
+
+    if ((pst == AXK_WIFI_PROV_CONNECTING) || (pst == AXK_WIFI_PROV_OBTAINING_IP)) {
+        if (s_wfg_state != AXK_WFG_G3) {
+            AXK_LOGI("[ui] provisioning in progress -> G3");
+            axk_home_wfg_show(AXK_WFG_G3);
+        }
+        return;
+    }
+    if (pst == AXK_WIFI_PROV_FAIL) {
+        if (s_wfg_state != AXK_WFG_G5) {
+            AXK_LOGI("[ui] provisioning failed -> G5");
+            axk_home_wfg_show(AXK_WFG_G5);
+        }
+        return;
+    }
+
+    if ((s_wfg_state == AXK_WFG_G2) && axk_wifi_portal_page_opened()) {
+        AXK_LOGI("[ui] wifi guide: page served -> G3");
+        axk_home_wfg_show(AXK_WFG_G3);
+    }
+
+    {
+        bool gone = axk_wifi_ap_client_gone_take();     /* 始终消费掉，避免留下陈旧事件 */
+
+        if (gone && (s_wfg_state >= AXK_WFG_G2)) {
+            /* 手机断开 AP → 自动返回上一页；回 G1 时把 client_seen 清掉，避免又自动跳回 G2 */
+            uint8_t prev = (uint8_t)((uint8_t)s_wfg_state - 1U);
+
+            if (s_wfg_state == AXK_WFG_G5) {
+                prev = AXK_WFG_G2;
+            }
+            s_wfg_seen_ms = 0U;
+            if (prev == AXK_WFG_G1) {
+                axk_wifi_portal_client_seen_clear();
+            }
+            axk_home_wfg_show(prev);
+            AXK_LOGI("[ui] wifi guide: AP client left -> auto back to G%u", (unsigned)(prev + 1U));
+            return;
+        }
+    }
     if ((s_wfg_state == AXK_WFG_G1) && (s_wfg_g2_suppress == 0U) && axk_wifi_portal_client_seen()) {
+        s_wfg_seen_ms = 0U;
         AXK_LOGI("[ui] wifi guide: client request seen -> auto G1 to G2");
         axk_home_wfg_show(AXK_WFG_G2);
+    } else {
+        s_wfg_seen_ms = 0U;
     }
 }
 
@@ -6328,6 +6465,13 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
         lv_timer_delete(s_wfg_poll_timer);
         s_wfg_poll_timer = NULL;
     }
+    if (s_wfg_spin_timer != NULL) {
+        lv_timer_delete(s_wfg_spin_timer);
+        s_wfg_spin_timer = NULL;
+    }
+    s_wfg_spin_obj = NULL;
+    s_wfg_g4_ms = 0U;
+    s_wfg_close_at = 0U;
     if (s_set_info_timer != NULL) {
         lv_timer_delete(s_set_info_timer);
         s_set_info_timer = NULL;
@@ -6346,6 +6490,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_wfg_panel = NULL;
     s_wfg_state = AXK_WFG_G1;
     s_wfg_g2_suppress = 0U;
+    s_wfg_seen_ms = 0U;
     s_alert_modal = NULL;
     s_card_modal = NULL;
     s_card_modal_age = NULL;

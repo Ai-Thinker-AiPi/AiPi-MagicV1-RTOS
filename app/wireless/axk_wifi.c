@@ -57,11 +57,21 @@ static volatile bool s_axk_wifi_ps;
 static volatile bool s_axk_wifi_ps_wanted;
 
 static bool axk_wifi_begin(void);
+static volatile uint8_t s_axk_wifi_ap_client;   /* SoftAP 是否有客户端（AP_STA_ADD/DEL 事件维护） */
+static volatile uint8_t s_axk_wifi_ap_gone;     /* 有 AP 客户端断开（待 UI take） */
 static volatile bool s_axk_wifi_save_pending;   /* GOT IP 后由任务上下文把凭据写 Flash */
 static bool s_axk_wifi_quick;                   /* 本轮凭据来自 Flash 保存 → 用 quickconnect 快连 */
 static uint16_t s_axk_wifi_quick_freq;          /* 保存的频率1 (MHz) */
 static uint16_t s_axk_wifi_quick_freq2;         /* 保存的频率2 (MHz) */
 static uint16_t s_axk_wifi_got_freq;            /* GOT IP 时由信道换算的频率（保存用） */
+
+/** @brief 配网流程状态（axk_wifi_prov_state_t）；IDLE 表示不是配网触发的连接 */
+static volatile uint8_t s_axk_wifi_prov_state;
+/** @brief 门户扫描状态：0=idle 1=running 2=done */
+static volatile uint8_t s_axk_wifi_scan_state;
+#define AXK_WIFI_SCAN_MAX_ITEMS 64U
+/** @brief 扫描结果中转缓冲（wifi_mgmr_sta_scanlist_dump 直接写这里） */
+static wifi_mgmr_scan_item_t s_axk_wifi_scan_items[AXK_WIFI_SCAN_MAX_ITEMS];
 
 /** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
 static volatile uint8_t s_axk_wifi_band;
@@ -184,6 +194,9 @@ static void axk_wifi_task(void *arg)
             }
 
             for (uint32_t i = 0U; (i < 30U) && !s_axk_wifi_ip; i++) {
+                if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
+                    break;      /* 配网失败（事件已置 FAIL）→ 不傻等 15s */
+                }
                 vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
             }
 
@@ -196,12 +209,22 @@ static void axk_wifi_task(void *arg)
                 break;
             }
 
+            if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
+                break;          /* 本次配网失败：停止换频段重试，等用户重新提交 */
+            }
             (void)wifi_sta_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
 
         if (!online) {
             s_axk_wifi_error = true;
+            if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
+                AXK_LOGW("[wifi] provisioning failed -> wait for retry");
+                while (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
+                    vTaskDelay(pdMS_TO_TICKS(200));
+                }
+                continue;       /* 用户在门户重新提交（set_credentials 置 CONNECTING） */
+            }
             AXK_LOGE("[wifi] connect failed, retry in 5 s");
             vTaskDelay(pdMS_TO_TICKS(5000));
         }
@@ -323,10 +346,28 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
         case CODE_WIFI_ON_SCAN_DONE:
             AXK_LOGI("[wifi] scan done");
             (void)wifi_mgmr_sta_scanlist();
+            if (s_axk_wifi_scan_state == 1U) {
+                s_axk_wifi_scan_state = 2U;   /* 门户 /api/wifi/scan 的结果就绪 */
+            }
             break;
 
         case CODE_WIFI_ON_CONNECTED:
             AXK_LOGI("[wifi] associated");
+            if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
+                (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {
+                s_axk_wifi_prov_state = AXK_WIFI_PROV_OBTAINING_IP;
+            }
+            break;
+
+        case CODE_WIFI_ON_AP_STA_ADD:
+            s_axk_wifi_ap_client = 1U;
+            AXK_LOGI("[wifi] AP client join");
+            break;
+
+        case CODE_WIFI_ON_AP_STA_DEL:
+            s_axk_wifi_ap_client = 0U;
+            s_axk_wifi_ap_gone = 1U;
+            AXK_LOGI("[wifi] AP client leave");
             break;
 
         case CODE_WIFI_ON_GOT_IP: {
@@ -339,6 +380,9 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             (void)wifi_mgmr_sta_rssi_get(&rssi);
             (void)wifi_mgmr_sta_channel_get(&ch);
             AXK_LOGI("[wifi] GOT IP, rssi=%d dBm ch=%u", rssi, (unsigned)ch);
+            if (s_axk_wifi_prov_state != AXK_WIFI_PROV_IDLE) {
+                s_axk_wifi_prov_state = AXK_WIFI_PROV_OK;
+            }
             /* 拿到 IP 才算连接成功 → 交给任务上下文把 SSID/密码/频率写 Flash（下次 quickconnect） */
             s_axk_wifi_got_freq = (ch <= 14U) ? (uint16_t)(2407U + 5U * ch) : (uint16_t)(5000U + 5U * ch);
             s_axk_wifi_save_pending = true;
@@ -352,6 +396,10 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
         case CODE_WIFI_ON_DISCONNECT:
             s_axk_wifi_ip = false;
             s_axk_wifi_connecting = false;
+            if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
+                (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {
+                s_axk_wifi_prov_state = AXK_WIFI_PROV_FAIL;   /* 配网途中断线/认证失败 */
+            }
             AXK_LOGW("[wifi] disconnected, retry in 3 s");
             break;
 
@@ -456,9 +504,8 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     if ((sl > MGMR_SSID_LEN) || (kl > MGMR_KEY_LEN)) {
         return -1;
     }
-    if (axk_wifi_cred_save(ssid, key, 0U, 0U) != 0) {
-        return -1;
-    }
+    /* 不在这里写 Flash：连接失败（密码错/不在范围）时不能把不可用凭据留下一次开机；
+     * 拿到 IP 后由 WiFi 任务（save_pending）写入成功凭据 + 频率。 */
     memset(s_axk_wifi_ssid_24g, 0, sizeof(s_axk_wifi_ssid_24g));
     memset(s_axk_wifi_ssid_5g, 0, sizeof(s_axk_wifi_ssid_5g));
     memset(s_axk_wifi_key, 0, sizeof(s_axk_wifi_key));
@@ -469,8 +516,242 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     }
     s_axk_wifi_quick = false;     /* 新凭据第一次普通 connect（定向扫描），成功后再存频率 */
     s_axk_wifi_error = false;
+    s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
     AXK_LOGI("[wifi] set credentials \"%s\" -> connect", ssid);
     return 0;
+}
+
+axk_wifi_prov_state_t axk_wifi_prov_state_get(void)
+{
+    return (axk_wifi_prov_state_t)s_axk_wifi_prov_state;
+}
+
+int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel)
+{
+    int32_t ret = axk_wifi_set_credentials(ssid, key);
+
+    if (ret != 0) {
+        return ret;
+    }
+    if (channel != 0U) {
+        /* 扫描结果里已知信道 → 直接 quickconnect，不再做一轮全信道扫描（会再次切信道/踢 AP 客户端） */
+        s_axk_wifi_quick = true;
+        s_axk_wifi_quick_freq = (channel <= 14U) ? (uint16_t)(2407U + 5U * channel)
+                                                 : (uint16_t)(5000U + 5U * channel);
+        s_axk_wifi_quick_freq2 = 0U;
+        AXK_LOGI("[wifi] prov connect quickconnect \"%s\" ch=%u freq=%u", ssid,
+                 (unsigned)channel, (unsigned)s_axk_wifi_quick_freq);
+    }
+    return 0;
+}
+
+int32_t axk_wifi_ap_move_channel(uint8_t channel)
+{
+    int ret;
+
+    if (channel == 0U) {
+        return -1;
+    }
+    ret = wifi_mgmr_ap_chan_switch((int)channel, 10U);
+    AXK_LOGI("[wifi] AP chan switch -> ch%u ret=%d", (unsigned)channel, ret);
+    return (ret == 0) ? 0 : -1;
+}
+
+int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
+{
+    uint32_t i;
+    uint32_t n;
+
+    if ((ssid == NULL) || (ssid[0] == '\0') || (ch == NULL)) {
+        return -1;
+    }
+    n = wifi_mgmr_sta_scanlist_nums_get();
+    if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
+        n = AXK_WIFI_SCAN_MAX_ITEMS;
+    }
+    if (n == 0U) {
+        return -1;
+    }
+    n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
+    for (i = 0U; i < n; i++) {
+        wifi_mgmr_scan_item_t *it = &s_axk_wifi_scan_items[i];
+
+        if ((it->ssid_len <= 0) || ((uint32_t)it->ssid_len > 32U)) {
+            continue;
+        }
+        if ((strlen(ssid) == (size_t)it->ssid_len) && (memcmp(ssid, it->ssid, (size_t)it->ssid_len) == 0)) {
+            *ch = it->channel;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
+{
+    char ss[33];
+    char kk[65];
+
+    if ((buf == NULL) || (len == 0U)) {
+        return -1;
+    }
+    buf[0] = '\0';
+    if (s_axk_wifi_ssid[0] != '\0') {
+        (void)strncpy(buf, s_axk_wifi_ssid, len - 1U);
+        buf[len - 1U] = '\0';
+        return 0;
+    }
+    if (s_axk_wifi_ip) {
+        char live[33];
+
+        live[0] = '\0';
+        if ((wifi_mgmr_sta_ssid_get(live) == 0) && (live[0] != '\0')) {
+            (void)strncpy(buf, live, len - 1U);
+            buf[len - 1U] = '\0';
+            return 0;
+        }
+    }
+    if (axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), NULL, NULL)) {
+        (void)strncpy(buf, ss, len - 1U);
+        buf[len - 1U] = '\0';
+        return 0;
+    }
+    return -1;
+}
+
+int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len)
+{
+    struct netif *sta;
+
+    if ((buf == NULL) || (len == 0U)) {
+        return -1;
+    }
+    buf[0] = '\0';
+    sta = wifi_mgmr_netif_get(MGMR_VIF_STA);
+    if ((sta == NULL) || (netif_is_up(sta) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(sta))) {
+        return -1;
+    }
+    (void)strncpy(buf, ip4addr_ntoa(netif_ip4_addr(sta)), len - 1U);
+    buf[len - 1U] = '\0';
+    return 0;
+}
+
+int32_t axk_wifi_scan_start(void)
+{
+    wifi_mgmr_scan_params_t scan;
+    int ret;
+
+    if (s_axk_wifi_scan_state == 1U) {
+        return 0;       /* 已在扫描，等 SCAN_DONE */
+    }
+    memset(&scan, 0, sizeof(scan));   /* 全信道 active scan */
+    scan.probe_cnt = 1U;
+    scan.duration = 45U;              /* 45 TU≈46ms/信道：约 1.2s 扫完（默认 110ms → ~4.5s），缩短切信道对 AP 的干扰 */
+    s_axk_wifi_scan_state = 1U;
+    ret = wifi_mgmr_sta_scan(&scan);
+    if (ret != 0) {
+        s_axk_wifi_scan_state = 0U;
+        AXK_LOGW("[wifi] portal scan start failed ret=%d", ret);
+        return -1;
+    }
+    AXK_LOGI("[wifi] portal scan started");
+    return 0;
+}
+
+bool axk_wifi_scan_ready(void)
+{
+    return s_axk_wifi_scan_state == 2U;
+}
+
+void axk_wifi_scan_ack(void)
+{
+    if (s_axk_wifi_scan_state == 2U) {
+        s_axk_wifi_scan_state = 0U;
+    }
+}
+
+uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
+{
+    uint32_t n;
+    uint32_t i;
+    uint32_t cnt = 0U;
+
+    if ((out == NULL) || (max == 0U)) {
+        return 0U;
+    }
+    n = wifi_mgmr_sta_scanlist_nums_get();
+    if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
+        n = AXK_WIFI_SCAN_MAX_ITEMS;
+    }
+    if (n == 0U) {
+        return 0U;
+    }
+    n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
+    for (i = 0U; (i < n) && (cnt < max); i++) {
+        wifi_mgmr_scan_item_t *it = &s_axk_wifi_scan_items[i];
+        uint32_t j;
+        bool dup = false;
+
+        if (it->ssid_len <= 0) {
+            continue;
+        }
+        if ((uint32_t)it->ssid_len > 32U) {
+            continue;
+        }
+        for (j = 0U; j < cnt; j++) {
+            if (strncmp(out[j].ssid, it->ssid, 32U) == 0) {
+                dup = true;
+                if (it->rssi > out[j].rssi) {
+                    out[j].rssi = it->rssi;
+                    out[j].lock = (it->auth != 0U) ? 1U : 0U;
+                }
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        memset(&out[cnt], 0, sizeof(out[cnt]));
+        (void)memcpy(out[cnt].ssid, it->ssid, (size_t)it->ssid_len);
+        out[cnt].ssid[it->ssid_len] = '\0';
+        out[cnt].rssi = it->rssi;
+        out[cnt].lock = (it->auth != 0U) ? 1U : 0U;
+        cnt++;
+    }
+    for (i = 1U; i < cnt; i++) {
+        axk_wifi_scan_ap_t t = out[i];
+        uint32_t j = i;
+
+        while ((j > 0U) && (out[j - 1U].rssi < t.rssi)) {
+            out[j] = out[j - 1U];
+            j--;
+        }
+        out[j] = t;
+    }
+    return cnt;
+}
+
+/**
+ * @brief 取并清「SoftAP 有客户端断开」事件（配网弹窗自动返回上一页用）
+ *
+ * @return bool true=自上次调用以来有 AP 客户端断开（事件 CODE_WIFI_ON_AP_STA_DEL）
+ */
+bool axk_wifi_ap_client_gone_take(void)
+{
+    bool gone = (s_axk_wifi_ap_gone != 0U);
+
+    s_axk_wifi_ap_gone = 0U;
+    return gone;
+}
+
+/**
+ * @brief SoftAP 当前是否有客户端连接（AP_STA_ADD/DEL 事件维护）
+ *
+ * @return bool true=有
+ */
+bool axk_wifi_ap_client_connected(void)
+{
+    return s_axk_wifi_ap_client != 0U;
 }
 
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)

@@ -31,6 +31,39 @@ void axk_wifi_portal_stop(void);
 bool axk_wifi_portal_client_seen(void);
 
 /**
+ * @brief 配网页是否已成功回给手机（HTTP GET 本地 Host → 200 页面已开始发送）
+ *
+ * @return bool true=手机已拿到配网页（进入 G3 配网中）；portal start 时清
+ */
+bool axk_wifi_portal_page_opened(void);
+
+/**
+ * @brief 是否已收到手机提交的 WiFi 凭据（POST /api/wifi）
+ *
+ * @return bool true=收到过提交；portal start 时清
+ */
+bool axk_wifi_portal_submit_seen(void);
+
+/**
+ * @brief 配网成功结果（status=ok）是否已回给手机
+ *
+ * @return bool true=手机已拿到 ok；UI 等一会儿再关 AP，保证页面先收到结果
+ */
+bool axk_wifi_portal_result_delivered(void);
+
+/**
+ * @brief 门户周期服务（LVGL 任务里 100ms 调一次）：处理挂起的 /api/wifi/scan 应答
+ *
+ * @return void
+ */
+void axk_wifi_portal_poll(void);
+
+/**
+ * @brief 清 client_seen（AP 客户端断开回 G1 后清，避免立刻又被判定“已来客”跳回 G2）
+ */
+void axk_wifi_portal_client_seen_clear(void);
+
+/**
  * @brief 配网门户是否正在运行
  *
  * @return bool true=运行中
