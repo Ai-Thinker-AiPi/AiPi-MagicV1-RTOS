@@ -89,6 +89,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bsp/gfx/axk_lvgl_dma2d.c
 
 # 界面层（LVGL 控件），只依赖 lvgl.h
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ui/demo/widgets)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus)
@@ -162,6 +163,8 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_icons.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_font_title21.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_font_ssid20.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal/axk_wifi_portal.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/wifi_portal/axk_wifi_page_blob.c)
 
 # 开机界面：boot splash 动画（已删除 lv_demo_widgets 显示）

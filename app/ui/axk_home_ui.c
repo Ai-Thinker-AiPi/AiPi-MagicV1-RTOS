@@ -29,6 +29,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_wifi.h"
+#include "axk_wifi_portal.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
 #include "axk_orient.h"
@@ -1000,6 +1001,7 @@ static void axk_home_wfg_close(void)
     s_wfg_modal = NULL;
     s_wfg_panel = NULL;
     s_wfg_state = AXK_WFG_G1;
+    axk_wifi_portal_stop();     /* 离开配网弹窗：关 HTTP/DNS + SoftAP */
 }
 
 /**
@@ -1488,6 +1490,20 @@ static void axk_home_wfg_open(void)
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(mask, axk_home_wfg_mask_cb, LV_EVENT_CLICKED, NULL);
     axk_home_wfg_show(AXK_WFG_G1);
+    {
+        /* 进 G1 同步起配网 SoftAP（SSID 与 G1 显示一致：AiPi-MagicV1- + MAC 后四位） */
+        char ssid[24];
+        uint8_t mac[6];
+
+        if (wifi_mgmr_sta_mac_get(mac) == 0) {
+            (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-%02X%02X", (unsigned)mac[4], (unsigned)mac[5]);
+        } else {
+            (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
+        }
+        if (axk_wifi_portal_start(ssid) != 0) {
+            AXK_LOGW("[ui] wifi portal start failed (ssid=%s)", ssid);
+        }
+    }
     AXK_LOGI("[ui] wifi guide open (G1)");
 }
 
