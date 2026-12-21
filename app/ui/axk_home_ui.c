@@ -3833,7 +3833,6 @@ static void axk_set_page_about_create(lv_obj_t *pg)
     (void)axk_set_back(pg, "关于 AiPi", axk_set_back_cb);
     (void)axk_home_pic(pg, &axk_set_icon_logo, 134, 61);
     (void)axk_set_center_label(pg, "小安派", 0xFFFFFFU, &axk_set_font_bold25, 122);
-    (void)axk_set_center_label(pg, "开源硬件 · 桌面智能中枢", AXK_SET_COL_DIM, &axk_set_font_body14, 160);
 
     chip = axk_home_box(pg, 0, 194, 76, 27, LV_RADIUS_CIRCLE, AXK_SET_COL_BLUE, 31, AXK_SET_COL_BLUE, 87, 1);
     lv_obj_set_width(chip, LV_SIZE_CONTENT);
