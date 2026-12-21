@@ -17,6 +17,7 @@
 #include "bflb_flash.h"
 #include "bflb_mtimer.h"
 #include "bflb_uart.h"
+#include "bflb_irq.h"
 #include "bl618dg_glb.h"
 #include "partition.h"
 
@@ -97,16 +98,36 @@ static int axk_ota_read(struct bflb_device_s *uart, uint8_t *buf, uint32_t len, 
 {
     uint64_t deadline = bflb_mtimer_get_time_us() + ((uint64_t)to_ms * 1000U);
     uint32_t got = 0U;
-    int ret;
+    uint32_t idle_us = 0U;
+    uintptr_t irq = bflb_irq_save();   /* 见下：收 2048 字节的 ~13.6ms 内不允许中断插进来 */
 
     while (got < len) {
-        ret = bflb_uart_get(uart, buf + got, len - got);
+        int ret = bflb_uart_get(uart, buf + got, len - got);
+
         if (ret > 0) {
             got += (uint32_t)ret;
-        } else if (bflb_mtimer_get_time_us() > deadline) {
+            idle_us = 0U;
+            continue;
+        }
+        /* 1.5Mbaud 下一字节 6.7us，UART RX FIFO 只有 32 字节 ≈ 21us 余量。
+         * 任何一次中断（tick / 其它 ISR）进来超过 21us，FIFO 就会溢出丢几个字节
+         * （设备侧实测 got=2037~2043/2048）→ 永远等不齐 → no block ACK。
+         * 所以数据在流的时候把中断关掉，用轮询把 FIFO 抽干；没数据时才放开中断。 */
+        if (idle_us >= 20000U) {
+            bflb_irq_restore(irq);
+            bflb_mtimer_delay_us(200U);
+            irq = bflb_irq_save();
+            idle_us = 0U;
+        } else {
+            bflb_mtimer_delay_us(50U);
+            idle_us += 50U;
+        }
+        if (bflb_mtimer_get_time_us() > deadline) {
+            bflb_irq_restore(irq);
             return -1;
         }
     }
+    bflb_irq_restore(irq);
     return 0;
 }
 
