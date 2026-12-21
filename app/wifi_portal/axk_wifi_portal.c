@@ -86,6 +86,25 @@ static char s_wfp_sub_key[65];
 static uint8_t s_wfp_sub_channel;
 static uint32_t s_wfp_conn_due;              /* 到点才调 axk_wifi_prov_connect（等 CSA 生效） */
 static uint32_t s_wfp_api_n;
+/* lwIP 内部 pcb 链表（诊断用；不改变其语义） */
+extern struct tcp_pcb *tcp_active_pcbs;
+extern struct tcp_pcb *tcp_tw_pcbs;
+
+static void axk_wfp_pcb_dump(const char *where)
+{
+    struct tcp_pcb *p;
+    uint32_t act = 0U, tw = 0U;
+
+    for (p = tcp_active_pcbs; p != NULL; p = p->next) {
+        act++;
+        AXK_LOGI("[wfp] %s pcb act st=%u lport=%u rport=%u prio=%u", where, (unsigned)p->state,
+                 (unsigned)p->local_port, (unsigned)p->remote_port, (unsigned)p->prio);
+    }
+    for (p = tcp_tw_pcbs; p != NULL; p = p->next) {
+        tw++;
+    }
+    AXK_LOGI("[wfp] %s pcb: active=%u tw=%u", where, (unsigned)act, (unsigned)tw);
+}
 static uint32_t s_wfp_slot_full_n;
 /** @brief /api/wifi/scan 应答 JSON 缓冲（PSRAM，无初始化） */
 __attribute__((section(".psram_noinit"), aligned(4))) static char s_wfp_scan_json[2048];
@@ -1129,6 +1148,15 @@ int32_t axk_wifi_portal_start(const char *ssid)
     if (axk_wfp_page_ensure() != 0) {
         return -1;
     }
+    /* 会话标志在任何可能失败的步骤之前就清掉：上次成功留下的 page_opened / client_seen
+     * 若残到这次 start 失败（如 tcp_new 返回 NULL）之后，poll 会误显示「页面已打开」G2。 */
+    s_wfp_client_seen = 0U;
+    s_wfp_page_opened = 0U;
+    s_wfp_submit_seen = 0U;
+    s_wfp_result_delivered = 0U;
+    s_wfp_scan_wanted = 0U;
+    s_wfp_submit_pending = 0U;
+    s_wfp_conn_due = 0U;
     if (axk_wfp_gz_ensure() != 0) {
         AXK_LOGW("[wfp] gzip page unavailable -> serve plain only");
         s_wfp_gz_len = 0U;
@@ -1151,6 +1179,8 @@ int32_t axk_wifi_portal_start(const char *ssid)
     strncpy(s_wfp_ssid, ssid, sizeof(s_wfp_ssid) - 1U);
     AXK_LOGI("[wfp] SoftAP started: ssid=%s (open, 2.4G ch6) ip=192.168.4.1/24 dhcp .2~17", s_wfp_ssid);
     AXK_LOGI("[wfp] ap state after start: %d ext=%d", wifi_mgmr_ap_state_get(), wifi_mgmr_ap_state_get_ext());
+
+    axk_wfp_pcb_dump("before-start");
 
     LOCK_TCPIP_CORE();
     s_wfp_http_pcb = tcp_new();
@@ -1230,7 +1260,31 @@ void axk_wifi_portal_stop(void)
         udp_remove(s_wfp_dns_pcb);
         s_wfp_dns_pcb = NULL;
     }
+    {
+        /* 清理本门户遗留的 :80 连接 pcb：包括已经 tcp_close 进入 FIN_WAIT/TIME_WAIT 的。
+         * 这些 pcb 仍占着 lwIP 的 MEMP_NUM_TCP_PCB 池（当前只有 5 个）；不回收的话
+         * 下次（例如「切换网络」重开配网）tcp_new() 会返回 NULL，门户起不来。 */
+        struct tcp_pcb *p, *nx;
+        uint32_t killed = 0U;
+
+        for (p = tcp_active_pcbs; p != NULL; p = nx) {
+            nx = p->next;
+            if (p->local_port == 80U) {
+                tcp_abort(p);
+                killed++;
+            }
+        }
+        for (p = tcp_tw_pcbs; p != NULL; p = nx) {
+            nx = p->next;
+            if (p->local_port == 80U) {
+                tcp_abort(p);
+                killed++;
+            }
+        }
+        AXK_LOGI("[wfp] portal stop: aborted %u lingering :80 pcb", (unsigned)killed);
+    }
     UNLOCK_TCPIP_CORE();
+    axk_wfp_pcb_dump("after-stop");
     (void)wifi_mgmr_ap_stop();
     AXK_LOGI("[wfp] ap state after stop: %d ext=%d", wifi_mgmr_ap_state_get(), wifi_mgmr_ap_state_get_ext());
     AXK_LOGI("[wfp] portal stopped (SoftAP off); req=%u redir=%u dns=%u",

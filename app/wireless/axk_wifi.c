@@ -156,7 +156,7 @@ static void axk_wifi_task(void *arg)
             s_axk_wifi_switch_req = false;
             AXK_LOGI("[wifi] new credentials submitted -> disconnect old link & reconnect");
             s_axk_wifi_switching = true;
-            s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 1500U;
+            s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 5000U;
             if (s_axk_wifi_ip || s_axk_wifi_connecting) {
                 (void)wifi_sta_disconnect();
             }
@@ -439,7 +439,8 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
                  (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP))) {
                 s_axk_wifi_prov_state = AXK_WIFI_PROV_FAIL;   /* 配网途中断线/认证失败 */
             }
-            AXK_LOGW("[wifi] disconnected, retry in 3 s");
+            AXK_LOGW("[wifi] disconnected, retry in 3 s (val=%lu expected=%d pst=%u)",
+                     (unsigned long)ev->value, (int)expected, (unsigned)s_axk_wifi_prov_state);
             break;
         }
 
@@ -909,7 +910,7 @@ void axk_wifi_set_enabled(bool on)
         axk_wifi_reconnect();
     } else {
         s_axk_wifi_switching = true;             /* 主动断开（停 STA / 重连）不算认证失败 */
-        s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 1500U;
+        s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 5000U;
         (void)wifi_sta_disconnect();
         s_axk_wifi_ip = false;
         s_axk_wifi_connecting = false;
@@ -919,10 +920,15 @@ void axk_wifi_set_enabled(bool on)
 
 void axk_wifi_reconnect(void)
 {
-    /* 断开并清掉在线标志：后台任务下一轮会用新的 listen_interval/频段重连 */
-    s_axk_wifi_switching = true;
-    s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 1500U;
-    (void)wifi_sta_disconnect();
+    /* 断开并清掉在线标志：后台任务下一轮会用新的 listen_interval/频段重连。
+     * 注意：不在线/没在连时不要调 wifi_sta_disconnect()——SDK 仍会回一个
+     * 「user disconnect and send deauth」的 DISCONNECT 事件，在配网提交后
+     * （set_enabled(true) 走到这里）会晚到并误把我们刚设的 CONNECTING 置成 FAIL。 */
+    if (s_axk_wifi_ip || s_axk_wifi_connecting) {
+        s_axk_wifi_switching = true;
+        s_axk_wifi_switch_expire = (uint32_t)xTaskGetTickCount() + 5000U;
+        (void)wifi_sta_disconnect();
+    }
     s_axk_wifi_ip = false;
     s_axk_wifi_ps = false;
     s_axk_wifi_ps_wanted = false;
