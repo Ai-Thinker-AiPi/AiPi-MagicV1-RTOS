@@ -3623,7 +3623,16 @@ static void axk_home_rgb_cover_show(void)
     }
     lv_obj_remove_flag(s_rgb_cover, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_x(s_rgb_cover, lv_obj_get_x(s_rgb));
-    lv_obj_move_to_index(s_rgb_cover, lv_obj_get_index(s_rgb));   /* s_rgb 正下方 */
+    /* LVGL v9 的 lv_obj_move_to_index(obj, idx) 是「放到 idx 这个位置」：s_rgb 在 idx 时把
+     * cover 移到 idx 会把 s_rgb 顶到 idx+1 → cover 反盖在 s_rgb 上面 → 整页同色黑屏。
+     * 要放正下方 → 移到 idx-1。 */
+    {
+        int32_t idx = lv_obj_get_index(s_rgb);
+
+        if (idx > 0) {
+            lv_obj_move_to_index(s_rgb_cover, idx - 1);
+        }
+    }
 }
 
 /** @brief 隐藏 s_rgb 的垫底（离开 RGB 页 / 取消跟手时） */
