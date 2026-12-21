@@ -1810,7 +1810,9 @@ static volatile uint8_t s_cc_pwr_req_busy;
 static TaskHandle_t s_cc_pwr_task_h;
 static uint8_t s_cc_drag_shown;
 static int32_t s_cc_drag_start_y;
+static int32_t s_cc_drag_start_x;   /* 上滑折叠起手 x：与 dy 做方向占优判定 */
 static int32_t s_cc_drag_dy;
+static uint8_t s_cc_drag_up_shown;  /* 1 = 上滑已越过阈值，面板在跟手 */
 static uint8_t s_cc_time_on;
 static uint8_t s_cc_led_on;
 static lv_obj_t *s_cc_tile[3];
@@ -1849,6 +1851,7 @@ static uint8_t s_cc_chstate[6];
 #define AXK_RGB_SWIPE_START    24    /* 起手水平位移阈值(px)：未达前页面完全不动 */
 #define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
 #define AXK_RGB_HS_UI_MS       70U   /* 拖动中整卡刷新合并间隔：只快移滑块，其余 ~14Hz 刷；松手补一次 */
+#define AXK_CC_SWIPE_UP_START  24    /* CC 面板上滑折叠阈值(px)：与切页一致；防点击磁贴的抖动误折叠 */
 
 /** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
 static const uint32_t s_rgb_preset_col[AXK_RGB_NUM_DOTS] = {
@@ -3030,6 +3033,7 @@ static void axk_home_rgb_open(void)
         s_cc_closing = 0U;
         s_cc_drag = 0U;
         s_cc_drag_up = 0U;
+        s_cc_drag_up_shown = 0U;
         s_cc_drag_shown = 0U;
         (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
         lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
@@ -4666,6 +4670,7 @@ static void axk_home_cc_open(void)
     s_cc_closing = 0U;
     s_cc_drag = 0U;
     s_cc_drag_up = 0U;
+    s_cc_drag_up_shown = 0U;
     s_cc_drag_shown = 0U;
     (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
     lv_obj_set_pos(s_cc, 0, 0);
@@ -4702,6 +4707,7 @@ static void axk_home_cc_close(void)
     s_cc_open = 0U;
     s_cc_drag = 0U;
     s_cc_drag_up = 0U;
+    s_cc_drag_up_shown = 0U;
     s_cc_drag_shown = 0U;
     s_cc_closing = 1U;
     (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
@@ -4758,8 +4764,10 @@ static void axk_home_cc_pressed(lv_point_t p)
     }
     if ((s_cc_open != 0U) && (s_cc_closing == 0U)) {
         s_cc_drag_up = 1U;
+        s_cc_drag_start_x = p.x;
         s_cc_drag_start_y = p.y;
         s_cc_drag_dy = 0;
+        s_cc_drag_up_shown = 0U;
     }
     if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
         (axk_home_rgb_point_blocked(p) == 0U)) {
@@ -4922,7 +4930,22 @@ static void axk_home_cc_pressing(lv_point_t p)
         }
     }
     if (s_cc_drag_up != 0U) {
+        int32_t dxu;
+        int32_t adx;
+        int32_t ady;
+
         dy = p.y - s_cc_drag_start_y;
+        dxu = p.x - s_cc_drag_start_x;
+        adx = (dxu >= 0) ? dxu : -dxu;
+        ady = (dy >= 0) ? dy : -dy;
+        if (s_cc_drag_up_shown == 0U) {
+            /* 起手阈值：上滑 ≥AXK_CC_SWIPE_UP_START 且纵向占优(|dy|>1.5|dx|) 才算折叠手势；
+             * 点击上方磁贴时手指的 micro-jitter（dy=-1 之类）不再误触发折叠。 */
+            if (!((dy <= -AXK_CC_SWIPE_UP_START) && (ady * 2 > adx * 3))) {
+                return;
+            }
+            s_cc_drag_up_shown = 1U;
+        }
         if (dy > 0) {
             dy = 0;
         }
@@ -5027,13 +5050,15 @@ static void axk_home_cc_released(void)
     }
     if (s_cc_drag_up != 0U) {
         int32_t dyu = s_cc_drag_dy;
+        uint8_t shown = s_cc_drag_up_shown;
 
         s_cc_drag_up = 0U;
-        if (dyu < 0) {
+        s_cc_drag_up_shown = 0U;
+        if ((shown != 0U) && (dyu < 0)) {
             axk_home_cc_close();     /* 从当前 y 动画滑出 -460 */
             AXK_LOGI("[ui] cc drag close dy=%d", (int)dyu);
         } else {
-            lv_obj_set_y(s_cc, 0);   /* 没上滑：复位 */
+            lv_obj_set_y(s_cc, 0);   /* 没上滑（点击/未过阈值）：复位 */
         }
         return;
     }
@@ -5087,6 +5112,7 @@ static void axk_home_cc_lost(void)
     }
     if (s_cc_drag_up != 0U) {
         s_cc_drag_up = 0U;
+        s_cc_drag_up_shown = 0U;
         lv_obj_set_y(s_cc, 0);
     }
     if (s_cc_drag != 0U) {
