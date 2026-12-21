@@ -834,7 +834,7 @@ static void axk_home_wifi_modal_open(void)
         chip_border = 0x262B33U;
     }
     chip_w = (strlen(chip_text) > 10U) ? 112 : 96;
-    use_note = (!connected && !connecting);
+    use_note = (!connected && !connecting && axk_wifi_has_credentials());
 
     /* 纵向布局（面板内坐标）：头 30 → SSID → 副行 →（未连接原因）→ 分割线 → 两行 → 动作栏 */
     y = 14;
@@ -1262,6 +1262,8 @@ static void axk_home_wfg_retry_cb(lv_event_t *e)
     }
 }
 
+extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
+
 /** @brief G1 第一步 · 连接设备热点 */
 static void axk_home_wfg_build_g1(void)
 {
@@ -1274,19 +1276,31 @@ static void axk_home_wfg_build_g1(void)
     lv_obj_t *ic;
     lv_obj_t *np;
     lv_obj_t *lbl;
-    static const char *const items[3] = {
-        "打开手机 Wi-Fi，找到并连接 #FFFFFF AiPi-MagicV1-xxxx#",
+    char ssid[24];
+    char item0[96];
+    uint8_t mac[6];
+    const char *items[3] = {
+        item0,
         "xxxx 为设备 MAC 后四位；无需输入密码",
         "连接后若提示「无互联网」，属正常现象，请点「下一步」"
     };
     int32_t i;
+
+    /* 热点名 = AiPi-MagicV1- + 设备 MAC 后四位（取 MAC 最后两个字节，大写十六进制） */
+    if (wifi_mgmr_sta_mac_get(mac) == 0) {
+        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-%02X%02X",
+                       (unsigned)mac[4], (unsigned)mac[5]);
+    } else {
+        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
+    }
+    (void)snprintf(item0, sizeof(item0), "打开手机 Wi-Fi，找到并连接 #FFFFFF %s#", ssid);
 
     axk_home_wfg_header(panel, "1 / 2", false);
     hot = axk_home_box(panel, 17, hot_y, 400, 61, 15, 0x0E131BU, LV_OPA_COVER, 0x1F8BFFU, 92, 1);
     ic = axk_home_box(hot, 13, 10, 40, 40, LV_RADIUS_CIRCLE, 0x1F8BFFU, 36, 0, LV_OPA_TRANSP, 0);
     (void)axk_home_pic(ic, &axk_wfg_icon_wifi21, 9, 9);
     (void)axk_home_label(hot, "请连接此热点", AXK_WFG_COL_DIM, &axk_set_font_small13, 64, 8);
-    (void)axk_home_label(hot, "AiPi-MagicV1-xxxx", AXK_WFG_COL_TEXT, &axk_wfg_font_ssid20, 64, 24);
+    (void)axk_home_label(hot, ssid, AXK_WFG_COL_TEXT, &axk_wfg_font_ssid20, 64, 24);
     np = axk_home_box(hot, 400 - 13 - 52, 19, 52, 23, LV_RADIUS_CIRCLE, 0x12151AU, LV_OPA_COVER,
                       0x262B33U, LV_OPA_COVER, 1);
     lbl = axk_home_label(np, "无密码", AXK_WFG_COL_SUB, &axk_set_font_small13, 0, 0);
