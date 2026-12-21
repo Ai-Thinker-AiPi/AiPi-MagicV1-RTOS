@@ -3488,8 +3488,8 @@ static lv_obj_t *axk_set_sw(lv_obj_t *parent, int32_t x, int32_t y, lv_obj_t **k
 /** @brief 从主页上滑呼出前/切到设置页时刷新数据 */
 static void axk_set_refresh_all(void)
 {
-    /* 屏幕旋转开关：读当前实际角度（180°=开） */
-   axk_set_sw_rot_set((axk_orient_get_angle() == 180U) ? 1U : 0U);
+    /* 屏幕旋转开关 = 是否按 IMU 姿态自动旋转（axk_orient auto；默认开） */
+    axk_set_sw_rot_set(axk_orient_auto_enabled());
     axk_set_sleep_apply(s_sl_sel);
     axk_set_sled_set(s_set_sled_on);
     axk_set_refresh_about();
@@ -3511,13 +3511,13 @@ static void axk_set_item_cb(lv_event_t *e)
         axk_set_show_page(AXK_SET_P_INFO);
         break;
     case 1U: {
-        uint8_t on = (s_set_rot_on != 0U) ? 0U : 1U;
+        uint8_t on = (axk_orient_auto_enabled() != 0U) ? 0U : 1U;
 
-        axk_orient_set_auto(0U);
-        (void)axk_orient_set_angle((on != 0U) ? 180U : 0U);
-        s_set_rot_on = on;
-        axk_set_sw_paint(s_set_sw_rot, s_set_sw_rot_knob, on);
-        AXK_LOGI("[ui] set rotate -> %u deg (auto off)", (unsigned)(on ? 180U : 0U));
+        /* 屏幕旋转：开 = 跟随 SC7A20 重力方向自动旋转；关 = 冻结当前方向（保留当前角度） */
+        axk_orient_set_auto(on);
+        axk_set_sw_rot_set(on);
+        AXK_LOGI("[ui] set rotate auto -> %s (hold %u deg)", (on != 0U) ? "on" : "off",
+                 (unsigned)axk_orient_get_angle());
         break;
     }
     case 2U:
@@ -3565,7 +3565,7 @@ static void axk_set_page_main_create(lv_obj_t *pg)
         axk_home_press_feedback(it, 0x10161DU, 0x243245U);
 
         if (i == 1) {
-            /* 屏幕旋转：只放 58×33 开关（无箭头/无子页） */
+            /* 屏幕旋转：58×33 开关 = 是否按 IMU 姿态自动旋转（无箭头/无子页） */
             s_set_sw_rot = axk_set_sw(it, 436 - 13 - 58, (ih - 33) / 2, &s_set_sw_rot_knob);
         } else {
             lv_obj_t *chev = axk_home_pic(it, &axk_set_icon_chev, 436 - 13 - 21, (ih - 17) / 2);
@@ -4290,7 +4290,7 @@ static void axk_set_show_page(uint8_t p)
     } else if (p == AXK_SET_P_ABOUT) {
         axk_set_refresh_about();
     } else if (p == AXK_SET_P_MAIN) {
-        axk_set_sw_rot_set((axk_orient_get_angle() == 180U) ? 1U : 0U);
+        axk_set_sw_rot_set(axk_orient_auto_enabled());
         if (s_set_sleep_val != NULL) {
             lv_label_set_text(s_set_sleep_val, s_set_sleep_txt[s_sl_sel]);
         }
