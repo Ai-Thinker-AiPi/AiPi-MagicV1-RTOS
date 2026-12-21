@@ -2413,6 +2413,7 @@ static uint32_t s_rgb_last_apply_ms;
 static uint8_t s_rgb_apply_pending;
 static uint32_t s_rgb_hs_ui_ms;    /* 上次整卡 update_ui 的时刻（拖动合流计时） */
 static TaskHandle_t s_rgb_led_task;
+static uint32_t s_rgb_led_last_rgb;     /* 最近一次提交的灯环颜色（删任务时补写） */
 static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控件与切页手势） */
 static uint32_t s_rgb_ui_color = 0xFFFFFFFFU;   /* 上次已同步到 UI 的脏值缓存 */
 static uint16_t s_rgb_ui_hue = 0xFFFFU;
@@ -3264,7 +3265,7 @@ static void axk_home_rgb_knob_fast(void)
     lv_obj_set_style_bg_color(s_rgb_knob_dot, lv_color_hex(s_rgb_color), 0);
 }
 
-/** @brief WS2812 异步刷新工作线程（低优先级）：只等「最新颜色」通知，合并中间值 */
+/** @brief WS2812 异步刷新工作线程：只在 RGB 色盘页打开期间存在；等「最新颜色」通知合并中间值 */
 static void axk_home_rgb_led_task(void *arg)
 {
     (void)arg;
@@ -3277,18 +3278,56 @@ static void axk_home_rgb_led_task(void *arg)
     }
 }
 
-/** @brief 投递一帧灯环颜色（非阻塞）：覆盖式通知 → 只发最新一帧；建任务失败才同步兜底 */
+/**
+ * @brief 启动 RGB 色盘用的 WS2812 worker（只在 axk_home_rgb_open 时调用）
+ *
+ * @note 优先级 configMAX_PRIORITIES-1（与触摸采样同级）：色盘拖动时通知→fill 实测 <1ms；
+ *       该任务只在 RGB 色盘页期间存在，其它页面/动画不会被它抢占。
+ */
+static void axk_home_rgb_led_start(void)
+{
+    if (s_rgb_led_task != NULL) {
+        return;
+    }
+    if (xTaskCreate(axk_home_rgb_led_task, "rgbled", (3U * 1024U) / sizeof(StackType_t), NULL,
+                    configMAX_PRIORITIES - 1U, &s_rgb_led_task) != pdPASS) {
+        s_rgb_led_task = NULL;
+        return;
+    }
+    AXK_LOGI("[ui] rgbled task start (tasks=%u)", (unsigned)uxTaskGetNumberOfTasks());
+}
+
+/**
+ * @brief 停止 RGB 色盘用的 WS2812 worker（离开 RGB 页时调用）
+ *
+ * @note 先删任务，再把最后一次提交的颜色同步补写一遍，保证 pending 的末帧不丢。
+ */
+static void axk_home_rgb_led_stop(void)
+{
+    uint32_t last;
+
+    if (s_rgb_led_task == NULL) {
+        return;
+    }
+    last = s_rgb_led_last_rgb;
+    vTaskDelete(s_rgb_led_task);
+    s_rgb_led_task = NULL;
+    if (last != 0U) {
+        /* 任务里可能还有一条未处理的 pending 通知（最后一色）→ 同步补写，末帧不丢 */
+        (void)axk_ws2812_fill((uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last);
+    }
+    AXK_LOGI("[ui] rgbled task deleted (tasks=%u)", (unsigned)uxTaskGetNumberOfTasks());
+}
+
+/** @brief 投递一帧灯环颜色：色盘页开着 → 覆盖式通知 worker；没开 → 少见路径，同步 fill */
 static void axk_home_rgb_led_submit(uint8_t r, uint8_t g, uint8_t b)
 {
     uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 
+    s_rgb_led_last_rgb = rgb;
     if (s_rgb_led_task == NULL) {
-        if (xTaskCreate(axk_home_rgb_led_task, "rgbled", (3U * 1024U) / sizeof(StackType_t), NULL,
-                        configMAX_PRIORITIES - 1U, &s_rgb_led_task) != pdPASS) {
-            s_rgb_led_task = NULL;
-            (void)axk_ws2812_fill(r, g, b);
-            return;
-        }
+        (void)axk_ws2812_fill(r, g, b);
+        return;
     }
     (void)xTaskNotify(s_rgb_led_task, rgb, eSetValueWithOverwrite);
 }
@@ -3515,6 +3554,7 @@ static void axk_home_rgb_close_done(lv_anim_t *a)
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
     s_rgb_closing = 0U;
     s_rgb_animating = 0U;
+    axk_home_rgb_led_stop();           /* 离开 RGB 页 → 删掉 WS2812 worker */
 }
 
 /** @brief 打开动画完成：吸附 x=0、整页重绘、清 animating */
@@ -3583,6 +3623,7 @@ static void axk_home_rgb_open(void)
     if (x != 0) {
         axk_home_rgb_anim_x(0, axk_home_rgb_open_done);
     }
+    axk_home_rgb_led_start();          /* 只有打开 RGB 色盘页才启动 WS2812 worker */
     axk_home_rgb_apply_now();
     AXK_LOGI("[ui] rgb open");
 }
@@ -3881,6 +3922,7 @@ static const uint16_t s_set_sleep_min[5] = {1U, 5U, 10U, 30U, 0xFFU};
 static const char *const s_set_sleep_txt[5] = {"1 分钟", "5 分钟", "10 分钟", "30 分钟", "永不"};
 
 static lv_obj_t *s_set;                 /* 460x460 设置页面容器（初始 y=460 隐藏） */
+static lv_obj_t *s_set_cover;           /* 展开/动画期间垫在 s_set 正下方的方形同色底（覆盖跳过优化） */
 static lv_obj_t *s_set_pg[AXK_SET_P_NUM];
 static uint8_t s_set_open;
 static uint8_t s_set_closing;
@@ -5052,6 +5094,37 @@ static void axk_set_y_exec(void *var, int32_t v)
     lv_obj_set_y((lv_obj_t *)var, v);
 }
 
+/**
+ * @brief 展开/跟手动画的「顶层覆盖」垫底：s_set 正下方放一张 460×460 同色方底
+ *
+ * LVGL 的顶层覆盖检查（lv_refr 的 top-object）要求有对象**完整覆盖** invalid area
+ * 才会跳过它下方的内容。s_set 有 13px 圆角 → cover check 不算全覆盖 → 每帧还得把
+ * 后面的首页整页重画（实测 69.9ms/帧 ⇒ 14fps）。这里在动画期间垫一张同色方底
+ * （圆角处露出的是同色底，几乎看不出；设置页本体仍保留圆角）→ 覆盖检查通过 → 只画
+ * 底 + 设置页（实测 32.7ms/帧 ⇒ 约 30fps）。展开完成静止后继续保留（设置页不透明盖住全屏）；
+ * 关闭动画开始前移除（下半屏滑出时要露出首页）。
+ *
+ * @return void
+ */
+static void axk_set_cover_show(void)
+{
+    if ((s_set_cover != NULL) || (s_set == NULL) || (s_home_screen == NULL)) {
+        return;
+    }
+    s_set_cover = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, AXK_SET_COL_BG, LV_OPA_COVER,
+                               0, LV_OPA_TRANSP, 0);
+    lv_obj_move_to_index(s_set_cover, lv_obj_get_index(s_set));   /* s_set 正下方 */
+}
+
+/** @brief 删除展开/动画的垫底对象 */
+static void axk_set_cover_hide(void)
+{
+    if (s_set_cover != NULL) {
+        lv_obj_delete(s_set_cover);
+        s_set_cover = NULL;
+    }
+}
+
 static void axk_set_open_done(lv_anim_t *a)
 {
     (void)a;
@@ -5076,6 +5149,7 @@ static void axk_set_close_done(lv_anim_t *a)
     lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
     s_set_closing = 0U;
     s_set_animating = 0U;
+    axk_set_cover_hide();
     if (s_upd_zoom_img != NULL) {
         lv_obj_delete(s_upd_zoom_img);
         s_upd_zoom_img = NULL;
@@ -5126,6 +5200,7 @@ static void axk_set_open_commit(void)
     (void)lv_anim_delete(s_set, axk_set_y_exec);
     lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_set);
+    axk_set_cover_show();
     axk_set_show_page(AXK_SET_P_MAIN);   /* 打开时才按需构建 ST1（折叠时已释放） */
     axk_set_refresh_all();
     axk_set_anim_y(0, axk_set_open_done);
@@ -5144,6 +5219,7 @@ static void axk_set_close_anim(int8_t dir)
     s_set_close_drag = 0U;
     s_set_close_shown = 0U;
     (void)lv_anim_delete(s_set, axk_set_y_exec);
+    axk_set_cover_hide();
     (void)dir;
     axk_set_anim_y(460, axk_set_close_done);
     AXK_LOGI("[ui] set close down (anim 350ms)");
@@ -5367,6 +5443,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             s_cc_drag_shown = 0U;
             lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_set);
+            axk_set_cover_show();
             axk_set_show_page(AXK_SET_P_MAIN);   /* 首次展开跟手时按需构建 ST1（含内容） */
             axk_set_refresh_all();
             s_set_drag_shown = 1U;
@@ -5536,6 +5613,7 @@ static void axk_home_cc_released(void)
             } else {
                 lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_set, 0, 460);
+                axk_set_cover_hide();
             }
             return;
         }
@@ -6079,6 +6157,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_rgb_cardglow = NULL;
     s_decor = NULL;
     s_set = NULL;
+    s_set_cover = NULL;
     s_upd_root = NULL;
     s_set_sw_rot = NULL;
     s_set_sw_rot_knob = NULL;
