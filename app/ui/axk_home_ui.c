@@ -734,6 +734,9 @@ static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t 
     lv_obj_center(label);
 }
 
+/* 配网引导弹窗（G1–G5，实现在 WiFi 弹窗代码之后） */
+static void axk_home_wfg_open(void);
+
 static void axk_home_wifi_switch_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -747,33 +750,16 @@ static void axk_home_wifi_switch_cb(lv_event_t *e)
     if (s_wifi_modal == m) {
         s_wifi_modal = NULL;
     }
-    /* 当前无网络列表可选：先用重连重新走扫描（5G 优先，失败回落 2.4G）。 */
-    axk_wifi_reconnect();
-    AXK_LOGI("[ui] wifi switch-network requested (reconnect current)");
-}
-
-static void axk_home_wifi_reconnect_cb(lv_event_t *e)
-{
-    if (!axk_home_click_is_tap(e)) {
-        return;
-    }
-    lv_obj_t *m = (lv_obj_t *)lv_event_get_user_data(e);
-
-    if (m != NULL) {
-        lv_obj_delete(m);
-    }
-    if (s_wifi_modal == m) {
-        s_wifi_modal = NULL;
-    }
-    axk_wifi_reconnect();
-    AXK_LOGI("[ui] wifi reconnect requested");
+    AXK_LOGI("[ui] wifi modal -> config guide (saved=%d)", (int)axk_wifi_has_credentials());
+    axk_home_wfg_open();
 }
 
 /**
  * @brief 打开 WiFi 信息弹窗：按 AiPiWiFi弹窗_预览.html 独立稿（460 适配）
  *
  * 已连接：标题+已连接 chip、SSID、信号(格+d Bm+强弱词)、频段·信道、分隔线、IP/网关、关闭/切换网络。
- * 未连接/连接错误：数据全置空(--/未获取)+原因提示；底部 关闭/切换网络/重新连接(主操作)。
+ * 未连接/连接错误：数据全置空(--/未获取)+原因提示；底部固定两个按钮：关闭 + 切换网络(主操作)。
+ * 没有保存的 WiFi 凭据时，「切换网络」文案为「配置WiFi」；点击进入配网引导（G1）。
  */
 static void axk_home_wifi_modal_open(void)
 {
@@ -950,17 +936,546 @@ static void axk_home_wifi_modal_open(void)
     (void)axk_home_label(panel, connected ? gw : "--",
                          connected ? text_strong : text_dim, &axk_home_font16, 86, row_y + 28);
 
-    if (connected) {
-        axk_home_wifi_button(panel, 18, actions_y, 193, "关闭", false, axk_home_modal_close, mask);
-        axk_home_wifi_button(panel, 220, actions_y, 194, "切换网络", true, axk_home_wifi_switch_cb, mask);
-    } else {
-        axk_home_wifi_button(panel, 18, actions_y, 126, "关闭", false, axk_home_modal_close, mask);
-        axk_home_wifi_button(panel, 153, actions_y, 126, "切换网络", false, axk_home_wifi_switch_cb, mask);
-        axk_home_wifi_button(panel, 288, actions_y, 126, "重新连接", true, axk_home_wifi_reconnect_cb, mask);
-    }
+    /* 底部只有两个按钮：「关闭」+「切换网络」；Flash/保存的 WiFi 凭据为空时后者显示「配置WiFi」。
+     * 两者都关闭 WiFi 信息弹窗并进入配网引导弹窗（G1）。 */
+    axk_home_wifi_button(panel, 18, actions_y, 193, "关闭", false, axk_home_modal_close, mask);
+    axk_home_wifi_button(panel, 220, actions_y, 194,
+                         axk_wifi_has_credentials() ? "切换网络" : "配置WiFi", true,
+                         axk_home_wifi_switch_cb, mask);
 
     AXK_LOGI("[ui] wifi modal open connected=%d rssi=%d ch=%u ip=%s gw=%s",
              (int)connected, rssi, (unsigned)channel, ip, gw);
+}
+
+/* ---------------- WiFi 配网引导弹窗（AiPiWiFi引导_预览.html · 5 态 G1–G5） ----------------
+ * 设计稿 480×480，真机 460×460 等比 ×0.9583。
+ * G1（第一步）→ G2（第二步等待）→ G3（配网中）→ G4（成功）→ G5（失败）。
+ * 目前没有配网后端：只有 G1 ↔ G2 的按钮可走；G3/G4/G5 只提供视图与状态切换函数
+ * （axk_home_wfg_show），无外部事件前不自动进入。 */
+enum {
+    AXK_WFG_G1 = 0U,   /* 第一步 · 连设备热点 */
+    AXK_WFG_G2,        /* 第二步 · 等待手机配网页 */
+    AXK_WFG_G3,        /* 第二步 · 配网中（手机已打开配网页） */
+    AXK_WFG_G4,        /* 第二步 · 配网成功 */
+    AXK_WFG_G5,        /* 第二步 · 配网失败 */
+    AXK_WFG_STATE_NUM
+};
+
+static lv_obj_t *s_wfg_modal;   /* 弹窗遮罩（整屏） */
+static lv_obj_t *s_wfg_panel;   /* 当前状态的面板（切换状态时删掉重建） */
+static uint8_t s_wfg_state = AXK_WFG_G1;
+
+extern const lv_font_t axk_set_font_small13;
+extern const lv_font_t axk_set_font_body14;
+extern const lv_font_t axk_set_font_bold15;
+extern const lv_font_t axk_set_font_bold17;
+extern const lv_font_t axk_wfg_font_title21;
+extern const lv_font_t axk_wfg_font_ssid20;
+extern const lv_image_dsc_t axk_wfg_icon_wifi21;
+extern const lv_image_dsc_t axk_wfg_icon_check12;
+extern const lv_image_dsc_t axk_wfg_icon_check33;
+extern const lv_image_dsc_t axk_wfg_icon_cross12;
+extern const lv_image_dsc_t axk_wfg_icon_warn33;
+
+#define AXK_WFG_COL_TEXT   0xFFFFFFU
+#define AXK_WFG_COL_KEY    0xC9CED6U
+#define AXK_WFG_COL_VAL    0xE9EDF2U
+#define AXK_WFG_COL_DIM    0x8A929EU
+#define AXK_WFG_COL_SUB    0x9AA2ADU
+#define AXK_WFG_COL_BLUE   0x6CB1FFU
+#define AXK_WFG_COL_AMBER  0xFFB020U
+
+static void axk_home_wfg_show(uint8_t st);
+
+/**
+ * @brief 配网引导弹窗关闭并释放
+ *
+ * @return void
+ */
+static void axk_home_wfg_close(void)
+{
+    if (s_wfg_modal != NULL) {
+        lv_obj_delete(s_wfg_modal);
+    }
+    s_wfg_modal = NULL;
+    s_wfg_panel = NULL;
+    s_wfg_state = AXK_WFG_G1;
+}
+
+/**
+ * @brief 配网引导：新面板（按状态取普通/琥珀警示皮肤）
+ *
+ * @param[in] ph   面板高度
+ * @param[in] warn true=失败态（G5）琥珀描边 + 深暖底色
+ * @return lv_obj_t* 面板对象（同时记到 s_wfg_panel）
+ */
+static lv_obj_t *axk_home_wfg_new_panel(int32_t ph, bool warn)
+{
+    lv_obj_t *panel = axk_home_box(s_wfg_modal, 13, (460 - ph) / 2, 434, ph, 17,
+                                   warn ? 0x0B0A07U : 0x0A0B0DU, LV_OPA_COVER,
+                                   warn ? AXK_WFG_COL_AMBER : 0x2C323BU,
+                                   warn ? (lv_opa_t)107 : (lv_opa_t)LV_OPA_COVER, 1);
+
+    s_wfg_panel = panel;
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(panel, axk_home_swallow, LV_EVENT_CLICKED, NULL);
+    return panel;
+}
+
+/**
+ * @brief 配网引导：标题「配置 WiFi」+ 右上进度胶囊
+ *
+ * @param[in] panel 面板
+ * @param[in] step  "1 / 2" 或 "2 / 2"
+ * @param[in] warn  true=琥珀色胶囊（G5）
+ * @return void
+ */
+static void axk_home_wfg_header(lv_obj_t *panel, const char *step, bool warn)
+{
+    lv_obj_t *pill;
+    lv_obj_t *lbl;
+
+    (void)axk_home_label(panel, "配置 WiFi", AXK_WFG_COL_TEXT, &axk_wfg_font_title21, 17, 16);
+    pill = axk_home_box(panel, 434 - 17 - 54, 16, 54, 25, LV_RADIUS_CIRCLE, 0x1F8BFFU,
+                        warn ? (lv_opa_t)26 : (lv_opa_t)31, 0x1F8BFFU,
+                        warn ? (lv_opa_t)92 : (lv_opa_t)82, 1);
+    lbl = axk_home_label(pill, step, warn ? AXK_WFG_COL_AMBER : AXK_WFG_COL_BLUE,
+                         &axk_set_font_small13, 0, 0);
+    lv_obj_center(lbl);
+}
+
+/**
+ * @brief 配网引导：底部按钮（44 高、圆角 11；次按钮/蓝色主按钮）
+ *
+ * @param[in] panel   面板
+ * @param[in] x       面板内 x
+ * @param[in] y       面板内 y
+ * @param[in] w       按钮宽
+ * @param[in] text    文本
+ * @param[in] primary true=蓝色主按钮
+ * @param[in] cb      CLICKED 回调
+ * @return void
+ */
+static void axk_home_wfg_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t w, const char *text,
+                                bool primary, lv_event_cb_t cb)
+{
+    lv_obj_t *btn = axk_home_box(panel, x, y, w, 44, 11,
+                                 primary ? 0x1F8BFFU : 0x111419U,
+                                 primary ? (lv_opa_t)46 : (lv_opa_t)LV_OPA_COVER,
+                                 primary ? 0x1F8BFFU : 0x2B313AU,
+                                 primary ? (lv_opa_t)140 : (lv_opa_t)LV_OPA_COVER, 1);
+    lv_obj_t *lbl;
+
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    axk_home_press_feedback(btn, primary ? 0x17345AU : 0x232D3AU,
+                            primary ? 0x5AA9FFU : 0x52637AU);
+    if (cb != NULL) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    }
+    lbl = axk_home_label(btn, text, primary ? AXK_WFG_COL_BLUE : AXK_WFG_COL_VAL,
+                         &axk_set_font_bold15, 0, 0);
+    lv_obj_center(lbl);
+}
+
+/**
+ * @brief 配网引导状态卡（3 行 46px 或 2 行）
+ *
+ * @param[in] panel 面板
+ * @param[in] y     卡片顶 y
+ * @param[in] rows  行数
+ * @return lv_obj_t* 卡片对象
+ */
+static lv_obj_t *axk_home_wfg_status_card(lv_obj_t *panel, int32_t y, uint8_t rows)
+{
+    return axk_home_box(panel, 17, y, 400, 4 + (int32_t)rows * 46 + 4, 15, 0x0A0D11U,
+                        LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
+}
+
+/**
+ * @brief 配网引导状态卡一行：左键 + 右侧状态（图标在文字左：蓝勾/转圈/空圆/琥珀叉）
+ *
+ * @param[in] card 状态卡
+ * @param[in] idx  行号（0 起）
+ * @param[in] key  左侧文字
+ * @param[in] kind 0=done 蓝勾；1=wait 转圈；2=pending 空圆；3=fail 琥珀叉
+ * @param[in] text 右侧状态文字
+ * @return void
+ */
+static void axk_home_wfg_status_row(lv_obj_t *card, uint8_t idx, const char *key, uint8_t kind,
+                                    const char *text)
+{
+    int32_t y = 4 + (int32_t)idx * 46;
+    int32_t tw;
+    int32_t ix;
+    uint32_t tc = (kind == 0U) ? 0xE6EAF0U : (kind == 1U) ? 0xD5DAE1U : (kind == 2U) ? AXK_WFG_COL_DIM : AXK_WFG_COL_AMBER;
+    lv_obj_t *lbl;
+
+    if (idx > 0U) {
+        (void)axk_home_box(card, 13, y - 1, 374, 1, 0, 0xFFFFFFU, 14, 0, LV_OPA_TRANSP, 0);
+    }
+    (void)axk_home_label(card, key, AXK_WFG_COL_KEY, &axk_set_font_body14, 13, y + 14);
+    lbl = axk_home_label(card, text, tc, &axk_set_font_small13, 0, 0);
+    lv_obj_set_width(lbl, LV_SIZE_CONTENT);
+    lv_obj_update_layout(lbl);
+    tw = lv_obj_get_width(lbl);
+    lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, -13, y + 15);
+    ix = 400 - 13 - tw - 6 - 19;            /* 图标在文字左侧，整体右对齐 */
+    if (kind == 0U) {
+        lv_obj_t *ic = axk_home_box(card, ix, y + 13, 19, 19, LV_RADIUS_CIRCLE,
+                                    0x1F8BFFU, 41, 0x1F8BFFU, 102, 1);
+
+        (void)axk_home_pic(ic, &axk_wfg_icon_check12, 3, 3);
+    } else if (kind == 1U) {
+        lv_obj_t *sp = lv_spinner_create(card);
+
+        lv_obj_set_size(sp, 17, 17);
+        lv_obj_set_pos(sp, ix + 1, y + 14);
+        lv_obj_set_style_arc_width(sp, 2, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(sp, lv_color_hex(0x1C2634U), LV_PART_MAIN);
+        lv_obj_set_style_arc_opa(sp, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(sp, 2, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(sp, lv_color_hex(0x3F9BFFU), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(sp, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_spinner_set_anim_params(sp, 900, 240);
+    } else if (kind == 2U) {
+        (void)axk_home_box(card, ix, y + 13, 19, 19, LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP,
+                           0x3A414CU, LV_OPA_COVER, 1);
+    } else {
+        lv_obj_t *ic = axk_home_box(card, ix, y + 13, 19, 19, LV_RADIUS_CIRCLE,
+                                     AXK_WFG_COL_AMBER, 36, AXK_WFG_COL_AMBER, 115, 1);
+
+        (void)axk_home_pic(ic, &axk_wfg_icon_cross12, 3, 3);
+    }
+}
+
+/**
+ * @brief 配网引导状态卡一行：左键 + 右值（G4 成功页的 WiFi 名称 / IP 地址）
+ *
+ * @param[in] card  状态卡
+ * @param[in] idx   行号（0 起）
+ * @param[in] key   左侧文字
+ * @param[in] value 右侧值
+ * @return void
+ */
+static void axk_home_wfg_value_row(lv_obj_t *card, uint8_t idx, const char *key, const char *value)
+{
+    int32_t y = 4 + (int32_t)idx * 46;
+    lv_obj_t *lbl;
+
+    if (idx > 0U) {
+        (void)axk_home_box(card, 13, y - 1, 374, 1, 0, 0xFFFFFFU, 14, 0, LV_OPA_TRANSP, 0);
+    }
+    (void)axk_home_label(card, key, AXK_WFG_COL_KEY, &axk_set_font_body14, 13, y + 14);
+    lbl = axk_home_label(card, value, AXK_WFG_COL_VAL, &axk_set_font_bold15, 0, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, -13, y + 14);
+}
+
+/**
+ * @brief 点遮罩空白：关闭配网引导弹窗
+ *
+ * @param[in] e 事件
+ * @return void
+ */
+static void axk_home_wfg_mask_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    axk_home_wfg_close();
+    AXK_LOGI("[ui] wifi guide closed (mask)");
+}
+
+/**
+ * @brief 返回：G1→WiFi 信息弹窗；G2→G1；G3/G5→G2（G4 无返回按钮）
+ *
+ * @param[in] e 事件
+ * @return void
+ */
+static void axk_home_wfg_back_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if (s_wfg_state == AXK_WFG_G1) {
+        axk_home_wfg_close();
+        axk_home_wifi_modal_open();
+        AXK_LOGI("[ui] wifi guide G1 back -> wifi modal");
+    } else if (s_wfg_state == AXK_WFG_G2) {
+        axk_home_wfg_show(AXK_WFG_G1);
+        AXK_LOGI("[ui] wifi guide G2 back -> G1");
+    } else if (s_wfg_state == AXK_WFG_G3) {
+        axk_home_wfg_show(AXK_WFG_G2);
+    } else if (s_wfg_state == AXK_WFG_G5) {
+        axk_home_wfg_show(AXK_WFG_G2);
+    } else {
+        /* G4 无返回按钮 */
+    }
+}
+
+/**
+ * @brief 下一步：G1 → G2（G2 之后的真实配网流程暂无后端，不自动推进）
+ *
+ * @param[in] e 事件
+ * @return void
+ */
+static void axk_home_wfg_next_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if (s_wfg_state == AXK_WFG_G1) {
+        axk_home_wfg_show(AXK_WFG_G2);
+        AXK_LOGI("[ui] wifi guide G1 next -> G2");
+    }
+}
+
+/**
+ * @brief G4「完成」：关配网引导 → 回 WiFi 信息弹窗
+ *
+ * @param[in] e 事件
+ * @return void
+ */
+static void axk_home_wfg_done_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    axk_home_wfg_close();
+    axk_home_wifi_modal_open();
+    AXK_LOGI("[ui] wifi guide G4 done -> wifi modal");
+}
+
+/**
+ * @brief G5「重试」：回 G2 等待状态
+ *
+ * @param[in] e 事件
+ * @return void
+ */
+static void axk_home_wfg_retry_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if (s_wfg_state == AXK_WFG_G5) {
+        axk_home_wfg_show(AXK_WFG_G2);
+        AXK_LOGI("[ui] wifi guide G5 retry -> G2");
+    }
+}
+
+/** @brief G1 第一步 · 连接设备热点 */
+static void axk_home_wfg_build_g1(void)
+{
+    const int32_t hot_y = 55;
+    const int32_t list_y = 127;
+    const int32_t act_y = 214;
+    const int32_t ph = 273;
+    lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
+    lv_obj_t *hot;
+    lv_obj_t *ic;
+    lv_obj_t *np;
+    lv_obj_t *lbl;
+    static const char *const items[3] = {
+        "打开手机 Wi-Fi，找到并连接 #FFFFFF AiPi-MagicV1-xxxx#",
+        "xxxx 为设备 MAC 后四位；无需输入密码",
+        "连接后若提示「无互联网」，属正常现象，请点「下一步」"
+    };
+    int32_t i;
+
+    axk_home_wfg_header(panel, "1 / 2", false);
+    hot = axk_home_box(panel, 17, hot_y, 400, 61, 15, 0x0E131BU, LV_OPA_COVER, 0x1F8BFFU, 92, 1);
+    ic = axk_home_box(hot, 13, 10, 40, 40, LV_RADIUS_CIRCLE, 0x1F8BFFU, 36, 0, LV_OPA_TRANSP, 0);
+    (void)axk_home_pic(ic, &axk_wfg_icon_wifi21, 9, 9);
+    (void)axk_home_label(hot, "请连接此热点", AXK_WFG_COL_DIM, &axk_set_font_small13, 64, 8);
+    (void)axk_home_label(hot, "AiPi-MagicV1-xxxx", AXK_WFG_COL_TEXT, &axk_wfg_font_ssid20, 64, 24);
+    np = axk_home_box(hot, 400 - 13 - 52, 19, 52, 23, LV_RADIUS_CIRCLE, 0x12151AU, LV_OPA_COVER,
+                      0x262B33U, LV_OPA_COVER, 1);
+    lbl = axk_home_label(np, "无密码", AXK_WFG_COL_SUB, &axk_set_font_small13, 0, 0);
+    lv_obj_center(lbl);
+    for (i = 0; i < 3; i++) {
+        char nb[4];
+        lv_obj_t *no = axk_home_box(panel, 17, list_y + i * 28, 19, 19, LV_RADIUS_CIRCLE,
+                                    0x1F8BFFU, 36, 0x1F8BFFU, 77, 1);
+
+        (void)snprintf(nb, sizeof(nb), "%d", (int)(i + 1));
+        lbl = axk_home_label(no, nb, AXK_WFG_COL_BLUE, &axk_set_font_small13, 0, 0);
+        lv_obj_center(lbl);
+        lbl = axk_home_label(panel, items[i], 0xD5DAE1U, &axk_set_font_body14, 45, list_y + i * 28);
+        lv_obj_set_width(lbl, 372);
+        lv_label_set_recolor(lbl, true);
+    }
+    axk_home_wfg_button(panel, 17, act_y, 195, "返回", false, axk_home_wfg_back_cb);
+    axk_home_wfg_button(panel, 222, act_y, 195, "下一步", true, axk_home_wfg_next_cb);
+}
+
+/** @brief G2 第二步 · 等待手机配网页面 */
+static void axk_home_wfg_build_g2(void)
+{
+    const int32_t sub_y = 80;
+    const int32_t card_y = 106;
+    const int32_t tip_y = 262;
+    const int32_t act_y = 325;
+    const int32_t ph = 384;
+    lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
+    lv_obj_t *card;
+    lv_obj_t *tip;
+    lv_obj_t *lbl;
+
+    axk_home_wfg_header(panel, "2 / 2", false);
+    (void)axk_home_label(panel, "在手机上完成网络配置", AXK_WFG_COL_TEXT, &axk_set_font_bold17, 17, 55);
+    (void)axk_home_label(panel, "配网页面已推送到手机，请留意自动弹窗", AXK_WFG_COL_DIM,
+                         &axk_set_font_small13, 17, sub_y);
+    card = axk_home_wfg_status_card(panel, card_y, 3U);
+    axk_home_wfg_status_row(card, 0U, "手机连接设备热点", 0U, "已连接");
+    axk_home_wfg_status_row(card, 1U, "手机打开配网页面", 1U, "等待弹出…");
+    axk_home_wfg_status_row(card, 2U, "网络配置", 2U, "待完成");
+    tip = axk_home_box(panel, 17, tip_y, 400, 50, 13, 0x1F8BFFU, 15, 0x1F8BFFU, 46, 1);
+    lbl = axk_home_label(tip, "未自动弹出？请在手机浏览器打开 #6CB1FF 192.168.4.1# 手动进入配网页面。",
+                         AXK_WFG_COL_SUB, &axk_set_font_small13, 11, 10);
+    lv_obj_set_width(lbl, 378);
+    lv_label_set_recolor(lbl, true);
+    axk_home_wfg_button(panel, 17, act_y, 127, "返回", false, axk_home_wfg_back_cb);
+}
+
+/** @brief G3 第二步 · 配网中（手机已打开配网页；无真实事件前不会自动进入） */
+static void axk_home_wfg_build_g3(void)
+{
+    const int32_t sub_y = 80;
+    const int32_t card_y = 106;
+    const int32_t note_y = 264;
+    const int32_t act_y = 292;
+    const int32_t ph = 351;
+    lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
+    lv_obj_t *card;
+    lv_obj_t *lbl;
+
+    axk_home_wfg_header(panel, "2 / 2", false);
+    (void)axk_home_label(panel, "请在手机上完成网络配置", AXK_WFG_COL_TEXT, &axk_set_font_bold17, 17, 55);
+    (void)axk_home_label(panel, "选择 WiFi、输入密码并提交，设备会自动接收", AXK_WFG_COL_DIM,
+                         &axk_set_font_small13, 17, sub_y);
+    card = axk_home_wfg_status_card(panel, card_y, 3U);
+    axk_home_wfg_status_row(card, 0U, "手机连接设备热点", 0U, "已连接");
+    axk_home_wfg_status_row(card, 1U, "手机打开配网页面", 0U, "已打开");
+    axk_home_wfg_status_row(card, 2U, "网络配置", 1U, "等待提交…");
+    lbl = axk_home_label(panel, "配置完成后本页会自动更新，无需点击", AXK_WFG_COL_DIM,
+                         &axk_set_font_small13, 17, note_y);
+    lv_obj_set_width(lbl, 400);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    axk_home_wfg_button(panel, 17, act_y, 127, "返回", false, axk_home_wfg_back_cb);
+}
+
+/** @brief G4 第二步 · 配网成功（无真实事件前不会自动进入） */
+static void axk_home_wfg_build_g4(void)
+{
+    const int32_t card_y = 182;
+    const int32_t act_y = 295;
+    const int32_t ph = 354;
+    lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
+    lv_obj_t *ic;
+    lv_obj_t *lbl;
+    lv_obj_t *card;
+
+    axk_home_wfg_header(panel, "2 / 2", false);
+    ic = axk_home_box(panel, 182, 50, 69, 69, LV_RADIUS_CIRCLE, 0x1F8BFFU, 31, 0x1F8BFFU, 97, 1);
+    (void)axk_home_pic(ic, &axk_wfg_icon_check33, 18, 18);
+    lbl = axk_home_label(panel, "配网成功", AXK_WFG_COL_TEXT, &axk_wfg_font_title21, 17, 130);
+    lv_obj_set_width(lbl, 400);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lbl = axk_home_label(panel, "设备已接入网络，设备热点将自动关闭", AXK_WFG_COL_DIM,
+                         &axk_set_font_small13, 17, 156);
+    lv_obj_set_width(lbl, 400);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    card = axk_home_wfg_status_card(panel, card_y, 2U);
+    axk_home_wfg_value_row(card, 0U, "WiFi 名称", "FAE@Seahi");
+    axk_home_wfg_value_row(card, 1U, "IP 地址", "192.168.1.42");
+    axk_home_wfg_button(panel, 121, act_y, 192, "完成", true, axk_home_wfg_done_cb);
+}
+
+/** @brief G5 第二步 · 配网失败（无真实事件前不会自动进入） */
+static void axk_home_wfg_build_g5(void)
+{
+    const int32_t card_y = 182;
+    const int32_t act_y = 341;
+    const int32_t ph = 400;
+    lv_obj_t *panel = axk_home_wfg_new_panel(ph, true);
+    lv_obj_t *ic;
+    lv_obj_t *lbl;
+    lv_obj_t *card;
+
+    axk_home_wfg_header(panel, "2 / 2", true);
+    ic = axk_home_box(panel, 182, 50, 69, 69, LV_RADIUS_CIRCLE, AXK_WFG_COL_AMBER, 26,
+                      AXK_WFG_COL_AMBER, 107, 1);
+    (void)axk_home_pic(ic, &axk_wfg_icon_warn33, 18, 18);
+    lbl = axk_home_label(panel, "配网未完成", AXK_WFG_COL_TEXT, &axk_wfg_font_title21, 17, 130);
+    lv_obj_set_width(lbl, 400);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lbl = axk_home_label(panel, "无法连接到 FAE@Seahi，请检查 WiFi 密码后重试", AXK_WFG_COL_DIM,
+                         &axk_set_font_small13, 17, 156);
+    lv_obj_set_width(lbl, 400);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    card = axk_home_wfg_status_card(panel, card_y, 3U);
+    axk_home_wfg_status_row(card, 0U, "手机连接设备热点", 0U, "已连接");
+    axk_home_wfg_status_row(card, 1U, "手机打开配网页面", 0U, "已打开");
+    axk_home_wfg_status_row(card, 2U, "网络连接", 3U, "连接失败");
+    axk_home_wfg_button(panel, 17, act_y, 195, "返回", false, axk_home_wfg_back_cb);
+    axk_home_wfg_button(panel, 222, act_y, 195, "重试", true, axk_home_wfg_retry_cb);
+}
+
+/**
+ * @brief 配网引导状态切换：删旧面板 → 建新状态面板（内部 state 变量 s_wfg_state 同步）
+ *
+ * @param[in] st AXK_WFG_G1 .. AXK_WFG_G5
+ * @return void
+ */
+static void axk_home_wfg_show(uint8_t st)
+{
+    if ((s_wfg_modal == NULL) || (st >= AXK_WFG_STATE_NUM)) {
+        return;
+    }
+    if (s_wfg_panel != NULL) {
+        lv_obj_delete(s_wfg_panel);
+        s_wfg_panel = NULL;
+    }
+    switch (st) {
+    case AXK_WFG_G1:
+        axk_home_wfg_build_g1();
+        break;
+    case AXK_WFG_G2:
+        axk_home_wfg_build_g2();
+        break;
+    case AXK_WFG_G3:
+        axk_home_wfg_build_g3();
+        break;
+    case AXK_WFG_G4:
+        axk_home_wfg_build_g4();
+        break;
+    case AXK_WFG_G5:
+        axk_home_wfg_build_g5();
+        break;
+    default:
+        break;
+    }
+    s_wfg_state = st;
+    AXK_LOGI("[ui] wifi guide state -> G%u", (unsigned)(st + 1U));
+}
+
+/**
+ * @brief 打开配网引导弹窗（从 WiFi 信息弹窗点「配置WiFi / 切换网络」进入，入口 G1）
+ *
+ * @return void
+ */
+static void axk_home_wfg_open(void)
+{
+    lv_obj_t *mask;
+
+    if ((s_home_screen == NULL) || (s_wfg_modal != NULL)) {
+        return;
+    }
+    mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
+    s_wfg_modal = mask;
+    lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(mask, axk_home_wfg_mask_cb, LV_EVENT_CLICKED, NULL);
+    axk_home_wfg_show(AXK_WFG_G1);
+    AXK_LOGI("[ui] wifi guide open (G1)");
 }
 
 static void axk_home_wifi_click_cb(lv_event_t *e)
@@ -5507,6 +6022,9 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     lv_obj_clean(s);
     s_home_screen = s;
     s_wifi_modal = NULL;
+    s_wfg_modal = NULL;
+    s_wfg_panel = NULL;
+    s_wfg_state = AXK_WFG_G1;
     s_alert_modal = NULL;
     s_card_modal = NULL;
     s_card_modal_age = NULL;

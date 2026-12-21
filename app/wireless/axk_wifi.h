@@ -54,6 +54,14 @@ bool axk_wifi_has_error(void);
 int32_t axk_wifi_get_ssid(char *buf, uint32_t len);
 
 /**
+ * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗用：无凭据时按钮显示「配置WiFi」）
+ *
+ * @return bool true=有凭据；false=无凭据
+ * @note 目前凭据来自 axk_wifi_start() 的入参（无掉电存储，main 传 NULL → false）。
+ */
+bool axk_wifi_has_credentials(void);
+
+/**
  * @brief 取当前 STA 的 IPv4 地址与网关字符串（新 WiFi 信息弹窗用）
  *
  * @param[out] ip     输出 IP 字符串（不能为空）

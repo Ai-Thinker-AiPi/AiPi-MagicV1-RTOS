@@ -363,6 +363,18 @@ int32_t axk_wifi_get_ssid(char *buf, uint32_t len)
     return 0;
 }
 
+/**
+ * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗决定「切换网络」还是「配置WiFi」）
+ *
+ * @return bool true=有凭据；false=无凭据
+ * @note 目前凭据只来自 axk_wifi_start() 的入参（尚无掉电凭据存储；main 传 NULL → false）。
+ *       以后配网成功把凭据写入 Flash 后，这里改成读存储即可。
+ */
+bool axk_wifi_has_credentials(void)
+{
+    return (s_axk_wifi_ssid_24g[0] != '\0') || (s_axk_wifi_ssid_5g[0] != '\0');
+}
+
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
 {
     if (connected != NULL) {

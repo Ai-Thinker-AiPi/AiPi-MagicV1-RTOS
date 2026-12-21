@@ -159,6 +159,9 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_num38.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_font_num54.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_set_icons.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_icons.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_font_title21.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_wfg_font_ssid20.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_backlight.c)
 
 # 开机界面：boot splash 动画（已删除 lv_demo_widgets 显示）
