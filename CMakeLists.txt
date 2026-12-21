@@ -32,6 +32,11 @@ sdk_add_system_include_directories(libs/aipi-os/config)
 # 日志级别是外部构建配置：产品侧默认 info(3)；release 出货可改 0（只留启动横幅）
 sdk_add_compile_definitions(-DAXK_CONFIG_LOG_LEVEL=3)
 
+# lwIP 自带 DHCP 服务器默认把 option 6 (DNS) 写成 0.0.0.0（dhcp_server_raw.c 的
+# DHCP_DNS_SERVER_IP 默认值；其 netif IP 的 #else 分支因为 #ifdef 恒真而是死代码）。
+# SoftAP 强制门户依赖 DNS 劫持：把 DHCP 下发给客户端的 DNS 指向 AP 本机 192.168.4.1。
+sdk_add_compile_definitions("-DCONFIG_DHCPD_DNS_SERVER_IP=\"192.168.4.1\"")
+
 # 可复现构建：SDK 默认开 LTO，LTO 的符号名/分区用随机种子，同样的源码两次
 # `make` 会产出不同字节（CRC 不同）——断点续传要靠镜像 CRC 判定，必须钉死种子。
 # 注意：只影响"同样的源码多次构建"，不改变功能。

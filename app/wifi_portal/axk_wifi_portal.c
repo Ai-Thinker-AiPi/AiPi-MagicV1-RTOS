@@ -424,6 +424,7 @@ static err_t axk_wfp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
     if (err != ERR_OK || newpcb == NULL) {
         return ERR_ABRT;
     }
+    AXK_LOGI("[wfp] tcp accept (client connected)");
     for (i = 0U; i < AXK_WFP_MAX_CONN; i++) {
         if (s_wfp_conns[i].used == 0U) {
             c = &s_wfp_conns[i];
@@ -484,6 +485,7 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
     }
     n = pbuf_copy_partial(p, q, (uint16_t)sizeof(q), 0U);
     pbuf_free(p);
+    AXK_LOGI("[wfp] dns rx len=%u", (unsigned)n);
     if (n < 12U) {
         return;
     }
@@ -495,9 +497,10 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
         return;
     }
     qtype = (uint16_t)(((uint16_t)q[qend] << 8) | q[qend + 1U]);
+    AXK_LOGI("[wfp] dns qtype=%u qend=%u", (unsigned)qtype, (unsigned)qend);
     /* 头：QR=1 AA=1（保留 RD），RA=0 rcode=0；QDCOUNT=1；ANCOUNT 按类型 */
     q[2] = (uint8_t)(0x84U | (q[2] & 0x01U));
-    q[3] = 0x00U;
+    q[3] = 0x80U;   /* RA=1：有递归解析服务（部分客户端要求） */
     q[4] = 0x00U; q[5] = 0x01U;
     q[6] = 0x00U; q[7] = (qtype == 1U) ? 0x01U : 0x00U;
     q[8] = 0x00U; q[9] = 0x00U;
