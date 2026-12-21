@@ -20,9 +20,9 @@
 #define AXK_RTC_I2C_ADDR    0x51U
 #define AXK_RTC_SCL_PIN     47U
 #define AXK_RTC_SDA_PIN     46U
-/** @brief I2C1 时钟（触摸 CST820 / RTC BM8563 / IMU SC7A20 共用）：400kHz（用户要求）；
+/** @brief I2C1 时钟（触摸 CST820 / RTC BM8563 / IMU SC7A20 共用）：300kHz（400k 灵敏度偏低，降 300k）；
  *  若不稳（ACK 错/读数错）再回退 100000U。 */
-#define AXK_I2C1_FREQ_HZ    400000U
+#define AXK_I2C1_FREQ_HZ    300000U
 
 static struct bflb_device_s *s_axk_rtc_i2c;
 static uint8_t s_axk_rtc_inited;
