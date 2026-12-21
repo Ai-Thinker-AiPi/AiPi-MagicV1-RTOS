@@ -20,6 +20,9 @@
 #define AXK_RTC_I2C_ADDR    0x51U
 #define AXK_RTC_SCL_PIN     47U
 #define AXK_RTC_SDA_PIN     46U
+/** @brief I2C1 时钟（触摸 CST820 / RTC BM8563 / IMU SC7A20 共用）：400kHz（用户要求）；
+ *  若不稳（ACK 错/读数错）再回退 100000U。 */
+#define AXK_I2C1_FREQ_HZ    400000U
 
 static struct bflb_device_s *s_axk_rtc_i2c;
 static uint8_t s_axk_rtc_inited;
@@ -73,7 +76,7 @@ static int axk_rtc_init(void)
                    GPIO_FUNC_I2C1 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_gpio_init(gpio, AXK_RTC_SDA_PIN,
                    GPIO_FUNC_I2C1 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
-    bflb_i2c_init(s_axk_rtc_i2c, 100000U);
+    bflb_i2c_init(s_axk_rtc_i2c, AXK_I2C1_FREQ_HZ);
     /* 总线刚初始化时第一笔传输常失败（外设/上拉尚未稳定），给一点建立时间 */
     bflb_mtimer_delay_ms(5U);
     s_axk_rtc_inited = 1U;

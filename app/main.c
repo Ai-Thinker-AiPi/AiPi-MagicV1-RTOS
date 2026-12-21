@@ -197,12 +197,11 @@ static void axk_display_init_task(void *arg)
     (void)axk_backlight_start();
     AXK_LOGI("[boot-t] backlight done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
 
-    if (axk_lcd_lvgl_task_start() != 0) {
-        AXK_LOGE("[lvgl] task start failed");
-    }
-    AXK_LOGI("[boot-t] lvgl task start +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
-
-    /* 首帧渲染已开始（开机动画）：以下都不再阻塞开机动画（触摸 init 实测约 300 ms） */
+    /* LVGL 单线程（LV_USE_OS=LV_OS_NONE）：凡是会创建 LVGL timer/indev 的初始化都必须在
+     * 渲染任务启动之前完成（否则 lv_timer_create / lv_indev_create 与渲染任务遍历链表并发）。
+     * rtc/imu 探针（~126ms）与 orient_start（lv_timer_create）、touch_lvgl_init（lv_indev_create
+     * + read timer + 采样任务）全部提前到这里 → 首帧比原来晚 ~126ms。
+     * 触摸的慢硬件 init（~510ms）仍放在任务启动之后，由 s_axk_touch_ready 门控采样。 */
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
     AXK_LOGI("[boot-t] rtc+imu done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
@@ -212,14 +211,19 @@ static void axk_display_init_task(void *arg)
         AXK_LOGW("[orient] auto-rotate start failed");
     }
 
-    /* 触摸：TP_VDD 由面板 FPC 供电，必须在上电之后初始化 */
+    /* 只注册 LVGL indev/read timer 与采样任务；硬件 ready 前采样任务不读 I2C */
+    (void)axk_touch_lvgl_init();
+
+    if (axk_lcd_lvgl_task_start() != 0) {
+        AXK_LOGE("[lvgl] task start failed");
+    }
+    AXK_LOGI("[boot-t] lvgl task start +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+
+    /* 触摸硬件：TP_VDD 由面板 FPC 供电，必须在上电之后初始化；成功后置 ready 开始采样 */
     {
         int32_t touch_ret = axk_touch_init();
 
         AXK_LOGI("[touch] init %s (ret=%d)", (touch_ret == 0) ? "ok" : "FAIL", (int)touch_ret);
-        if (touch_ret == 0) {
-            (void)axk_touch_lvgl_init();
-        }
     }
     AXK_LOGI("[boot-t] touch done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
 

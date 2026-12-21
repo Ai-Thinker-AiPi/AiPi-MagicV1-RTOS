@@ -18,6 +18,8 @@
 #include "bflb_i2c.h"
 
 #include "lvgl.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "axk/common/axk_log.h"
 #include "axk_i2c1_bus.h"
@@ -59,12 +61,17 @@ static struct bflb_device_s *s_axk_touch_gpio;
 /** @brief 轮询兜底间隔（ms）：INT 不触发时仍能感知触摸 */
 #define AXK_TOUCH_FALLBACK_MS 15U
 
-/** @brief 触摸 INT 触发标志：ISR 置位，LVGL 读回调消费 */
-static volatile bool s_axk_touch_irq;
-/** @brief 上一次上报是否为按下（按下期间需要持续读，才能抓到抬起） */
-static volatile bool s_axk_touch_pressed;
 /** @brief 最近一次按下的时间戳（ms），用于空闲自动调光 */
 static volatile uint32_t s_axk_touch_last_ms;
+/** @brief 输入采样任务与 LVGL 读回调之间的最新快照（无锁 seqlock：seq 每次发布 +1） */
+static volatile uint32_t s_axk_touch_seq;
+static volatile uint32_t s_axk_touch_pressed;   /* 1=最新样本按下 */
+static volatile int32_t s_axk_touch_x;          /* 逻辑坐标（已做旋转逆变换） */
+static volatile int32_t s_axk_touch_y;
+/** @brief 独立输入采样任务（I2C 只在它里面做）；LVGL 读回调只拷贝快照 */
+static TaskHandle_t s_axk_touch_task;
+/** @brief 1 = 硬件初始化完成（axk_touch_init 成功后才允许采样） */
+static volatile uint8_t s_axk_touch_ready;
 /** @brief 熄屏唤醒的那一下：从按下到抬手整段吞掉，不交给 LVGL（避免点亮瞬间误点控件） */
 static bool s_axk_touch_wake_swallow;
 
@@ -94,8 +101,16 @@ static volatile bool s_axk_touch_last_tap;
  */
 static void axk_touch_int_cb(uint8_t pin)
 {
+    BaseType_t woken = pdFALSE;
+
     (void)pin;
-    s_axk_touch_irq = true;
+
+    /* 中断里只唤醒采样任务（不读 I2C、不碰 LVGL）。任务未建好前丢弃即可，
+     * 采样任务本身有 15ms 超时兜底，不会漏掉初始触摸。 */
+    if (s_axk_touch_task != NULL) {
+        vTaskNotifyGiveFromISR(s_axk_touch_task, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
 }
 
 /**
@@ -259,6 +274,7 @@ int32_t axk_touch_init(void)
     }
 
     AXK_TOUCH_LOG("[touch] cst820 ack, reg0=0x%02x", (unsigned)probe);
+    s_axk_touch_ready = 1U;   /* 硬件就绪后才允许输入任务采样 */
 
     return 0;
 }
@@ -310,6 +326,43 @@ int32_t axk_touch_read(axk_touch_point_t *point)
 }
 
 /**
+ * @brief 独立触摸采样任务：INT 唤醒或 10~15ms 超时读 CST820，把最新样本发布为快照
+ *
+ * 之前 `axk_touch_read()` 在 LVGL read_cb 里做：lv_timer_handler() 一旦在重绘/flush 上
+ * 花了 40ms，采样就被量化到 40ms 一次。这里挪到独立任务（优先级高于 LVGL 任务），
+ * 采样按 10ms 节拍自己走；LVGL 读回调只拷贝内存快照（不做 I2C）。
+ * 按着时每 10ms 采一次；松开后 15ms 轮询兜底（INT 不触发时也不会失联）。
+ */
+static void axk_touch_input_task(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        axk_touch_point_t p;
+        uint32_t to_ms = (s_axk_touch_pressed != 0U) ? 10U : AXK_TOUCH_FALLBACK_MS;
+
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(to_ms));
+        if (s_axk_touch_ready == 0U) {
+            continue;
+        }
+        if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
+            uint32_t tx = (uint32_t)p.x;
+            uint32_t ty = (uint32_t)p.y;
+
+            /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标 */
+            axk_lcd_rot_touch(AXK_LCD_WIDTH, AXK_LCD_HEIGHT, axk_lcd_lvgl_get_rotation(), &tx, &ty);
+            s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+            s_axk_touch_x = (int32_t)tx;
+            s_axk_touch_y = (int32_t)ty;
+            s_axk_touch_pressed = 1U;
+        } else {
+            s_axk_touch_pressed = 0U;
+        }
+        s_axk_touch_seq = s_axk_touch_seq + 1U;
+    }
+}
+
+/**
  * @brief LVGL 输入设备读取回调（在 LVGL 任务里被调用）
  *
  * @param[in]  indev LVGL 输入设备
@@ -320,26 +373,22 @@ int32_t axk_touch_read(axk_touch_point_t *point)
 static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     static uint32_t s_last_log_ms;
-    static uint32_t s_last_poll_ms;
-    axk_touch_point_t p;
     uint32_t now = bflb_mtimer_get_time_ms();
+    uint32_t s0, pressed;
+    int32_t lx, ly;
 
     (void)indev;
 
-    /* 读取条件：INT 触发 / 正在按住 / 轮询兜底到期。
-     * 兜底必须有：一旦 TP_INT 没接或没触发，纯 INT 方案会让触摸彻底失效
-     * （实测就是这样：自动变暗后触摸无反应，屏幕亮度也回不来）。 */
-    if (!s_axk_touch_irq && !s_axk_touch_pressed &&
-        ((now - s_last_poll_ms) < AXK_TOUCH_FALLBACK_MS)) {
-        data->state = LV_INDEV_STATE_RELEASED;
-        return;
-    }
-    s_last_poll_ms = now;
-    s_axk_touch_irq = false;
+    /* 只读输入任务发布的快照（无锁 seqlock 读法：读两次 seq 一致才算一次合法样本）。
+     * 不读 I2C、不做延时 —— LVGL 这一拍再慢也不会拖低采样率。 */
+    do {
+        s0 = s_axk_touch_seq;
+        pressed = s_axk_touch_pressed;
+        lx = s_axk_touch_x;
+        ly = s_axk_touch_y;
+    } while (s0 != s_axk_touch_seq);
 
-    if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
-        s_axk_touch_pressed = true;
-        s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+    if (pressed != 0U) {
 
         /* 熄屏（OFF/SLEEP，或正在渐暗到熄屏）与暗屏（DIM，或正向 DIM 渐暗）时的触摸：
          * 都只负责唤醒屏幕（回全亮）。这一按从按下到抬手都不上报 PRESSED（只回 RELEASED），
@@ -353,15 +402,8 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
             data->state = LV_INDEV_STATE_RELEASED;
             return;
         }
-        {
-            uint32_t tx = (uint32_t)p.x;
-            uint32_t ty = (uint32_t)p.y;
-
-            /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标 */
-            axk_lcd_rot_touch(AXK_LCD_WIDTH, AXK_LCD_HEIGHT, axk_lcd_lvgl_get_rotation(), &tx, &ty);
-            data->point.x = (int32_t)tx;
-            data->point.y = (int32_t)ty;
-        }
+        data->point.x = lx;
+        data->point.y = ly;
 
         /* 点击资格追踪：记录起点/最长位移/时长；抬手时据此判断是短按点击还是长按/划动 */
         if (!s_axk_touch_gesture_active) {
@@ -383,10 +425,10 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
         if ((bflb_mtimer_get_time_ms() - s_last_log_ms) > 100U) {
             s_last_log_ms = bflb_mtimer_get_time_ms();
-            AXK_LOGD("[touch] raw=(%u,%u) -> (%d,%d) rot=%u points=%u", (unsigned)p.x, (unsigned)p.y, (int)data->point.x, (int)data->point.y, (unsigned)axk_lcd_lvgl_get_rotation(), (unsigned)p.points);
+            AXK_LOGD("[touch] p=(%d,%d) rot=%u", (int)data->point.x, (int)data->point.y,
+                     (unsigned)axk_lcd_lvgl_get_rotation());
         }
     } else {
-        s_axk_touch_pressed = false;
         if (s_axk_touch_wake_swallow) {
             s_axk_touch_wake_swallow = false;
             AXK_TOUCH_LOG("[touch] wake gesture released; next press is normal");
@@ -428,7 +470,16 @@ int32_t axk_touch_lvgl_init(void)
         }
     }
 
-    AXK_TOUCH_LOG("[touch] lvgl indev registered");
+    /* 独立采样任务：优先级高于 LVGL 渲染任务（configMAX_PRIORITIES-1）→ 重绘期间也能按
+     * 10ms 节拍读触摸。它只读 I2C、写快照；不碰 LVGL 对象。 */
+    if (xTaskCreate(axk_touch_input_task, "touchin", (3U * 1024U) / sizeof(StackType_t), NULL,
+                    configMAX_PRIORITIES - 1U, &s_axk_touch_task) != pdPASS) {
+        s_axk_touch_task = NULL;
+        AXK_LOGE("[touch] input task create failed");
+        return -1;
+    }
+
+    AXK_TOUCH_LOG("[touch] lvgl indev registered (input task prio=%d)", (int)(configMAX_PRIORITIES - 1U));
     return 0;
 }
 
@@ -462,3 +513,4 @@ void axk_touch_debug_set_idle_ms(uint32_t idle_ms)
 {
     s_axk_touch_last_ms = bflb_mtimer_get_time_ms() - idle_ms;
 }
+
