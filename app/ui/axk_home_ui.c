@@ -2830,6 +2830,8 @@ static void axk_home_cc_tile_long_cb(lv_event_t *e);
 
 static void axk_home_cc_refresh(void);
 static void axk_home_cc_open(void);
+static int32_t axk_gest_vel_axis(uint8_t axis);
+static uint32_t axk_gest_anim_ms(int32_t dist, int32_t vel_axis);
 static void axk_home_cc_close(void);
 static void axk_home_cc_close_exec(void *var, int32_t v);
 
@@ -4030,15 +4032,19 @@ static void axk_home_rgb_open_done(lv_anim_t *a)
 static void axk_home_rgb_anim_x(int32_t to, lv_anim_completed_cb_t done)
 {
     lv_anim_t a;
+    int32_t from = lv_obj_get_x(s_rgb);
+    int32_t vx = axk_gest_vel_axis(0U);
+    uint32_t dur = axk_gest_anim_ms(to - from, vx);
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_rgb);
-    lv_anim_set_values(&a, lv_obj_get_x(s_rgb), to);
-    lv_anim_set_time(&a, 350U);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_time(&a, dur);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
     lv_anim_set_completed_cb(&a, done);
     (void)lv_anim_start(&a);
+    AXK_LOGI("[ui] rgb anim x %d->%d dur=%u ms (vx=%d px/s)", (int)from, (int)to, (unsigned)dur, (int)vx);
 }
 
 /** @brief 显示氛围灯页：从当前 x 动画到 0（350ms），并收起控制中心 */
@@ -5871,15 +5877,19 @@ static void axk_set_close_done(lv_anim_t *a)
 static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
 {
     lv_anim_t a;
+    int32_t from = lv_obj_get_y(s_set);
+    int32_t vy = axk_gest_vel_axis(1U);
+    uint32_t dur = axk_gest_anim_ms(to - from, vy);
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_set);
-    lv_anim_set_values(&a, lv_obj_get_y(s_set), to);
-    lv_anim_set_time(&a, AXK_SET_ANIM_MS);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_time(&a, dur);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_set_exec_cb(&a, axk_set_y_exec);
     lv_anim_set_completed_cb(&a, done);
     (void)lv_anim_start(&a);
+    AXK_LOGI("[ui] set anim y %d->%d dur=%u ms (vy=%d px/s)", (int)from, (int)to, (unsigned)dur, (int)vy);
 }
 
 /** @brief 松手结算：上滑已跟手超过阈值 → 从当前 y 动画到 0（350ms ease-in-out） */
@@ -6020,23 +6030,134 @@ static void axk_home_cc_close(void)
     s_cc_drag_shown = 0U;
     s_cc_closing = 1U;
     (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_cc);
-    lv_anim_set_values(&a, lv_obj_get_y(s_cc), -460);
-    lv_anim_set_time(&a, 350U);                 /* 折叠动画 350ms（放慢） */
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-    lv_anim_set_exec_cb(&a, axk_home_cc_close_exec);
-    lv_anim_set_completed_cb(&a, axk_home_cc_close_done);
-    (void)lv_anim_start(&a);
-    AXK_LOGI("[ui] cc close (anim 350ms)");
+    {
+        int32_t from = lv_obj_get_y(s_cc);
+        int32_t vy = axk_gest_vel_axis(1U);
+        uint32_t dur = axk_gest_anim_ms(-460 - from, vy);
+
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_cc);
+        lv_anim_set_values(&a, from, -460);
+        lv_anim_set_time(&a, dur);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_set_exec_cb(&a, axk_home_cc_close_exec);
+        lv_anim_set_completed_cb(&a, axk_home_cc_close_done);
+        (void)lv_anim_start(&a);
+        AXK_LOGI("[ui] cc close (anim %u ms, vy=%d px/s)", (unsigned)dur, (int)vy);
+    }
 }
 
 /**
  * @brief PRESSED：清拖拽状态，并判定这次按压是否有资格起手
  *        （主页横滑 / 顶部下拉 / 控制中心上滑 / 氛围灯页非控件区横滑）
  */
+/* ---- 手势速度 → 松手动画时长自适应（最近 ~120ms 采样窗口） ---- */
+#define AXK_GEST_VEL_WIN_MS   120U   /* 速度窗口：最近 120ms */
+#define AXK_GEST_VEL_N        8U     /* 采样环大小（10ms 一采 → ~70-120ms） */
+#define AXK_GEST_ANIM_MIN_MS  140U   /* 最快也至少 140ms（不瞬移） */
+#define AXK_GEST_ANIM_MAX_MS  350U   /* 慢拖/停住 = 原 350ms 上限 */
+
+typedef struct {
+    uint32_t t_ms;
+    int32_t x;
+    int32_t y;
+} axk_gest_samp_t;
+
+static axk_gest_samp_t s_gest_samp[AXK_GEST_VEL_N];
+static uint8_t s_gest_samp_n;
+
+/** @brief 手势起手（PRESSED）：清速度采样 */
+static void axk_gest_vel_reset(void)
+{
+    s_gest_samp_n = 0U;
+}
+
+/** @brief PRESSING 采样：记 (t, x, y)，环形保留最近 8 个 */
+static void axk_gest_vel_add(lv_point_t p)
+{
+    if (s_gest_samp_n < AXK_GEST_VEL_N) {
+        s_gest_samp[s_gest_samp_n].t_ms = bflb_mtimer_get_time_ms();
+        s_gest_samp[s_gest_samp_n].x = p.x;
+        s_gest_samp[s_gest_samp_n].y = p.y;
+        s_gest_samp_n++;
+    } else {
+        memmove(&s_gest_samp[0], &s_gest_samp[1], sizeof(s_gest_samp[0]) * (AXK_GEST_VEL_N - 1U));
+        s_gest_samp[AXK_GEST_VEL_N - 1U].t_ms = bflb_mtimer_get_time_ms();
+        s_gest_samp[AXK_GEST_VEL_N - 1U].x = p.x;
+        s_gest_samp[AXK_GEST_VEL_N - 1U].y = p.y;
+    }
+}
+
+/**
+ * @brief 取松手瞬间沿某轴的速度（px/s，带符号）
+ *
+ * @param[in] axis 0=x（横滑） 1=y（竖滑）
+ * @return int32_t px/s；采样不足/刚停住（>120ms 没新样本）→ 0（按慢速处理）
+ */
+static int32_t axk_gest_vel_axis(uint8_t axis)
+{
+    uint32_t now = bflb_mtimer_get_time_ms();
+    const axk_gest_samp_t *a;
+    const axk_gest_samp_t *b;
+    uint32_t dt;
+    int32_t d;
+    uint8_t i;
+
+    if (s_gest_samp_n < 2U) {
+        return 0;
+    }
+    b = &s_gest_samp[s_gest_samp_n - 1U];
+    if ((now - b->t_ms) > AXK_GEST_VEL_WIN_MS) {
+        return 0;                       /* 松手前已停住：不算快滑 */
+    }
+    /* 从最后一个样本往前找「最近一次有位移的相邻采样」→ 那一段的瞬时速度：
+     * 避免把起手前的静止期/末段停住的时间平均进去（慢拖时相邻样本坐标相同不影响）。 */
+    for (i = (uint8_t)(s_gest_samp_n - 1U); i > 0U; i--) {
+        a = &s_gest_samp[i - 1U];
+        if ((b->t_ms - a->t_ms) > AXK_GEST_VEL_WIN_MS) {
+            break;                      /* 位移发生在 120ms 之前：算停住 */
+        }
+        d = (axis == 0U) ? (b->x - a->x) : (b->y - a->y);
+        if (d != 0) {
+            dt = b->t_ms - a->t_ms;
+            if (dt < 8U) {
+                dt = 8U;                /* 采样太近：按最小 8ms 估，避免无穷大 */
+            }
+            return (int32_t)(((int64_t)d * 1000) / (int64_t)dt);
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief 松手后动画时长：剩余距离 / 速度，并 clamp 到 [140ms, 350ms]
+ *
+ * @param[in] dist     剩余位移（px，带符号）
+ * @param[in] vel_axis 沿该轴速度（px/s，带符号）
+ * @return uint32_t 动画时长 ms
+ */
+static uint32_t axk_gest_anim_ms(int32_t dist, int32_t vel_axis)
+{
+    uint32_t ad = (uint32_t)((dist < 0) ? -dist : dist);
+    uint32_t av = (uint32_t)((vel_axis < 0) ? -vel_axis : vel_axis);
+    uint32_t t;
+
+    if ((av < 60U) || (ad == 0U)) {
+        return AXK_GEST_ANIM_MAX_MS;    /* 停住/很慢 → 原 350ms */
+    }
+    t = (uint32_t)(((uint64_t)ad * 1000ULL) / (uint64_t)av);
+    if (t < AXK_GEST_ANIM_MIN_MS) {
+        t = AXK_GEST_ANIM_MIN_MS;
+    }
+    if (t > AXK_GEST_ANIM_MAX_MS) {
+        t = AXK_GEST_ANIM_MAX_MS;
+    }
+    return t;
+}
+
 static void axk_home_cc_pressed(lv_point_t p)
 {
+    axk_gest_vel_reset();
     s_cc_drag = 0U;
     s_cc_drag_shown = 0U;
     s_cc_drag_dy = 0;
@@ -6099,6 +6220,7 @@ static void axk_home_cc_pressing(lv_point_t p)
 {
     int32_t dy;
 
+    axk_gest_vel_add(p);
     if (s_set_close_drag != 0U) {
         int32_t dxs = p.x - s_set_close_start_x;
         int32_t dys = p.y - s_set_close_start_y;
@@ -6399,6 +6521,8 @@ static void axk_home_cc_released(void)
 /** @brief PRESS_LOST：复位并隐藏跟手中的页面（氛围灯/控制中心） */
 static void axk_home_cc_lost(void)
 {
+    axk_gest_vel_reset();
+
     if (s_set_close_drag != 0U) {
         s_set_close_drag = 0U;
         s_set_close_shown = 0U;
