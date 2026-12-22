@@ -1,0 +1,166 @@
+/**
+ * @file    axk_host_ctrl_app.c
+ * @brief   W2 host-control 产品侧接线（dispatcher + 0x02 响应发送状态机）
+ */
+#include "axk_host_ctrl_app.h"
+
+#include <string.h>
+
+#include "axk/common/axk_errcode.h"
+#include "axk/common/axk_log.h"
+#include "axk/comm/axk_link.h"
+
+#include "axk_link_app.h"
+#include "axk_app_service.h"
+
+/** @brief W2 响应发送的 xfer_id（与 console 0x6000 / bulk 0x7000 段区分） */
+#define AXK_HC_RESP_XFER_ID 0x6100U
+
+/** @brief 响应发送状态机状态 */
+typedef enum {
+    AXK_HC_RESP_IDLE = 0, /**< 空闲 */
+    AXK_HC_RESP_BEGIN,    /**< 待 begin */
+    AXK_HC_RESP_SEND,     /**< 待 send */
+    AXK_HC_RESP_END       /**< 待 end */
+} axk_hc_resp_state_t;
+
+/** @brief host-control 上下文（约 1.5 KiB，静态区） */
+static axk_host_ctrl_t s_axk_hc;
+/** @brief 1 = 初始化成功 */
+static uint8_t s_axk_hc_ready;
+/** @brief 响应缓冲：首字节 0x02 tag + JSON + NUL */
+static uint8_t s_axk_hc_resp[AXK_HOST_CTRL_JSON_MAX + 2U];
+static uint32_t s_axk_hc_resp_len;
+static uint32_t s_axk_hc_resp_off;
+static axk_hc_resp_state_t s_axk_hc_resp_state;
+
+/**
+ * @brief 初始化 host-control 上下文（slot 来自 app_service 的现有槽实例）
+ *
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_host_ctrl_app_init(void)
+{
+    axk_slot_t *slot = axk_app_service_slot();
+
+    if (slot == NULL) {
+        AXK_LOGE("[w2] host_ctrl init: no slot instance");
+        return AXK_ERROR;
+    }
+    if (axk_host_ctrl_init(&s_axk_hc, slot) != AXK_OK) {
+        AXK_LOGE("[w2] host_ctrl init failed");
+        return AXK_ERROR;
+    }
+    s_axk_hc_ready = 1U;
+    s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
+    AXK_LOGI("[w2] host_ctrl ready (proto=%u json_max=%u)", (unsigned)AXK_HOST_CTRL_PROTO_VER,
+             (unsigned)AXK_HOST_CTRL_JSON_MAX);
+    return AXK_OK;
+}
+
+/**
+ * @brief 处理一次完整 transfer 载荷（0x02 JSON / 0x01 .run）
+ *
+ * @param[in] xfer_id axk_link xfer_id
+ * @param[in] payload 载荷（含 tag 首字节）
+ * @param[in] len     字节数
+ * @return void
+ */
+void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_t len)
+{
+    char *out = (char *)&s_axk_hc_resp[1];
+    uint32_t out_cap = (uint32_t)sizeof(s_axk_hc_resp) - 1U;
+    uint32_t out_len = 0U;
+    int32_t rc = AXK_ERROR;
+
+    if ((s_axk_hc_ready == 0U) || (payload == NULL) || (len == 0U)) {
+        return;
+    }
+    if (payload[0] == 0x02U) {
+        rc = axk_host_ctrl_handle_json(&s_axk_hc, (const char *)(payload + 1U), len - 1U, out,
+                                       out_cap, &out_len);
+    } else if (payload[0] == 0x01U) {
+        rc = axk_host_ctrl_handle_run(&s_axk_hc, xfer_id, payload + 1U, len - 1U, out, out_cap,
+                                      &out_len);
+    } else {
+        return;
+    }
+    if ((rc != AXK_OK) || (out_len == 0U) || (out_len >= out_cap)) {
+        AXK_LOGW("[w2] handle tag=0x%02x xfer=0x%04x len=%u -> rc=%d out_len=%u (not sent)",
+                 (unsigned)payload[0], (unsigned)xfer_id, (unsigned)len, (int)rc,
+                 (unsigned)out_len);
+        return;
+    }
+    s_axk_hc_resp[0] = 0x02U;
+    s_axk_hc_resp_len = out_len + 1U;
+    s_axk_hc_resp_off = 0U;
+    s_axk_hc_resp_state = AXK_HC_RESP_BEGIN;
+    AXK_LOGI("[w2] handle tag=0x%02x xfer=0x%04x len=%u -> resp %u B", (unsigned)payload[0],
+             (unsigned)xfer_id, (unsigned)len, (unsigned)s_axk_hc_resp_len);
+}
+
+/**
+ * @brief 响应发送泵（与 console/bulk 同一 link poll 上下文调用）
+ *
+ * @return void
+ */
+void axk_host_ctrl_app_pump(void)
+{
+    axk_link_t *link = axk_link_app_handle();
+    int32_t ret;
+
+    if ((s_axk_hc_ready == 0U) || (link == NULL) || (s_axk_hc_resp_state == AXK_HC_RESP_IDLE)) {
+        return;
+    }
+    if (s_axk_hc_resp_state == AXK_HC_RESP_BEGIN) {
+        ret = axk_link_begin(link, (uint16_t)AXK_HC_RESP_XFER_ID, s_axk_hc_resp_len);
+        if (ret == AXK_OK) {
+            s_axk_hc_resp_off = 0U;
+            s_axk_hc_resp_state = AXK_HC_RESP_SEND;
+        } else if (ret != AXK_TIMEOUT) {
+            s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
+            AXK_LOGW("[w2] resp begin failed rc=%d", (int)ret);
+        }
+        return;
+    }
+    if (s_axk_hc_resp_state == AXK_HC_RESP_SEND) {
+        uint32_t left = s_axk_hc_resp_len - s_axk_hc_resp_off;
+
+        if (left == 0U) {
+            s_axk_hc_resp_state = AXK_HC_RESP_END;
+            return;
+        }
+        ret = axk_link_send(link, &s_axk_hc_resp[s_axk_hc_resp_off], left);
+        if (ret == AXK_OK) {
+            s_axk_hc_resp_off = s_axk_hc_resp_len;
+        } else if (ret != AXK_TIMEOUT) {
+            s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
+            AXK_LOGW("[w2] resp send failed rc=%d", (int)ret);
+        }
+        return;
+    }
+    ret = axk_link_end(link);
+    if (ret != AXK_TIMEOUT) {
+        s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
+    }
+}
+
+/**
+ * @brief 取 host-control 上下文
+ *
+ * @return axk_host_ctrl_t* 上下文；未初始化返回 NULL
+ */
+axk_host_ctrl_t *axk_host_ctrl_app_ctx(void)
+{
+    return (s_axk_hc_ready != 0U) ? &s_axk_hc : NULL;
+}
+
+/**
+ * @brief host-control 是否已初始化
+ *
+ * @return uint8_t 1 = 是
+ */
+uint8_t axk_host_ctrl_app_ready(void)
+{
+    return s_axk_hc_ready;
+}

@@ -52,6 +52,7 @@
 #include "axk_link_app.h"
 #include "axk_app_service.h"
 #include "axk_core_test.h"
+#include "axk_host_ctrl_app.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -466,6 +467,10 @@ static int32_t run_os_boot_task(void *arg)
     /* TC-CORE 真机测试胶水：core 命令 + T1 100 ms 任务 + axk_link 运行文件入口 */
     if (axk_core_test_init() != AXK_OK) {
         AXK_LOGW("[core] test glue init failed");
+    }
+    /* W2 host-control：在 slot_init（app_service）之后初始化；dispatcher 已接进 axk_link on_xfer */
+    if (axk_host_ctrl_app_init() != AXK_OK) {
+        AXK_LOGW("[w2] host_ctrl init failed");
     }
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。

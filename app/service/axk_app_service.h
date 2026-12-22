@@ -12,6 +12,8 @@
 
 #include <stdint.h>
 
+#include "axk/service/axk_slot.h"
+
 /**
  * @brief 初始化 M5/M6：param/state/slot/logdump/console 与 console 扩展命令
  *
@@ -62,5 +64,12 @@ int32_t axk_app_service_usage_first_ensure(void);
  * @return int32_t AXK_OK 成功；AXK_ERROR 参数为空或 RTC/参数不可用
  */
 int32_t axk_app_service_usage_seconds(uint32_t *out_sec);
+
+/**
+ * @brief 取产品侧的 slot 实例（已 axk_slot_init；W2 host-control 初始化用）
+ *
+ * @return axk_slot_t* 实例指针（始终非空）
+ */
+axk_slot_t *axk_app_service_slot(void);
 
 #endif /* AXK_APP_SERVICE_H */

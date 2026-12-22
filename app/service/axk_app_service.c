@@ -1251,3 +1251,14 @@ int32_t axk_app_service_usage_seconds(uint32_t *out_sec)
     *out_sec = (now >= first) ? (now - first) : 0U;
     return AXK_OK;
 }
+
+
+/**
+ * @brief 取产品侧的 slot 实例（已 axk_slot_init；W2 host-control 初始化用）
+ *
+ * @return axk_slot_t* 实例指针（始终非空）
+ */
+axk_slot_t *axk_app_service_slot(void)
+{
+    return &s_slot;
+}

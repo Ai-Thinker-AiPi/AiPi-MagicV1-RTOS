@@ -24,6 +24,7 @@
 #include "axk/platform/axk_port.h"
 
 #include "axk_link_app.h"
+#include "axk_host_ctrl_app.h"
 
 /** @brief 回环环形缓冲大小（2 的幂；一帧最多 1029 B） */
 #define AXK_LINK_LOOP_RING_SIZE 8192U
@@ -114,7 +115,7 @@ static bool s_axk_bulk_active;
 static uint32_t axk_link_now_ms(void);
 
 /** @brief M6 控制台回环：载荷缓冲与响应泵 */
-#define AXK_LINK_CON_IN_MAX  4096U
+#define AXK_LINK_CON_IN_MAX  (AXK_HOST_CTRL_JSON_MAX + 1U)
 #define AXK_LINK_CON_OUT_MAX 1536U
 /** @brief 控制台回环的传输 id（与批量发送 id 段 0x7000 区分） */
 #define AXK_LINK_CON_XFER_ID 0x6000U
@@ -460,6 +461,19 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
 {
     (void)ctx;
     if (!s_axk_test.testing) {
+        if ((reason == AXK_LINK_XFER_OK) && (s_axk_con_overflow == 0U) && (s_axk_rx_payload_len > 0U) &&
+            ((s_axk_rx_payload[0] == 0x01U) || (s_axk_rx_payload[0] == 0x02U)) &&
+            (axk_host_ctrl_app_ready() != 0U)) {
+            /* W2：0x02=JSON 控制请求 / 0x01=.run 正文（完整 transfer 才交 handler） */
+            axk_host_ctrl_app_on_xfer(xfer_id, s_axk_rx_payload, s_axk_rx_payload_len);
+            AXK_LOGI("[link] w2 xfer id=0x%04x tag=0x%02x len=%u", (unsigned)xfer_id,
+                     (unsigned)s_axk_rx_payload[0], (unsigned)s_axk_rx_payload_len);
+            s_axk_host_xfer_active = false;
+            s_axk_host_last_rx_ms = axk_link_now_ms();
+            s_axk_rx_blocks = 0U;
+            s_axk_rx_crc = 0xFFFFFFFFU;
+            return;
+        }
         if ((s_axk_con_mode != 0U) && (s_axk_con_hook != NULL)) {
             uint32_t out_len = 0U;
 
@@ -948,7 +962,7 @@ int32_t axk_link_app_init(void)
     }
     AXK_LOGI("[link] ready (ops=loop, backend=loop)");
     if ((g_axk_osal != NULL) && (g_axk_osal->task_create != NULL)) {
-        int32_t tret = g_axk_osal->task_create(axk_link_poll_task, NULL, "axk_link", 2048U,
+        int32_t tret = g_axk_osal->task_create(axk_link_poll_task, NULL, "axk_link", 8192U,
                                                AXK_PRIO_HIGH);
 
         AXK_LOGI("[link] poll task %s", (tret == AXK_OK) ? "ok" : "FAIL");
@@ -1203,6 +1217,9 @@ void axk_link_app_poll(void)
             }
             axk_link_host_bulk_poll(link_err);
             axk_link_host_console_pump();
+            if (s_axk_resp_state == AXK_LINK_CON_IDLE) {
+                axk_host_ctrl_app_pump();   /* W2 响应：同一 poll 上下文、console 空闲时才发 */
+            }
             if (link_err) {
                 /* 断连/读失败：丢弃半帧与块号状态（统计保留），重连后重新 begin */
                 (void)axk_link_reset(&s_axk_link);
