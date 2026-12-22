@@ -976,6 +976,17 @@ static int16_t s_wfg_spin_deg;        /* 当前旋转角（度） */
 static uint32_t s_wfg_g4_ms;          /* 进入 G4 的 tick（兜底关弹窗） */
 static uint32_t s_wfg_close_at;       /* 手机取到 ok 后预约关弹窗的 tick */
 static axk_wifi_prov_state_t s_wfg_pst_seen; /* 上一轮 poll 已处理的配网状态（边沿触发用） */
+static uint8_t s_wfg_prev_enabled;          /* 进入配网前 WiFi 是否 enabled（退出按原状态恢复，A6） */
+static uint8_t s_wfg_restore_on;            /* 关闭后是否把 WiFi 恢复为 enabled */
+/* 配网门户的启停（A7）：LVGL 回调里不再 vTaskDelay(300)/同步 portal_start（擦写 48KB 页面会卡帧），
+ * 改为给 worker 任务发命令，worker 里做 暂停 STA→等 300ms→起 AP/门户 或 停门户。 */
+#define AXK_WFG_PCMD_NONE    0U
+#define AXK_WFG_PCMD_START   1U     /* 首次开 G1：可选暂停 STA + 300ms 等射频，再 portal_start */
+#define AXK_WFG_PCMD_RESTART 2U     /* G1「重试」：portal_stop → portal_start（无需再等 300ms） */
+#define AXK_WFG_PCMD_STOP    3U     /* 关弹窗：portal_stop → 按 s_wfg_restore_on 恢复 WiFi enabled */
+static volatile uint8_t s_wfg_portal_cmd;
+static volatile uint32_t s_wfg_portal_gen;  /* 每次发命令/关闭 ++ → worker 发现过期就放弃/回滚 */
+static TaskHandle_t s_wfg_portal_task;
 
 extern const lv_font_t axk_set_font_small13;
 extern const lv_font_t axk_set_font_body14;
@@ -998,6 +1009,8 @@ extern const lv_image_dsc_t axk_wfg_icon_warn33;
 #define AXK_WFG_COL_AMBER  0xFFB020U
 
 static void axk_home_wfg_show(uint8_t st);
+static void axk_home_wfg_portal_cmd(uint8_t cmd);
+static void axk_home_wfg_portal_worker(void *arg);
 
 /**
  * @brief 配网引导弹窗关闭并释放
@@ -1020,10 +1033,11 @@ static void axk_home_wfg_close(void)
     s_wfg_seen_ms = 0U;
     s_wfg_g4_ms = 0U;
     s_wfg_close_at = 0U;
-    axk_wifi_portal_stop();     /* 离开配网弹窗：关 HTTP/DNS + SoftAP */
-    /* 若进配网时暂停过 STA（切换网络）：退出后恢复 WiFi；本来 enabled=true 时是空操作，
-     * 不会影响刚刚配网成功建立的连接。 */
-    axk_wifi_set_enabled(true);
+    /* A6：退出时按「进入前是否 enabled」恢复；配网成功则保留开启（否则刚配好就被关掉）。
+     * 以前无条件 set_enabled(true) → 用户本来关了 WiFi 也会被强行打开。 */
+    s_wfg_restore_on = ((s_wfg_prev_enabled != 0U) ||
+                        (axk_wifi_prov_state_get() == AXK_WIFI_PROV_OK)) ? 1U : 0U;
+    axk_home_wfg_portal_cmd(AXK_WFG_PCMD_STOP);   /* A7：停门户交给 worker（不堵 LVGL） */
 }
 
 extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
@@ -1044,6 +1058,81 @@ static int32_t axk_home_wfg_portal_start(void)
         (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
     }
     return axk_wifi_portal_start(ssid);
+}
+
+/**
+ * @brief 发给门户 worker 一条命令（LVGL/任意任务上下文都可调；只写 volatile 变量，不阻塞）
+ *
+ * @param[in] cmd AXK_WFG_PCMD_START / RESTART / STOP
+ * @return void
+ */
+static void axk_home_wfg_portal_cmd(uint8_t cmd)
+{
+    if (s_wfg_portal_task == NULL) {
+        if (xTaskCreate(axk_home_wfg_portal_worker, "wfg_port", (4U * 1024U) / sizeof(StackType_t),
+                        NULL, tskIDLE_PRIORITY + 2U, &s_wfg_portal_task) != pdPASS) {
+            s_wfg_portal_task = NULL;
+            AXK_LOGE("[wfg] portal worker create failed");
+            return;
+        }
+    }
+    s_wfg_portal_gen++;
+    s_wfg_portal_cmd = cmd;
+}
+
+/**
+ * @brief 配网门户 worker：在独立任务里执行 暂停 STA→300ms→portal_start / portal_stop
+ *
+ * @param[in] arg 未使用
+ * @return void
+ * @note 只有它调 axk_wifi_portal_start()/stop()（除了初始清理由本 worker 负责）。
+ *       命令带代号 s_wfg_portal_gen：被关闭/新命令取代后，worker 会放弃等待或把已起的门户停掉。
+ */
+static void axk_home_wfg_portal_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint8_t cmd = s_wfg_portal_cmd;
+        uint32_t gen;
+
+        if (cmd == AXK_WFG_PCMD_NONE) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        s_wfg_portal_cmd = AXK_WFG_PCMD_NONE;
+        gen = s_wfg_portal_gen;
+        if (cmd == AXK_WFG_PCMD_STOP) {
+            axk_wifi_portal_stop();
+            axk_wifi_set_enabled(s_wfg_restore_on != 0U);
+            AXK_LOGI("[wfg] portal worker stopped; wifi enabled restored -> %u", (unsigned)s_wfg_restore_on);
+            continue;
+        }
+        if (cmd == AXK_WFG_PCMD_START) {
+            if (s_wfg_prev_enabled != 0U) {
+                /* 进入配网时 WiFi 还开着：暂停 STA 释放射频（否则 AP 起不来），等 300ms 切过去 */
+                axk_wifi_set_enabled(false);
+                vTaskDelay(pdMS_TO_TICKS(300));
+                if (gen != s_wfg_portal_gen) {
+                    continue;       /* 期间被关闭/新命令取代 → 不再起门户 */
+                }
+            }
+        } else if (cmd == AXK_WFG_PCMD_RESTART) {
+            axk_wifi_portal_stop();
+            if (gen != s_wfg_portal_gen) {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        if (axk_home_wfg_portal_start() != 0) {
+            AXK_LOGW("[ui] wifi portal start failed");
+        } else {
+            AXK_LOGI("[ui] wifi portal ready (worker)");
+        }
+        if (gen != s_wfg_portal_gen) {
+            axk_wifi_portal_stop();     /* 启动期间被取消：立刻收回，避免关窗后 AP 还开着 */
+        }
+    }
 }
 
 /**
@@ -1298,15 +1387,14 @@ static void axk_home_wfg_g1_retry_cb(lv_event_t *e)
     if (s_wfg_state != AXK_WFG_G1) {
         return;
     }
-    axk_wifi_portal_stop();
-    if (axk_home_wfg_portal_start() != 0) {
-        AXK_LOGW("[ui] wifi guide G1 retry: portal start failed");
-    }
     s_wfg_g2_suppress = 0U;
     s_wfg_seen_ms = 0U;
     (void)axk_wifi_ap_client_gone_take();      /* 清掉上一轮留下的 AP 断开事件 */
+    axk_wifi_ap_client_reset();
+    axk_wifi_prov_reset();
     s_wfg_pst_seen = axk_wifi_prov_state_get(); /* 旧的后端状态不要重新驱动界面 */
-    AXK_LOGI("[ui] wifi guide G1 retry -> portal restarted (stay G1)");
+    axk_home_wfg_portal_cmd(AXK_WFG_PCMD_RESTART);   /* worker：portal_stop → portal_start */
+    AXK_LOGI("[ui] wifi guide G1 retry -> portal restart scheduled (stay G1)");
 }
 
 /**
@@ -1338,6 +1426,8 @@ static void axk_home_wfg_retry_cb(lv_event_t *e)
     }
     if (s_wfg_state == AXK_WFG_G5) {
         axk_wifi_portal_page_opened_clear();   /* 回等待页：旧页面的「已打开」不能立刻推 G3 */
+        axk_wifi_prov_reset();                 /* 新一尝试：别让旧 FAIL 留在 /status */
+        s_wfg_pst_seen = axk_wifi_prov_state_get();
         axk_home_wfg_show(AXK_WFG_G2);
         AXK_LOGI("[ui] wifi guide G5 retry -> G2");
     }
@@ -1384,7 +1474,8 @@ static void axk_home_wfg_build_g1(void)
     (void)axk_home_label(hot, ssid, AXK_WFG_COL_BLUE, &axk_wfg_font_ssid20, 64, 24);
     np = axk_home_box(hot, 400 - 13 - 52, 19, 52, 23, LV_RADIUS_CIRCLE, 0x12151AU, LV_OPA_COVER,
                       0x262B33U, LV_OPA_COVER, 1);
-    lbl = axk_home_label(np, "无密码", AXK_WFG_COL_SUB, &axk_set_font_small13, 0, 0);
+    lbl = axk_home_label(np, axk_wifi_portal_ap_is_open() ? "无密码" : "需密码", AXK_WFG_COL_SUB,
+                         &axk_set_font_small13, 0, 0);
     lv_obj_center(lbl);
     for (i = 0; i < 2; i++) {
         char nb[4];
@@ -1596,20 +1687,10 @@ static void axk_home_wfg_open(void)
     if ((s_home_screen == NULL) || (s_wfg_modal != NULL)) {
         return;
     }
-    /* 若 STA 在线/在连（如「切换网络」时）：先停 STA 释放射频，否则 wifi_mgmr_ap_start 会因
-     * 带宽冲突失败（AP: unexpected bandwidth upgrade ... Failed to start AP）。配网提交时
-     * portal poll 里会再 axk_wifi_set_enabled(true) 恢复 STA 连接流程。 */
-    {
-        bool was_conn = false;
-
-        axk_wifi_get_status(&was_conn, NULL, NULL);
-        if (was_conn || axk_wifi_is_connecting()) {
-            AXK_LOGI("[ui] wifi guide open: pause STA for SoftAP (conn=%d connecting=%d)",
-                     (int)was_conn, (int)axk_wifi_is_connecting());
-            axk_wifi_set_enabled(false);
-            vTaskDelay(pdMS_TO_TICKS(300));      /* 等 STA 断开、射频切到 AP */
-        }
-    }
+    /* A6：记下进入前 WiFi 是否 enabled（退出按原状态恢复；成功则保留开启）。
+     * A7：暂停 STA / 等 300ms / 起门户（擦写配网页 Flash）全部交给 worker 任务，
+     *     这里（LVGL 回调）只建 UI 并投递命令 → 不阻塞渲染。 */
+    s_wfg_prev_enabled = axk_wifi_is_enabled() ? 1U : 0U;
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
     s_wfg_modal = mask;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
@@ -1619,12 +1700,12 @@ static void axk_home_wfg_open(void)
     s_wfg_g4_ms = 0U;
     s_wfg_close_at = 0U;
     (void)axk_wifi_ap_client_gone_take();       /* 丢弃上一轮 AP 断开事件 */
-    s_wfg_pst_seen = axk_wifi_prov_state_get(); /* 新一轮：以当前后端状态为基线，不追旧账 */
+    axk_wifi_ap_client_reset();                 /* 清陈留的「AP 有客户端」→ 防 A8 立刻误跳 G2 */
+    /* A5：新一尝试 → 清配网流程状态（否则 /api/wifi/status 仍回上一轮 ok step3 + 旧 SSID） */
+    axk_wifi_prov_reset();
+    s_wfg_pst_seen = axk_wifi_prov_state_get(); /* 新一轮：重置后为 IDLE，不追旧账 */
     axk_home_wfg_show(AXK_WFG_G1);
-    /* 进 G1 同步起配网 SoftAP（SSID 与 G1 显示一致：AiPi-MagicV1- + MAC 后四位） */
-    if (axk_home_wfg_portal_start() != 0) {
-        AXK_LOGW("[ui] wifi portal start failed");
-    }
+    axk_home_wfg_portal_cmd(AXK_WFG_PCMD_START); /* worker：暂停 STA→300ms→portal_start */
     AXK_LOGI("[ui] wifi guide open (G1)");
 }
 
@@ -1719,7 +1800,9 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
         axk_home_wfg_show(AXK_WFG_G3);
         return;
     }
-    if ((s_wfg_state == AXK_WFG_G1) && (s_wfg_g2_suppress == 0U) && axk_wifi_portal_client_seen()) {
+    if ((s_wfg_state == AXK_WFG_G1) && (s_wfg_g2_suppress == 0U) &&
+        (axk_wifi_portal_client_seen() || axk_wifi_ap_client_connected())) {
+        /* A8：AP 客户端一关联（AP_STA_ADD 事件）就自动 G2，不再等它先发 DNS/TCP 请求 */
         s_wfg_seen_ms = 0U;
         AXK_LOGI("[ui] wifi guide: client request seen -> auto G1 to G2");
         axk_home_wfg_show(AXK_WFG_G2);
@@ -2652,6 +2735,8 @@ static uint8_t s_rgb_apply_pending;
 static uint32_t s_rgb_hs_ui_ms;    /* 上次整卡 update_ui 的时刻（拖动合流计时） */
 static TaskHandle_t s_rgb_led_task;
 static uint32_t s_rgb_led_last_rgb;     /* 最近一次提交的灯环颜色（删任务时补写） */
+static volatile bool s_rgb_led_stop_req; /* 1 = 请 worker 退出（等它从 DMA fill 返回再删） */
+static volatile bool s_rgb_led_exited;   /* worker 已退出（置位后它自己 vTaskDelete(NULL)） */
 static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控件与切页手势） */
 static uint32_t s_rgb_ui_color = 0xFFFFFFFFU;   /* 上次已同步到 UI 的脏值缓存 */
 static uint16_t s_rgb_ui_hue = 0xFFFFU;
@@ -3511,9 +3596,17 @@ static void axk_home_rgb_led_task(void *arg)
         uint32_t v = 0U;
 
         if (xTaskNotifyWait(0U, 0xFFFFFFFFUL, &v, portMAX_DELAY) == pdTRUE) {
+            if (s_rgb_led_stop_req) {
+                break;
+            }
             (void)axk_ws2812_fill((uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v);
+            if (s_rgb_led_stop_req) {
+                break;      /* fill 已完整返回（DMA 已结束），现在退出安全 */
+            }
         }
     }
+    s_rgb_led_exited = true;
+    vTaskDelete(NULL);      /* 自删：停方已等到 exited，不会再碰本任务句柄 */
 }
 
 /**
@@ -3527,6 +3620,8 @@ static void axk_home_rgb_led_start(void)
     if (s_rgb_led_task != NULL) {
         return;
     }
+    s_rgb_led_stop_req = false;
+    s_rgb_led_exited = false;
     if (xTaskCreate(axk_home_rgb_led_task, "rgbled", (3U * 1024U) / sizeof(StackType_t), NULL,
                     configMAX_PRIORITIES - 1U, &s_rgb_led_task) != pdPASS) {
         s_rgb_led_task = NULL;
@@ -3543,18 +3638,30 @@ static void axk_home_rgb_led_start(void)
 static void axk_home_rgb_led_stop(void)
 {
     uint32_t last;
+    uint32_t waited = 0U;
 
     if (s_rgb_led_task == NULL) {
         return;
     }
     last = s_rgb_led_last_rgb;
-    vTaskDelete(s_rgb_led_task);
+    s_rgb_led_stop_req = true;
+    (void)xTaskNotify(s_rgb_led_task, 0U, eSetValueWithOverwrite);   /* 唤醒等通知的 worker */
+    while (!s_rgb_led_exited && (waited < 500U)) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        waited++;
+    }
+    if (!s_rgb_led_exited) {
+        /* 兜底（正常不会走到：fill 最长 ~5ms）：硬删，避免停方卡死 */
+        AXK_LOGW("[ui] rgbled worker did not exit in %u ms -> force delete", (unsigned)waited);
+        vTaskDelete(s_rgb_led_task);
+    }
     s_rgb_led_task = NULL;
     if (last != 0U) {
-        /* 任务里可能还有一条未处理的 pending 通知（最后一色）→ 同步补写，末帧不丢 */
+        /* 停稳后再同步补写最后一色（worker 已不在 DMA fill 中，不会和它共用 DMA） */
         (void)axk_ws2812_fill((uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last);
     }
-    AXK_LOGI("[ui] rgbled task deleted (tasks=%u)", (unsigned)uxTaskGetNumberOfTasks());
+    AXK_LOGI("[ui] rgbled task stopped (waited=%u ms, tasks=%u)", (unsigned)waited,
+             (unsigned)uxTaskGetNumberOfTasks());
 }
 
 /** @brief 投递一帧灯环颜色：色盘页开着 → 覆盖式通知 worker；没开 → 少见路径，同步 fill */

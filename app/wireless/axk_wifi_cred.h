@@ -26,7 +26,7 @@ bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_c
  * @brief 保存 WiFi 凭据到 Flash（单扇区，擦写一次）
  *
  * @param[in] ssid  SSID（≤32 字节）
- * @param[in] key   密码（≤63 字节，可空）
+ * @param[in] key   密码（≤64 字节，可空；与 MGMR_KEY_LEN 一致）
  * @param[in] freq1 频率1（MHz，0=未知）
  * @param[in] freq2 频率2（MHz）
  * @return int32_t 0 成功；-1 失败

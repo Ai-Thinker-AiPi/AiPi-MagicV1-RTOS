@@ -32,6 +32,11 @@ sdk_add_system_include_directories(libs/aipi-os/config)
 # 日志级别是外部构建配置：产品侧默认 info(3)；release 出货可改 0（只留启动横幅）
 sdk_add_compile_definitions(-DAXK_CONFIG_LOG_LEVEL=3)
 
+# lwIP 的 TCP pcb 池默认只有 5 个（wifi6 lwipopts 未覆盖）< 门户的 8 个连接槽 → 一次配网
+# 多用几条连接就 tcp_new() 返回 NULL，门户起不来。按「槽 8 + 2 余量」调大（只改配置宏，
+# 不改 SDK 源码；lwIP 核心在本工程里由源码编译，sdk_add_compile_definitions 全局生效）。
+sdk_add_compile_definitions(-DMEMP_NUM_TCP_PCB=16)
+
 # lwIP 自带 DHCP 服务器默认把 option 6 (DNS) 写成 0.0.0.0（dhcp_server_raw.c 的
 # DHCP_DNS_SERVER_IP 默认值；其 netif IP 的 #else 分支因为 #ifdef 恒真而是死代码）。
 # SoftAP 强制门户依赖 DNS 劫持：把 DHCP 下发给客户端的 DNS 指向 AP 本机 192.168.4.1。

@@ -75,4 +75,11 @@ void axk_wifi_portal_client_seen_clear(void);
  */
 bool axk_wifi_portal_running(void);
 
+/**
+ * @brief 当前配网 SoftAP 是否无密码（G1「无密码」副标签按实际取，而不是写死）
+ *
+ * @return bool true=开放（无密码）
+ */
+bool axk_wifi_portal_ap_is_open(void);
+
 #endif /* AXK_WIFI_PORTAL_H */

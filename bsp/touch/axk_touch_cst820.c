@@ -351,6 +351,11 @@ static void axk_touch_input_task(void *arg)
         if (s_axk_touch_ready == 0U) {
             continue;
         }
+        /* 标准 seqlock 写序：seq 先变奇数（写中）→ 屏障 → 写快照 → 屏障 → seq 变偶数（写完）。
+         * 以前是「先写数据、最后 seq+1」：读者可能在 seq 还没变的窗口里读到半新半旧的
+         * 撕裂坐标（x 新/y 旧）。 */
+        s_axk_touch_seq = s_axk_touch_seq + 1U;
+        __sync_synchronize();
         if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
             uint32_t tx = (uint32_t)p.x;
             uint32_t ty = (uint32_t)p.y;
@@ -364,6 +369,7 @@ static void axk_touch_input_task(void *arg)
         } else {
             s_axk_touch_pressed = 0U;
         }
+        __sync_synchronize();
         s_axk_touch_seq = s_axk_touch_seq + 1U;
         if (s_axk_touch_pressed != 0U) {
             /* 采样节拍上限 100Hz：TP_INT 可能每几 ms 就抖一次通知，不能让它一直
@@ -395,12 +401,20 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
     /* 只读输入任务发布的快照（无锁 seqlock 读法：读两次 seq 一致才算一次合法样本）。
      * 不读 I2C、不做延时 —— LVGL 这一拍再慢也不会拖低采样率。 */
-    do {
+    for (;;) {
         s0 = s_axk_touch_seq;
+        if ((s0 & 1U) != 0U) {
+            continue;           /* 写中（奇数）→ 等写完 */
+        }
+        __sync_synchronize();
         pressed = s_axk_touch_pressed;
         lx = s_axk_touch_x;
         ly = s_axk_touch_y;
-    } while (s0 != s_axk_touch_seq);
+        __sync_synchronize();
+        if (s0 == s_axk_touch_seq) {
+            break;              /* 两次 seq 一致且为偶数：快照一致 */
+        }
+    }
 
     if (pressed != 0U) {
 

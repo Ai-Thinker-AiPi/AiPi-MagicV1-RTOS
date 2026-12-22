@@ -86,6 +86,14 @@ typedef struct {
 axk_wifi_prov_state_t axk_wifi_prov_state_get(void);
 
 /**
+ * @brief 重置配网流程状态为 IDLE（重开配网弹窗 / 新一轮配网会话开始时调）
+ *
+ * @return void
+ * @note 只清配网状态机，不动真实连接状态；避免 /api/wifi/status 还回上一轮 ok step3。
+ */
+void axk_wifi_prov_reset(void);
+
+/**
  * @brief 配网用：用已知的目标信道直接 quickconnect（跳过扫描）
  *
  * @param[in] ssid    SSID
@@ -113,11 +121,11 @@ int32_t axk_wifi_ap_move_channel(uint8_t channel);
 int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch);
 
 /**
- * @brief 取「当前/上次尝试的 STA SSID」（页面显示当前连接的 WiFi 名用）
+ * @brief 取「当前在线的 STA SSID」（页面显示当前连接的 WiFi 名用）
  *
  * @param[out] buf 输出缓冲
  * @param[in]  len 缓冲长度
- * @return int32_t 0 有名字；-1 没有
+ * @return int32_t 0 有名字（仅在线/有 IP 时）；-1 不在线/没有
  */
 int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len);
 
@@ -152,6 +160,13 @@ bool axk_wifi_scan_ready(void);
 void axk_wifi_scan_ack(void);
 
 /**
+ * @brief 丢弃扫描状态（portal start 清：上一轮 done 的旧结果不能当新会话首屏结果）
+ *
+ * @return void
+ */
+void axk_wifi_scan_reset(void);
+
+/**
  * @brief 把最近一次扫描结果压成页面要的 [{ssid,signal,lock}]（按信号降序、同 SSID 去重）
  *
  * @param[out] out 输出数组
@@ -168,6 +183,12 @@ uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max);
  */
 bool axk_wifi_ap_client_gone_take(void);
 bool axk_wifi_ap_client_connected(void);
+/**
+ * @brief 清「SoftAP 有客户端」标志（新一轮配网弹窗打开时清，避免上一轮陈留误跳 G2）
+ *
+ * @return void
+ */
+void axk_wifi_ap_client_reset(void);
 bool axk_wifi_has_credentials(void);
 
 /**

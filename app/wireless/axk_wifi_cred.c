@@ -15,6 +15,9 @@
 #define AXK_WCRED_MAGIC  0x44524357U    /* "WCRD" */
 #define AXK_WCRED_VER    1U
 
+/** @brief WiFi 密码最大长度：与 MGMR_KEY_LEN / wifi_mgmr（64）一致（64 位 hex PSK 也合法） */
+#define AXK_WCRED_KEY_MAX 64U
+
 /** @brief 掉电凭据记录（单扇区 4KB 内） */
 typedef struct {
     uint32_t magic;
@@ -70,7 +73,7 @@ bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_c
     if ((r.magic != AXK_WCRED_MAGIC) || (r.ver != AXK_WCRED_VER)) {
         return false;
     }
-    if ((r.ssid_len == 0U) || (r.ssid_len > 32U) || (r.key_len > 63U)) {
+    if ((r.ssid_len == 0U) || (r.ssid_len > 32U) || (r.key_len > AXK_WCRED_KEY_MAX)) {
         return false;
     }
     if (axk_wcred_crc32((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc))) != r.crc) {
@@ -96,7 +99,7 @@ bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_c
  * @brief 保存 WiFi 凭据到 Flash（擦整个 4KB 扇区后写记录并回读校验）
  *
  * @param[in] ssid  SSID（≤32）
- * @param[in] key   密码（≤63，可空）
+ * @param[in] key   密码（≤64，可空）
  * @param[in] freq1 频率1（MHz）
  * @param[in] freq2 频率2（MHz）
  * @return int32_t 0 成功；-1 失败
@@ -112,7 +115,7 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
     }
     sl = strlen(ssid);
     kl = (key != NULL) ? strlen(key) : 0U;
-    if ((sl > 32U) || (kl > 63U)) {
+    if ((sl > 32U) || (kl > AXK_WCRED_KEY_MAX)) {
         return -1;
     }
     memset(&r, 0, sizeof(r));
@@ -127,6 +130,17 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
         memcpy(r.key, key, kl);
     }
     r.crc = axk_wcred_crc32((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc)));
+    {
+        /* 内容完全相同 → 不擦写（每次 GOT_IP 都擦 4K 扇区既慢又耗寿命） */
+        axk_wifi_cred_rec_t old;
+
+        memset(&old, 0, sizeof(old));
+        if ((bflb_flash_read(AXK_WCRED_BASE, (uint8_t *)&old, (uint32_t)sizeof(old)) == 0) &&
+            (memcmp(&old, &r, sizeof(r)) == 0)) {
+            AXK_LOGI("[wcred] credentials unchanged -> skip flash write");
+            return 0;
+        }
+    }
     if (bflb_flash_erase(AXK_WCRED_BASE, 4096U) != 0) {
         AXK_LOGE("[wcred] erase failed");
         return -1;
