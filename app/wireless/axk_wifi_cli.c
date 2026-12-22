@@ -58,6 +58,20 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
+    if ((strcmp(argv[1], "savecred") == 0) && (argc >= 4)) {
+        int32_t sr = axk_wifi_cred_save(argv[2], argv[3], 0U, 0U);
+
+        AXK_LOGI("wifi savecred rc=%d (reboot to apply)", (int)sr);
+        return 0;
+    }
+
+    if ((strcmp(argv[1], "setcred") == 0) && (argc >= 4)) {
+        int32_t sr = axk_wifi_set_credentials(argv[2], argv[3]);
+
+        AXK_LOGI("wifi setcred rc=%d", (int)sr);
+        return 0;
+    }
+
     if ((strcmp(argv[1], "cred") == 0) && (argc >= 3)) {
         if (strcmp(argv[2], "clear") == 0) {
             int32_t cr = axk_wifi_cred_clear();
@@ -85,4 +99,4 @@ static int cmd_wifi(int argc, char **argv)
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi ps on|off");
+SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi ps on|off | wifi setcred <ssid> <key>");
