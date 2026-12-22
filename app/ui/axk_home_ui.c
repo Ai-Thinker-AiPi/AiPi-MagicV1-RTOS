@@ -5806,6 +5806,39 @@ static void axk_set_cover_hide(void)
     }
 }
 
+/** @brief 设置页展开/折叠「滑动中」：撤掉全屏垫底（否则会盖住露出的主页），临时方角
+ *
+ *  全屏同色 cover 在 s_set 只滑到一半时会把上方还该露出的主页遮成纯色（用户 bug 报的“黑屏”）。
+ *  滑动中改用「s_set 临时 radius=0」：LVGL top-object 覆盖检查同样通过（之前实测 radius 13→0
+ *  整屏重绘 69.9→32.7ms），且 s_set 之外的区域仍是主页。展开完成后恢复圆角并重新垫 cover
+ *  （此后设置页全屏盖住，cover 不可见、只用于覆盖跳过优化）。
+ *
+ * @return void
+ */
+static void axk_set_slide_begin(void)
+{
+    axk_set_cover_hide();
+    if (s_set != NULL) {
+        lv_obj_set_style_radius(s_set, 0, 0);
+    }
+}
+
+/**
+ * @brief 滑动结束（完全展开/关闭/取消）：恢复圆角；完全展开时重新垫 cover（供打开态使用）
+ *
+ * @param[in] opened true=已完全展开
+ * @return void
+ */
+static void axk_set_slide_end(bool opened)
+{
+    if (s_set != NULL) {
+        lv_obj_set_style_radius(s_set, 13, 0);
+    }
+    if (opened) {
+        axk_set_cover_show();
+    }
+}
+
 /**
  * @brief 设置页展开动画完成回调：释放旧页/恢复标志
  */
@@ -5818,6 +5851,7 @@ static void axk_set_open_done(lv_anim_t *a)
     lv_obj_set_y(s_set, 0);
     lv_obj_invalidate(s_set);
     s_set_animating = 0U;
+    axk_set_slide_end(true);           /* 展开完成：恢复圆角 + 垫回 cover（此时已盖满全屏，不可见） */
     axk_set_release_finish_hold();     /* 展开完成：此时才释放 pending 的旧页 */
     AXK_LOGI("[ui] set opened");
 }
@@ -5837,7 +5871,7 @@ static void axk_set_close_done(lv_anim_t *a)
     lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
     s_set_closing = 0U;
     s_set_animating = 0U;
-    axk_set_cover_hide();
+    axk_set_slide_end(false);          /* 关闭完成：恢复圆角（cover 已删） */
     /* 折叠：pending 状态清掉（下面照旧全量 release） */
     s_set_pg_pending_release = 0U;
     s_upd_pg_pending_release = 0U;
@@ -5904,7 +5938,7 @@ static void axk_set_open_commit(void)
     (void)lv_anim_delete(s_set, axk_set_y_exec);
     lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_set);
-    axk_set_cover_show();
+    axk_set_slide_begin();              /* 滑动中：撤 cover + 临时方角（不遮住上方主页） */
     s_set_release_hold = 1U;            /* 展开动画期间旧页先挂起，open_done 再释放 */
     axk_set_show_page(AXK_SET_P_MAIN);   /* 打开时才按需构建 ST1（折叠时已释放） */
     axk_set_refresh_all();
@@ -5924,7 +5958,7 @@ static void axk_set_close_anim(int8_t dir)
     s_set_close_drag = 0U;
     s_set_close_shown = 0U;
     (void)lv_anim_delete(s_set, axk_set_y_exec);
-    axk_set_cover_hide();
+    axk_set_slide_begin();             /* 折叠滑动中：撤 cover + 临时方角（露出主页） */
     (void)dir;
     axk_set_anim_y(460, axk_set_close_done);
     AXK_LOGI("[ui] set close down (anim 350ms)");
@@ -6231,6 +6265,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             /* 只允许「向下滑折叠」；向上滑不折叠（上滑只用于从主页展开设置页） */
             if ((dys >= AXK_SET_SWIPE_START) && (dys * 2 > adxs * 3)) {
                 s_set_close_shown = 1U;
+                axk_set_slide_begin();      /* 折叠跟手中：撤 cover + 临时方角（露出主页） */
             } else {
                 return;
             }
@@ -6270,7 +6305,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             s_cc_drag_shown = 0U;
             lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_set);
-            axk_set_cover_show();
+            axk_set_slide_begin();          /* 跟手中：撤 cover + 临时方角（不遮住上方主页） */
             s_set_release_hold = 1U;
             axk_set_show_page(AXK_SET_P_MAIN);   /* 首次展开跟手时按需构建 ST1（含内容） */
             axk_set_refresh_all();
@@ -6442,7 +6477,7 @@ static void axk_home_cc_released(void)
             } else {
                 lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_set, 0, 460);
-                axk_set_cover_hide();
+                axk_set_slide_end(false);    /* 取消：恢复圆角（cover 由 slide_begin 已删） */
                 axk_set_release_finish_hold();
             }
             return;
@@ -6524,14 +6559,22 @@ static void axk_home_cc_lost(void)
     axk_gest_vel_reset();
 
     if (s_set_close_drag != 0U) {
+        uint8_t shown = s_set_close_shown;
+
         s_set_close_drag = 0U;
         s_set_close_shown = 0U;
         lv_obj_set_y(s_set, 0);
+        if (shown != 0U) {
+            axk_set_slide_end(true);    /* PRESS_LOST 取消折叠：回打开态 → 恢复圆角 + cover */
+        }
     }
     if (s_set_drag != 0U) {
-        if (s_set_drag_shown != 0U) {
+        uint8_t shown = s_set_drag_shown;
+
+        if (shown != 0U) {
             lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_pos(s_set, 0, 460);
+            axk_set_slide_end(false);   /* PRESS_LOST 取消展开：恢复圆角（cover 已删） */
         }
         s_set_drag = 0U;
         s_set_drag_shown = 0U;
