@@ -1,5 +1,16 @@
 # 变更记录
 
+## v0.2.1（测试小版本）— 2026-12-22
+
+- **临时局域网 OTA（HTTP 10s 轮询）**：设备每 10s `GET {AXK_LAN_OTA_BASE_URL}/ota/latest` → 有更新时主页提示栏显示「发现新版本 vX · 查看>」→ 点击进系统更新页 U3（真实 manifest 数据）→「立即更新」→ HTTP 下载 → 写非活动 bank → CRC/镜像头校验 → 切分区表 → `mark_pending` → 更新完成弹窗（5s 倒计时 + 立即重启）→ 复位 → boot 确认/回滚。
+  - 唯一配置点：`app/ota/axk_lan_ota.h` 的 `AXK_LAN_OTA_BASE_URL`（生产环境只改这一处 URL）。
+  - `period_ms` 持久化/`run.status` 等 W2 host-control 接线、`libs/aipi-os` beta-v0.0.37。
+- **版本显示修正**：OTA 成功后把 manifest.version 落 `axk_param`（key5 已安装版本）；设备信息/关于/U1/U2/U4 统一走 `axk_ui_fw_ver()`；`is_newer` 只比 version（不再比 git build）。
+- 字体子集补字形（发现新版本/域名/倒计时等）；弹窗文案。
+- 工具：`tools/lan-ota-server/`（npm 管理的临时 HTTP OTA 服务器）；`tools/lan_ota_soak.py`（稳定性循环：setver 回旧版→轮询→下载→倒计时→重启→already latest）。
+- UART CLI：`lanota status | check | download | click | setver <ver>`；`lanota setver 0.1.0-dev` 把已安装版本重置回旧版用于稳定性测试。
+- 验证：V1–V8g W2 验收、LAN OTA 全流程实机通过（见 `docs/w2-acceptance-evidence.md`、`docs/lan-ota-push-eval.md`）。
+
 ## 未发布（开发中）
 
 - **主页按合成稿重建（2026-12-16）**：`app/ui/axk_home_ui.c` 按 V4B 蓝 SVG + V4A 蓝时间框合成稿用 LVGL 原生控件重建（460 空间实测：顶栏胶囊、V4A 刻度尺/124px 时钟/48px 秒/日期星期、分隔线、6 路卡片/状态点/刻度尺/进度条）；1 s 刷新接入 RTC（星期按 Y/M/D 计算）、WiFi 状态点、DDCP 1.7 read index 8 在位位图（正常/待机/未知）；`LV_USE_PERF_MONITOR_POS` 改为右下角。新增 font12/sec48 字体，clock 改 Bahnschrift Light 124px。验证：SDL 模拟器截图 + 实机 make ota PASS 30.84 s bank=1（串口 `[ui] home refresh started ... mask=0x00`）。设计记录见 `docs/home/README.md`。
