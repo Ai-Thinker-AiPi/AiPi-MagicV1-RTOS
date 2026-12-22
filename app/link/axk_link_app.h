@@ -32,6 +32,15 @@ int32_t axk_link_app_init(void);
 void axk_link_app_poll(void);
 
 /**
+ * @brief 注册 2 ms 链路任务里的产品后台回调（host_ctrl poll / CDC 打开事件等）
+ *
+ * @note 回调与链路 poll 在同一任务顺序执行；产品 main 不再从主循环并发调用
+ *       axk_host_ctrl_poll()/axk_host_ctrl_trigger_report()，避免共享响应泵与报告状态竞态。
+ */
+typedef void (*axk_link_background_fn)(void);
+void axk_link_app_set_background_poll(axk_link_background_fn fn);
+
+/**
  * @brief 阻塞式自环自测（T2–T6 + M1 吞吐）
  *
  * @param[in] kb 自定义载荷大小（KB）；0 表示跑全套用例
@@ -86,5 +95,15 @@ void axk_link_app_set_console_mode(uint8_t on);
  * @return axk_link_t* 链路实例
  */
 axk_link_t *axk_link_app_handle(void);
+
+/**
+ * @brief 排队发送一条设备主动事件（0x02 + UTF-8 JSON）为独立 axk_link transfer
+ *
+ * @param[in] payload 完整事件字节（首字节应为 0x02；≤ AXK_LINK_CON_OUT_MAX）
+ * @param[in] len     字节数
+ * @return int32_t AXK_OK 已排队；AXK_ERROR 响应泵忙/参数错/超长（调用方稍后重试）
+ * @note 仅在主循环 poll 之外调用；不可在 on_xfer 回调内调用。
+ */
+int32_t axk_link_app_send_event(const uint8_t *payload, uint32_t len);
 
 #endif /* AXK_LINK_APP_H */

@@ -87,6 +87,17 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
                          int16_t *out_value);
 
 /**
+ * @brief 生成指定 CH 当前插件的能力快照 JSON（F-11 的 source="CHn" 原始报告字节）
+ *
+ * @param[in]  ch      逻辑通道 0..5（0=CH1）
+ * @param[out] out     输出缓冲（含结尾 NUL）
+ * @param[in]  cap     缓冲容量
+ * @param[out] out_len 实际 JSON 字节数（不含 NUL）
+ * @return int32_t AXK_OK；通道未 READY/无快照/参数错 AXK_ERROR
+ */
+int32_t axk_ch_ddcp_report_json(uint8_t ch, char *out, uint32_t cap, uint32_t *out_len);
+
+/**
  * @brief 手动触发一次 tools/call 值轮询（不重新握手，用已保留的会话）
  *
  * @return void

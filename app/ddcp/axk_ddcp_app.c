@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "axk/comm/axk_ddcp_transport.h"
+#include "axk/comm/axk_cap_report.h"
 #include "axk/common/axk_log.h"
 #include "axk/execution/axk_cap.h"
 #include "axk/kernel/axk_osal.h"
@@ -41,6 +42,9 @@ static axk_cap_reg_t s_reg;
 
 /** @brief 握手完成标志 */
 static volatile uint8_t s_ready;
+/** @brief Power 调用总线锁：VM 脱机程序、遥测采样、cap.invoke/CLI 共用一个串行入口 */
+static axk_mutex_t s_bus_lock;
+static uint8_t s_bus_lock_ready;
 
 /** @brief 会话失联 → 唤醒握手任务（0/1 二值信号量） */
 static axk_sem_t s_handshake_wake;
@@ -196,14 +200,12 @@ static int32_t ddcp_event_task(void *arg)
 }
 
 /**
- * @brief 握手任务：initialize → initialized → tools/list → 注册能力 → 演示调用
+ * @brief 握手任务：initialize → initialized → tools/list → 注册能力
  *
  * @param[in] arg 未使用
  */
 static int32_t ddcp_boot_task(void *arg)
 {
-    int16_t out = 0;
-
     (void)arg;
     g_axk_osal->task_delay(300U);       /* 等 WiFi/外设初始化让出总线 */
 
@@ -239,12 +241,9 @@ static int32_t ddcp_boot_task(void *arg)
         while (g_axk_osal->sem_take(&s_handshake_wake, 0U) == AXK_OK) {
         }
 
-        /* 演示一次，验证整条链路 */
-        if ((s_cap_count > 0U) &&
-            (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
-            AXK_LOGI("[ddcp] demo call %u.%u -> %d", (unsigned)s_reg.desc[0].plugin_id,
-                     (unsigned)s_reg.desc[0].cap_id, (int)out);
-        }
+        /* 不再在手握成功后自动调用 Power 1.1=1 做演示：Power 首能力是 CH1 5V 输出，
+         * 旧 demo call 会在每次握手/复发时把 CH1 打开，覆盖 W1 的阈值控制（关/开均失效）。
+         * 控制权完全交给规则或显式 cap.invoke。 */
 
         /* 监督：插件复位/掉线后需要重新握手（否则会话永久失效）。
          * 调用层判到链路失败会 sem_give → 立即醒；1 s 超时只作兜底检查。 */
@@ -275,6 +274,11 @@ int32_t axk_ddcp_app_start(void)
     }
     if (g_axk_osal->sem_create(&s_handshake_wake, 0U, 1U) != AXK_OK) {
         return AXK_ERROR;
+    }
+    if (g_axk_osal->mutex_create(&s_bus_lock, "pwrcall") == AXK_OK) {
+        s_bus_lock_ready = 1U;
+    } else {
+        AXK_LOGW("[ddcp] power call bus mutex create failed; calls not serialized");
     }
     if (axk_ddcp_transport_init(&s_tp, ddcp_tx, NULL, ddcp_on_event, NULL) != AXK_OK) {
         return AXK_ERROR;
@@ -545,9 +549,21 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
 {
     int32_t ret;
     axk_ddcp_reason_t why;
+    uint8_t locked = 0U;
+
+    /* F-12 产品侧总线锁：VM READ/CALL、2s 遥测采样、cap.invoke、CLI 全部串行，避免同一 transport 并发。 */
+    if (s_bus_lock_ready != 0U) {
+        if (g_axk_osal->mutex_lock(&s_bus_lock, 1500U) != AXK_OK) {
+            return AXK_ERROR;
+        }
+        locked = 1U;
+    }
 
     if ((s_ready == 0U) || (out == NULL) ||
         (axk_cap_lookup_id(&s_reg, plugin_id, cap_id) == NULL)) {
+        if (locked != 0U) {
+            (void)g_axk_osal->mutex_unlock(&s_bus_lock);
+        }
         return AXK_ERROR;
     }
 
@@ -558,6 +574,9 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
          *   避免 slot 先 EMPTY、cmd_mask 还是旧的 → UI 闪现一帧“无设备/N/C”） */
         if ((plugin_id == 1U) && (cap_id == 7U) && (in == 8)) {
             s_power_insert_mask = (uint8_t)((uint16_t)*out & 0x3FU);
+        }
+        if (locked != 0U) {
+            (void)g_axk_osal->mutex_unlock(&s_bus_lock);
         }
         return AXK_OK;
     }
@@ -575,6 +594,36 @@ int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t
         } else {
             taskEXIT_CRITICAL();
         }
+    }
+    if (locked != 0U) {
+        (void)g_axk_osal->mutex_unlock(&s_bus_lock);
+    }
+    return ret;
+}
+
+int32_t axk_ddcp_app_report_json(char *out, uint32_t cap, uint32_t *out_len)
+{
+    int32_t ret;
+    uint8_t locked = 0U;
+
+    if ((s_ready == 0U) || (s_cap_count == 0U) || (out_len == NULL)) {
+        return AXK_ERROR;
+    }
+    /* 与 VM READ/CALL、2s 遥测采样、cap.invoke 串行：报告生成读 s_tp/s_reg 时不能与
+     * transport 的在途调用/重握手并发，否则也可能生成空报告。 */
+    if (s_bus_lock_ready != 0U) {
+        if (g_axk_osal->mutex_lock(&s_bus_lock, 1500U) != AXK_OK) {
+            return AXK_ERROR;
+        }
+        locked = 1U;
+    }
+    if ((s_ready == 0U) || (s_cap_count == 0U)) {
+        ret = AXK_ERROR;
+    } else {
+        ret = axk_ddcp_cap_report_json(&s_tp, &s_reg, out, cap, out_len);
+    }
+    if (locked != 0U) {
+        (void)g_axk_osal->mutex_unlock(&s_bus_lock);
     }
     return ret;
 }

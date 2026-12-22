@@ -9,6 +9,7 @@
  *   0x601000..0x603000  state 区（A/B 各 4 KB 扇区）
  *   0x603000..0x605000  param 区（A/B 各 4 KB 扇区）
  *   0x605000..0x609000  slot 区（A/B 各 8 KB，测试 console `slot` 用）
+ *   0x300000..0x302000  W2 period 元数据（slot A/B 各 4 KB；位于 FW bank0 末尾与 bank1 之间未分配 64 KB 空隙）
  * 测试命令：m5 ...（param/state/slot 操作）、m6 ...（console/logdump 操作与自测）。
  */
 #include <stdbool.h>
@@ -43,6 +44,8 @@
 #define AXK_SVC_STATE_BASE    0x601000UL
 #define AXK_SVC_PARAM_BASE    0x603000UL
 #define AXK_SVC_SLOT_BASE     0x605000UL
+/** @brief W2 period 元数据基址：FW bank0/bank1 之间未分配空隙（0x300000..0x310000），绝不能用 mfg 区 0x609000。 */
+#define AXK_SVC_PROG_META_BASE 0x300000UL
 /** @brief 控制台输出捕获缓冲（足够容纳 param/state/logdump 快照） */
 #define AXK_SVC_CON_OUT_MAX   2048U
 /** @brief 自测用平均行长（E3 用例：126 字节 × 9 行） */
@@ -157,6 +160,12 @@ static const axk_slot_io_t s_io_slot = {
     .write = axk_svc_store_write,
     .erase = axk_svc_store_erase,
     .ctx = (void *)(uintptr_t)AXK_SVC_SLOT_BASE,
+};
+static const axk_slot_io_t s_io_prog_meta = {
+    .read = axk_svc_store_read,
+    .write = axk_svc_store_write,
+    .erase = axk_svc_store_erase,
+    .ctx = (void *)(uintptr_t)AXK_SVC_PROG_META_BASE,
 };
 
 /**
@@ -555,6 +564,17 @@ int32_t axk_app_service_init(void)
     s_flash_erases = 0U;
     AXK_LOGI("[svc] M5/M6 ready (param/state/slot/logdump/console)");
     return AXK_OK;
+}
+
+axk_slot_t *axk_app_service_slot(void)
+{
+    return &s_slot;
+}
+
+/** @brief W2 period 元数据专用 IO（0x300000，按 slot idx 分两扇区；不碰 mfg 分区）。 */
+const axk_slot_io_t *axk_app_service_program_meta_io(void)
+{
+    return &s_io_prog_meta;
 }
 
 /**

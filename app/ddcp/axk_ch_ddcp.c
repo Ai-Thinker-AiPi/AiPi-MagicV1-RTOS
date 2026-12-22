@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "axk/comm/axk_ddcp_transport.h"
+#include "axk/comm/axk_cap_report.h"
 #include "axk/execution/axk_cap.h"
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
@@ -62,7 +63,8 @@ static void axk_ch_ddcp_bus_give(void)
 }
 
 static axk_ddcp_transport_t s_tp[AXK_CH_DDCP_NUM];
-static axk_cap_reg_t s_reg;
+/* 每通道一份注册表：能力报告按 source 不能跨通道共用一份 s_reg。 */
+static axk_cap_reg_t s_regs[AXK_CH_DDCP_NUM];
 /** @brief transport 是否已初始化 */
 static volatile uint8_t s_inited;
 /** @brief 扫描任务是否在跑 */
@@ -175,10 +177,10 @@ static void axk_ch_ddcp_task(void *arg)
         }
         s_active_port = port;
         (void)axk_ddcp_transport_reset(&s_tp[ch]);
-        (void)memset(&s_reg, 0, sizeof(s_reg));
+        (void)memset(&s_regs[ch], 0, sizeof(s_regs[ch]));
 
         AXK_LOGI("[chddcp] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
-        ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
+        ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_regs[ch], &cap_count, &dropped,
                                             AXK_CH_DDCP_TIMEOUT_MS);
         if (ret != AXK_OK) {
             AXK_LOGW("[chddcp] ch%u FAIL ret=%d reason=%d err=%d rx=%u",
@@ -189,7 +191,7 @@ static void axk_ch_ddcp_task(void *arg)
             s_slots[ch].seq++;
         } else {
             axk_ch_slot_t *slot = &s_slots[ch];
-            uint8_t plugin_id = (s_reg.cnt > 0U) ? s_reg.desc[0].plugin_id : 0U;
+            uint8_t plugin_id = (s_regs[ch].cnt > 0U) ? s_regs[ch].desc[0].plugin_id : 0U;
             uint32_t fi;
 
             (void)axk_ddcp_transport_server_info(&s_tp[ch], &sname, &sver);
@@ -197,10 +199,10 @@ static void axk_ch_ddcp_task(void *arg)
                      (unsigned)cap_count, (unsigned)dropped);
             AXK_LOGI("[chddcp] ch%u server=%s/%s", (unsigned)(ch + 1U),
                      (sname != NULL) ? sname : "?", (sver != NULL) ? sver : "?");
-            for (uint32_t i = 0U; (i < s_reg.cnt) && (i < AXK_DESC_MAX); i++) {
+            for (uint32_t i = 0U; (i < s_regs[ch].cnt) && (i < AXK_DESC_MAX); i++) {
                 AXK_LOGI("[chddcp] ch%u cap %u.%u %s", (unsigned)(ch + 1U),
-                         (unsigned)s_reg.desc[i].plugin_id, (unsigned)s_reg.desc[i].cap_id,
-                         s_reg.desc[i].name);
+                         (unsigned)s_regs[ch].desc[i].plugin_id,
+                         (unsigned)s_regs[ch].desc[i].cap_id, s_regs[ch].desc[i].name);
             }
 
             /* 槽位快照：插件名 + manifest + summary 字段值（UI 卡片的唯一数据源） */
@@ -553,9 +555,9 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
 
     s_active_port = port;
     (void)axk_ddcp_transport_reset(&s_tp[ch]);
-    (void)memset(&s_reg, 0, sizeof(s_reg));
+    (void)memset(&s_regs[ch], 0, sizeof(s_regs[ch]));
     AXK_LOGI("[chcall] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
-    ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
+    ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_regs[ch], &cap_count, &dropped,
                                         AXK_CH_DDCP_TIMEOUT_MS);
     if (ret != AXK_OK) {
         AXK_LOGW("[chcall] ch%u FAIL ret=%d reason=%d rx=%u", (unsigned)(ch + 1U), (int)ret,
@@ -573,6 +575,26 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     AXK_LOGI("[chcall] ch%u call %u.%u v=%d ret=%d out=%d", (unsigned)(ch + 1U),
              (unsigned)plugin_id, (unsigned)cap_id, (int)value, (int)ret, (int)(*out_value));
     s_active_port = AXK_CH_DDCP_NONE;
+    axk_ch_ddcp_bus_give();
+    return ret;
+}
+
+int32_t axk_ch_ddcp_report_json(uint8_t ch, char *out, uint32_t cap, uint32_t *out_len)
+{
+    int32_t ret;
+
+    if ((ch >= AXK_CH_DDCP_NUM) || (out == NULL) || (out_len == NULL) ||
+        (s_slots[ch].state != AXK_CH_DDCP_SLOT_READY)) {
+        return AXK_ERROR;
+    }
+    /* 与 VM 的 chcall / 扫描任务串行：chcall 在握手前会清零 s_regs[ch]，不持锁生成报告
+     * 会读到空能力表（真机出现 91 B、caps=0 的空 CH 报告，随后覆盖主机侧有效快照）。 */
+    axk_ch_ddcp_bus_take();
+    if (s_slots[ch].state != AXK_CH_DDCP_SLOT_READY) {
+        axk_ch_ddcp_bus_give();
+        return AXK_ERROR;
+    }
+    ret = axk_ddcp_cap_report_json(&s_tp[ch], &s_regs[ch], out, cap, out_len);
     axk_ch_ddcp_bus_give();
     return ret;
 }

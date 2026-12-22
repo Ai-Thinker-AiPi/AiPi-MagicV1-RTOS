@@ -134,4 +134,14 @@ int32_t axk_ddcp_app_stats(uint32_t *timeout, uint32_t *drop, uint32_t *stale, u
  */
 int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out);
 
+/**
+ * @brief 生成 Power 插件当前能力快照 JSON（F-11 的 source="power" 原始报告字节）
+ *
+ * @param[out] out     输出缓冲（含结尾 NUL），不可为空
+ * @param[in]  cap     缓冲容量
+ * @param[out] out_len 实际 JSON 字节数（不含 NUL）
+ * @return int32_t AXK_OK 成功；未 ready / 参数错 / 容量不足 AXK_ERROR
+ */
+int32_t axk_ddcp_app_report_json(char *out, uint32_t cap, uint32_t *out_len);
+
 #endif /* AXK_DDCP_APP_H */

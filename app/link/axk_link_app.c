@@ -114,8 +114,10 @@ static bool s_axk_bulk_active;
 static uint32_t axk_link_now_ms(void);
 
 /** @brief M6 控制台回环：载荷缓冲与响应泵 */
-#define AXK_LINK_CON_IN_MAX  4096U
-#define AXK_LINK_CON_OUT_MAX 1536U
+/* W2：0x01 tag + 最大 4096B .run = 4097B；留余量给控制 JSON。 */
+#define AXK_LINK_CON_IN_MAX  4608U
+/* W2：控制响应/主动事件（capability.report 分片 envelope <4KB） */
+#define AXK_LINK_CON_OUT_MAX 4608U
 /** @brief 控制台回环的传输 id（与批量发送 id 段 0x7000 区分） */
 #define AXK_LINK_CON_XFER_ID 0x6000U
 /** @brief 控制台响应发送状态机 */
@@ -130,10 +132,21 @@ static uint8_t s_axk_con_mode;
 static uint8_t s_axk_rx_payload[AXK_LINK_CON_IN_MAX];
 static uint32_t s_axk_rx_payload_len;
 static uint8_t s_axk_con_overflow;
+/* host-control 请求环形队列：UI 连接后可能并发 report + info + status；事件泵忙时先入队，空闲后按序处理。 */
+#define AXK_LINK_REQ_QUEUE_DEPTH 4U
+static uint8_t s_axk_req_q[AXK_LINK_REQ_QUEUE_DEPTH][AXK_LINK_CON_IN_MAX];
+static uint32_t s_axk_req_qlen[AXK_LINK_REQ_QUEUE_DEPTH];
+static uint8_t s_axk_req_head;
+static uint8_t s_axk_req_tail;
+static uint8_t s_axk_req_count;
+static axk_link_background_fn s_axk_bg_poll;
 static uint8_t s_axk_resp[AXK_LINK_CON_OUT_MAX];
 static uint32_t s_axk_resp_len;
 static uint32_t s_axk_resp_off;
 static axk_link_con_state_t s_axk_resp_state;
+
+/* 定义在后面；init 时用它在 USB-CDC 通道打开后切到 host 后端。 */
+int32_t axk_link_app_set_backend(uint8_t use_host);
 
 /** @brief 主机通道接收累计（M2b：每次结算后清零） */
 
@@ -439,6 +452,10 @@ static void axk_link_host_reset_cmd(void)
     s_axk_bulk_remain = 0U;
     (void)axk_link_reset(&s_axk_link);
     s_axk_host_xfer_active = false;
+    s_axk_req_head = 0U;
+    s_axk_req_tail = 0U;
+    s_axk_req_count = 0U;
+    s_axk_resp_state = AXK_LINK_CON_IDLE;
     s_axk_host_last_rx_ms = axk_link_now_ms();
     s_axk_rx_blocks = 0U;
     s_axk_rx_crc = 0xFFFFFFFFU;
@@ -460,8 +477,37 @@ static void axk_link_on_xfer(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t
 {
     (void)ctx;
     if (!s_axk_test.testing) {
-        if ((s_axk_con_mode != 0U) && (s_axk_con_hook != NULL)) {
+        /* W2：0x01/.run 与 0x02/JSON 是新 host-control 的独立入口，默认只按 tag 分流，
+         * 不依赖旧 console 模式；旧 console 仍需显式打开 con 模式（且正式固件已把 hook
+         * 换成 host-control，所以旧文本入口不会与生产协议混流）。 */
+        uint8_t is_host_ctrl = (uint8_t)((s_axk_rx_payload_len > 0U) &&
+                                         ((s_axk_rx_payload[0] == 0x01U) ||
+                                          (s_axk_rx_payload[0] == 0x02U)));
+        if ((s_axk_con_hook != NULL) && ((s_axk_con_mode != 0U) || (is_host_ctrl != 0U))) {
             uint32_t out_len = 0U;
+
+            if (is_host_ctrl && (s_axk_con_mode == 0U)) {
+                /* W2 host-control：不能覆盖正在发送的事件/响应泵。
+                 * 请求先进环形队列，等当前 transfer 结束、泵空闲后由 2 ms 任务按序处理。 */
+                if ((reason == AXK_LINK_XFER_OK) && (s_axk_con_overflow == 0U) &&
+                    (s_axk_rx_payload_len > 0U) &&
+                    (s_axk_rx_payload_len <= (uint32_t)sizeof(s_axk_req_q[0])) &&
+                    (s_axk_req_count < AXK_LINK_REQ_QUEUE_DEPTH)) {
+                    (void)memcpy(s_axk_req_q[s_axk_req_tail], s_axk_rx_payload, s_axk_rx_payload_len);
+                    s_axk_req_qlen[s_axk_req_tail] = s_axk_rx_payload_len;
+                    s_axk_req_tail = (uint8_t)((s_axk_req_tail + 1U) % AXK_LINK_REQ_QUEUE_DEPTH);
+                    s_axk_req_count++;
+                } else {
+                    AXK_LOGW("[link] host-control request dropped (reason=%d overflow=%u busy=%u len=%u)",
+                             (int)reason, (unsigned)s_axk_con_overflow,
+                             (unsigned)s_axk_req_count, (unsigned)s_axk_rx_payload_len);
+                }
+                s_axk_host_xfer_active = false;
+                s_axk_host_last_rx_ms = axk_link_now_ms();
+                s_axk_rx_blocks = 0U;
+                s_axk_rx_crc = 0xFFFFFFFFU;
+                return;
+            }
 
             if ((reason == AXK_LINK_XFER_OK) && (s_axk_con_overflow == 0U)) {
                 if (s_axk_con_hook(s_axk_rx_payload, s_axk_rx_payload_len, s_axk_resp,
@@ -924,6 +970,10 @@ int32_t axk_link_app_init(void)
     if ((g_axk_osal != NULL) && (g_axk_osal->mutex_create != NULL)) {
         s_axk_lock_ready = (g_axk_osal->mutex_create(&s_axk_lock, "axk_link") == AXK_OK);
     }
+    s_axk_req_head = 0U;
+    s_axk_req_tail = 0U;
+    s_axk_req_count = 0U;
+    s_axk_resp_state = AXK_LINK_CON_IDLE;
     s_axk_backend = AXK_LINK_BACKEND_LOOP;
     ret = axk_link_init(&s_axk_link, &s_axk_ops, NULL,
                         axk_link_on_block, NULL, NULL, NULL);
@@ -946,9 +996,13 @@ int32_t axk_link_app_init(void)
     if ((g_axk_port != NULL) && (g_axk_port->chan_open != NULL)) {
         (void)g_axk_port->chan_open((uint8_t)AXK_CHAN_HOST, 0U);
     }
-    AXK_LOGI("[link] ready (ops=loop, backend=loop)");
+    /* W2 产品固件默认走 USB-CDC 主机后端；失败才回退 loop（调试/无 host 测试）。 */
+    if (axk_link_app_set_backend(1U) != AXK_OK) {
+        AXK_LOGW("[link] host backend unavailable; kept loop");
+    }
+    AXK_LOGI("[link] ready");
     if ((g_axk_osal != NULL) && (g_axk_osal->task_create != NULL)) {
-        int32_t tret = g_axk_osal->task_create(axk_link_poll_task, NULL, "axk_link", 2048U,
+        int32_t tret = g_axk_osal->task_create(axk_link_poll_task, NULL, "axk_link", 8192U,
                                                AXK_PRIO_HIGH);
 
         AXK_LOGI("[link] poll task %s", (tret == AXK_OK) ? "ok" : "FAIL");
@@ -977,6 +1031,10 @@ int32_t axk_link_app_set_backend(uint8_t use_host)
     }
     s_axk_backend = want;
     axk_link_loop_clear();
+    s_axk_req_head = 0U;
+    s_axk_req_tail = 0U;
+    s_axk_req_count = 0U;
+    s_axk_resp_state = AXK_LINK_CON_IDLE;
     s_axk_rx_blocks = 0U;
     s_axk_rx_crc = 0xFFFFFFFFU;
     (void)axk_link_close(&s_axk_link);
@@ -1008,6 +1066,9 @@ static int32_t axk_link_poll_task(void *arg)
     AXK_LOGI("[link] poll task running");
     for (;;) {
         axk_link_app_poll();
+        if (s_axk_bg_poll != NULL) {
+            s_axk_bg_poll();
+        }
         if ((g_axk_osal != NULL) && (g_axk_osal->task_delay != NULL)) {
             g_axk_osal->task_delay(2U);
         }
@@ -1120,6 +1181,33 @@ static void axk_link_host_bulk_poll(bool link_err)
  *
  * @return void
  */
+/**
+ * @brief 处理已入队的 W2 host-control 请求（仅在响应泵空闲时调用；链路锁内）
+ */
+static void axk_link_host_ctrl_pending_poll(void)
+{
+    uint32_t out_len = 0U;
+
+    if ((s_axk_req_count == 0U) || (s_axk_resp_state != AXK_LINK_CON_IDLE)) {
+        return;
+    }
+    if (s_axk_con_hook == NULL) {
+        s_axk_req_head = 0U;
+        s_axk_req_tail = 0U;
+        s_axk_req_count = 0U;
+        return;
+    }
+    if (s_axk_con_hook(s_axk_req_q[s_axk_req_head], s_axk_req_qlen[s_axk_req_head], s_axk_resp,
+                       AXK_LINK_CON_OUT_MAX, &out_len) != AXK_OK) {
+        out_len = 0U;
+    }
+    s_axk_req_head = (uint8_t)((s_axk_req_head + 1U) % AXK_LINK_REQ_QUEUE_DEPTH);
+    s_axk_req_count--;
+    s_axk_resp_len = out_len;
+    s_axk_resp_off = 0U;
+    s_axk_resp_state = (out_len > 0U) ? AXK_LINK_CON_BEGIN : AXK_LINK_CON_IDLE;
+}
+
 void axk_link_app_poll(void)
 {
     if ((s_axk_lock_ready) && (g_axk_osal != NULL) && (g_axk_osal->mutex_lock != NULL)) {
@@ -1202,6 +1290,9 @@ void axk_link_app_poll(void)
                 }
             }
             axk_link_host_bulk_poll(link_err);
+            if ((s_axk_resp_state == AXK_LINK_CON_IDLE) && (s_axk_req_count > 0U)) {
+                axk_link_host_ctrl_pending_poll();
+            }
             axk_link_host_console_pump();
             if (link_err) {
                 /* 断连/读失败：丢弃半帧与块号状态（统计保留），重连后重新 begin */
@@ -1390,6 +1481,11 @@ void axk_link_app_set_console_hook(axk_link_console_hook_t hook)
     s_axk_con_hook = hook;
 }
 
+void axk_link_app_set_background_poll(axk_link_background_fn fn)
+{
+    s_axk_bg_poll = fn;
+}
+
 /**
  * @brief 开关控制台回环模式
  *
@@ -1400,6 +1496,21 @@ void axk_link_app_set_console_mode(uint8_t on)
 {
     s_axk_con_mode = (on != 0U) ? 1U : 0U;
     s_axk_resp_state = AXK_LINK_CON_IDLE;
+}
+
+int32_t axk_link_app_send_event(const uint8_t *payload, uint32_t len)
+{
+    if ((payload == NULL) || (len == 0U) || (len > AXK_LINK_CON_OUT_MAX)) {
+        return AXK_ERROR;
+    }
+    if (s_axk_resp_state != AXK_LINK_CON_IDLE) {
+        return AXK_ERROR; /* 响应/前一条事件尚未发完；调用方稍后重试 */
+    }
+    (void)memcpy(s_axk_resp, payload, len);
+    s_axk_resp_len = len;
+    s_axk_resp_off = 0U;
+    s_axk_resp_state = AXK_LINK_CON_BEGIN;
+    return AXK_OK;
 }
 
 /**

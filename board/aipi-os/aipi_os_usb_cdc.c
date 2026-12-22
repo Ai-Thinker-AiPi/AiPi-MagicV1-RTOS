@@ -96,6 +96,9 @@ static bool s_axk_cdc_inited;
 static volatile bool s_axk_cdc_rx_paused;
 /** @brief OUT 是否已 arm（任务与 ISR 都可能 arm，用它防重复 arm） */
 static volatile bool s_axk_cdc_rx_armed;
+/** @brief 主机是否已打开 CDC（DTR）及打开事件计数 */
+static volatile bool s_axk_cdc_host_open;
+static volatile uint32_t s_axk_cdc_open_epoch;
 
 /** @brief RX 环 */
 static uint8_t s_axk_cdc_rx_ring[AXK_CDC_RX_RING];
@@ -513,6 +516,35 @@ int32_t axk_usb_cdc_init(void)
 bool axk_usb_cdc_ready(void)
 {
     return s_axk_cdc_ready;
+}
+
+bool axk_usb_cdc_host_open(void)
+{
+    return s_axk_cdc_host_open;
+}
+
+uint32_t axk_usb_cdc_open_epoch(void)
+{
+    return s_axk_cdc_open_epoch;
+}
+
+/**
+ * @brief 强定义覆盖 CherryUSB weak 回调：主机打开/关闭串口（DTR）通知
+ *
+ * @note pyserial / 常见串口终端打开始会把 DTR 置 1；关闭置 0。
+ */
+void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
+{
+    (void)busid;
+    (void)intf;
+    if (dtr) {
+        if (!s_axk_cdc_host_open) {
+            s_axk_cdc_host_open = true;
+            s_axk_cdc_open_epoch++;
+        }
+    } else {
+        s_axk_cdc_host_open = false;
+    }
 }
 
 /**

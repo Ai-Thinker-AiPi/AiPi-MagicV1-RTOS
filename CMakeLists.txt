@@ -125,6 +125,8 @@ sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/link)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/service)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/core)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/capability)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/control)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/program)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/led)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/firmware/power)
 target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plugin.c
@@ -146,6 +148,9 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_core_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_crc32.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/capability/axk_led_cap.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/capability/axk_local_compute.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/control/axk_host_ctrl.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/program/axk_program_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/uart/axk_ch9438.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/led/axk_ws2812.c

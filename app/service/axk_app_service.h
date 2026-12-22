@@ -12,6 +12,8 @@
 
 #include <stdint.h>
 
+#include "axk/service/axk_slot.h"
+
 /**
  * @brief 初始化 M5/M6：param/state/slot/logdump/console 与 console 扩展命令
  *
@@ -62,5 +64,17 @@ int32_t axk_app_service_usage_first_ensure(void);
  * @return int32_t AXK_OK 成功；AXK_ERROR 参数为空或 RTC/参数不可用
  */
 int32_t axk_app_service_usage_seconds(uint32_t *out_sec);
+
+/**
+ * @brief 取 app_service 已初始化的程序槽实例（与 console/status 共用同一实例）
+ *
+ * @return axk_slot_t* 静态实例；未初始化前 hdr/active 为零态
+ */
+axk_slot_t *axk_app_service_slot(void);
+
+/**
+ * @brief W2 period 元数据专用 Flash IO（0x300000，slot A/B 各一扇区；位于未分配空隙）
+ */
+const axk_slot_io_t *axk_app_service_program_meta_io(void);
 
 #endif /* AXK_APP_SERVICE_H */

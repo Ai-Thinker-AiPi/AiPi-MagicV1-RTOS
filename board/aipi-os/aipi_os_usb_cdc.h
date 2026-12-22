@@ -28,6 +28,16 @@ int32_t axk_usb_cdc_init(void);
 bool axk_usb_cdc_ready(void);
 
 /**
+ * @brief 主机是否已打开串口（CDC SET_CONTROL_LINE_STATE DTR=1）
+ */
+bool axk_usb_cdc_host_open(void);
+
+/**
+ * @brief 主机打开事件计数（每次 DTR false→true 递增；用于设备主动上报触发）
+ */
+uint32_t axk_usb_cdc_open_epoch(void);
+
+/**
  * @brief 向主机发送（写入 TX 环，允许短写）
  *
  * @param[in] buf 数据，len>0 时不可为空

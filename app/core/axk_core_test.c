@@ -37,6 +37,7 @@
 #include "axk_link_app.h"
 #include "axk_led_cap.h"
 #include "axk_core_test.h"
+#include "axk_local_compute.h"
 
 /** @brief T1 周期程序的周期（ms） */
 #define AXK_CT_T1_PERIOD_MS   100U
@@ -1045,6 +1046,7 @@ int32_t axk_core_test_init(void)
     int32_t r_add3;
     int32_t r_bind1;
     int32_t r_bind2;
+    int32_t r_gt30;
     int32_t r_prog;
     int32_t r_sched;
     int32_t r_task;
@@ -1061,6 +1063,7 @@ int32_t axk_core_test_init(void)
     r_bind1 = axk_cap_bind_local(0U, 1U, axk_ct_local_double);
     r_bind2 = axk_cap_bind_local(0U, 3U, axk_ct_local_fail);
     r_led = axk_led_cap_register(&s_axk_ct_reg);   /* WS2812 本地能力：led.power / led.fill */
+    r_gt30 = axk_local_compute_register(&s_axk_ct_reg);
     r_prog = axk_prog_load(s_axk_ct_t1_text, &s_axk_ct_t1_prog, &diag);
     r_sched = axk_sched_init(&s_axk_ct_t1_sched);
     if ((r_sched == AXK_OK) && (r_prog == AXK_OK)) {
@@ -1073,12 +1076,13 @@ int32_t axk_core_test_init(void)
     axk_link_app_set_console_hook(axk_ct_link_dispatch);
     s_axk_ct_inited = 1U;
     ok = (r_add1 == AXK_OK) && (r_add2 == AXK_OK) && (r_add3 == AXK_OK) &&
-         (r_bind1 == AXK_OK) && (r_bind2 == AXK_OK) && (r_led == AXK_OK) && (r_prog == AXK_OK) &&
+         (r_bind1 == AXK_OK) && (r_bind2 == AXK_OK) && (r_led == AXK_OK) &&
+         (r_gt30 == AXK_OK) && (r_prog == AXK_OK) &&
          (r_sched == AXK_OK) && (r_task == AXK_OK);
-    AXK_LOGI("[core] test glue init %s add=%d/%d/%d bind=%d/%d prog=%d sched=%d task=%d "
+    AXK_LOGI("[core] test glue init %s add=%d/%d/%d bind=%d/%d led=%d gt30=%d prog=%d sched=%d task=%d "
              "prog_diag=%d link_hook=installed",
              ok ? "OK" : "FAIL", (int)r_add1, (int)r_add2, (int)r_add3, (int)r_bind1,
-             (int)r_bind2, (int)r_prog, (int)r_sched, (int)r_task, (int)diag);
+             (int)r_bind2, (int)r_led, (int)r_gt30, (int)r_prog, (int)r_sched, (int)r_task, (int)diag);
     AXK_LOGI("[core] led caps register rc=%d (led.power=0.20 led.fill=0.21)", (int)r_led);
     return ok ? AXK_OK : AXK_ERROR;
 }

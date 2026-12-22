@@ -52,6 +52,9 @@
 #include "axk_link_app.h"
 #include "axk_app_service.h"
 #include "axk_core_test.h"
+#include "axk_host_ctrl.h"
+#include "axk_program_runtime.h"
+#include "aipi_os_usb_cdc.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -72,6 +75,119 @@ static volatile uint8_t s_axk_display_done;
 static volatile uint8_t s_axk_ch9438_inited;
 /** @brief CLI 请求强制初始化 CH9438（CH1 不在位也能做 TX 自测） */
 static volatile uint8_t s_axk_ch9438_force;
+/** @brief 上次看到的主机 CDC 打开事件计数（DTR false→true 自动触发能力报告） */
+static uint32_t s_axk_cdc_open_seen;
+
+/**
+ * @brief W2 脱机程序的非本地能力路由：Power→Power DDCP；其它按 plugin_id 找 READY 的 CH
+ */
+static int32_t axk_program_remote_router(uint8_t plugin_id, uint8_t cap_id, int16_t in,
+                                         int16_t *out)
+{
+    if (plugin_id == 1U) {
+        return axk_ddcp_app_call(plugin_id, cap_id, in, out);
+    }
+    for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        const axk_ch_slot_t *cs = axk_ch_ddcp_slot(ch);
+
+        if ((cs != NULL) && (cs->state == AXK_CH_DDCP_SLOT_READY) &&
+            (cs->plugin_id == plugin_id)) {
+            return axk_ch_ddcp_call(ch, plugin_id, cap_id, in, out);
+        }
+    }
+    return AXK_ERROR;
+}
+
+/**
+ * @brief W2 在线调试 cap.invoke 路由：source="power" 或 "CH1".."CH6"
+ */
+static int32_t axk_host_invoke_router(const char *source, uint8_t plugin_id, uint8_t cap_id,
+                                      int16_t in, int16_t *out)
+{
+    if (source == NULL) {
+        return AXK_ERROR;
+    }
+    if (strcmp(source, "power") == 0) {
+        return axk_ddcp_app_call(plugin_id, cap_id, in, out);
+    }
+    if ((strlen(source) == 3U) && (source[0] == 'C') && (source[1] == 'H') &&
+        (source[2] >= '1') && (source[2] <= '6')) {
+        return axk_ch_ddcp_call((uint8_t)(source[2] - '1'), plugin_id, cap_id, in, out);
+    }
+    return AXK_ERROR;
+}
+
+/**
+ * @brief capability.report 原始报告生成路由（每个 source 一份快照）
+ */
+static int32_t axk_host_report_router(const char *source, char *out, uint32_t cap,
+                                      uint32_t *out_len)
+{
+    if (source == NULL) {
+        return AXK_ERROR;
+    }
+    if (strcmp(source, "power") == 0) {
+        uint32_t caps = 0U;
+        uint32_t rx = 0U;
+        uint8_t ready = 0U;
+
+        (void)axk_ddcp_app_status(&caps, &ready, &rx);
+        if (ready == 0U) {
+            return AXK_ERROR;
+        }
+        return axk_ddcp_app_report_json(out, cap, out_len);
+    }
+    if ((strlen(source) == 3U) && (source[0] == 'C') && (source[1] == 'H') &&
+        (source[2] >= '1') && (source[2] <= '6')) {
+        return axk_ch_ddcp_report_json((uint8_t)(source[2] - '1'), out, cap, out_len);
+    }
+    return AXK_ERROR;
+}
+
+static int32_t axk_host_event_sender(const uint8_t *payload, uint32_t len)
+{
+    return axk_link_app_send_event(payload, len);
+}
+
+/**
+ * @brief W2 首次 tick 的远端能力就绪判定：Power 看 DDCP ready；其它按 plugin_id 等 CH READY。
+ *        本地 COMPUTE（plugin_id=0）不等待。
+ */
+static uint8_t axk_program_remote_ready(uint8_t plugin_id)
+{
+    if (plugin_id == 0U) {
+        return 1U;
+    }
+    if (plugin_id == 1U) {
+        uint32_t caps = 0U;
+        uint32_t rx = 0U;
+        uint8_t ready = 0U;
+        (void)axk_ddcp_app_status(&caps, &ready, &rx);
+        return ready;
+    }
+    for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        const axk_ch_slot_t *cs = axk_ch_ddcp_slot(ch);
+        if ((cs != NULL) && (cs->state == AXK_CH_DDCP_SLOT_READY) &&
+            (cs->plugin_id == plugin_id)) {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+/**
+ * @brief 与链路 poll 同一 2 ms 任务里顺序执行：DTR 自动报告触发 + host_ctrl 事件泵。
+ *        避免主循环与链路任务并发读写 s_axk_resp* / host_ctrl 报告状态。
+ */
+static void axk_host_background_poll(void)
+{
+    uint32_t ep = axk_usb_cdc_open_epoch();
+    if (ep != s_axk_cdc_open_seen) {
+        s_axk_cdc_open_seen = ep;
+        axk_host_ctrl_trigger_report();
+    }
+    axk_host_ctrl_poll();
+}
 
 extern int axk_osal_selftest_run(void);
 
@@ -148,6 +264,17 @@ static void on_timer_tick(void *arg)
 
 /** @brief 显示初始化任务栈（字节）：display_init + lv_init + boot splash 调用链较深 */
 #define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
+/**
+ * @brief osboot 任务栈
+ *
+ * OSAL 默认单任务栈上限是 AXK_TASK_STACK_BYTES=4 KB；上游最新代码叠加 W2 的
+ * axk_program_runtime_poll()（首 tick 里的 VM/远端调用链）后，实测会触发
+ * "stack overflow task name osboot"，所以 osboot 改为独立的静态大栈任务。
+ */
+#define AXK_OSBOOT_STACK_BYTES (12U * 1024U)
+#define AXK_OSBOOT_PRIO        10U
+static StackType_t s_axk_osboot_stack[AXK_OSBOOT_STACK_BYTES / sizeof(StackType_t)];
+static StaticTask_t s_axk_osboot_tcb;
 /** @brief 显示初始化任务优先级：高于 osboot（AXK_PRIO_NORM→10），让屏幕尽早出画面；LVGL 任务（30）再高于它 */
 #define AXK_DISPLAY_INIT_PRIO (configMAX_PRIORITIES - 3U)
 
@@ -463,9 +590,31 @@ static int32_t run_os_boot_task(void *arg)
     /* 系统设置（休眠档位 / 休眠关灯 / 自动旋转）掉电恢复：读 Flash→应用到背光与 orient */
     axk_home_settings_restore();
 
+    /* W2：boot 选槽/加载/解码/调度；之后主循环轮询会等 DDCP ready 后 mark_good。 */
+    axk_program_runtime_set_remote(axk_program_remote_router);
+    axk_program_runtime_set_ready_fn(axk_program_remote_ready);
+    axk_program_runtime_set_meta_io(axk_app_service_program_meta_io());
+    if (axk_program_runtime_init(axk_app_service_slot(), g_axk_osal->now_ms()) != AXK_OK) {
+        AXK_LOGW("[prog] runtime init failed");
+    }
+
     /* TC-CORE 真机测试胶水：core 命令 + T1 100 ms 任务 + axk_link 运行文件入口 */
     if (axk_core_test_init() != AXK_OK) {
         AXK_LOGW("[core] test glue init failed");
+    }
+
+    /* W2：0x01 .run / 0x02 JSON host-control 分发（安装/状态）。旧 console hook 被其替换。 */
+    if (axk_host_ctrl_init(axk_app_service_slot()) != AXK_OK) {
+        AXK_LOGW("[host] control init failed");
+    } else {
+        axk_link_app_set_console_hook(axk_host_ctrl_link_hook);
+        axk_host_ctrl_set_reboot_fn(axk_ota_meta_reboot);
+        axk_host_ctrl_set_invoke_fn(axk_host_invoke_router);
+        axk_host_ctrl_set_report_fn(axk_host_report_router);
+        axk_host_ctrl_set_event_fn(axk_host_event_sender);
+        axk_host_ctrl_set_auto_report(1U);
+        axk_link_app_set_background_poll(axk_host_background_poll);
+        AXK_LOGI("[host] control dispatcher installed (0x01 run, 0x02 json)");
     }
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。
@@ -484,9 +633,15 @@ static int32_t run_os_boot_task(void *arg)
 
         g_axk_osal->task_delay(50U);
 
-        axk_link_app_poll();
         axk_ch9438_try_init();
+        {
+            uint32_t caps = 0U;
+            uint32_t rx = 0U;
+            uint8_t ready = 0U;
 
+            (void)axk_ddcp_app_status(&caps, &ready, &rx);
+            (void)axk_program_runtime_poll(g_axk_osal->now_ms(), ready);
+        }
         if (tick == 200U) { /* 10 s：跑稳了才确认启动；确认后不再回滚 */
             if (axk_ota_meta_test_fail_armed()) {
                 /* 更真实地模拟"新固件起不来"：直接停住，需要外部复位才会继续，
@@ -563,6 +718,13 @@ static void halt_forever(void)
     }
 }
 
+/** @brief osboot 大栈任务入口（FreeRTOS 任务函数返回类型为 void） */
+static void axk_osboot_task_entry(void *arg)
+{
+    (void)run_os_boot_task(arg);
+    vTaskDelete(NULL);
+}
+
 /**
  * @brief  固件入口
  *
@@ -596,9 +758,10 @@ int main(void)
              AXK_FW_COMMIT);
 
     AXK_LOGI("[os] starting FreeRTOS scheduler...");
-    if (g_axk_osal->task_create(run_os_boot_task, NULL, "osboot",
-                                AXK_TASK_STACK_BYTES, AXK_PRIO_NORM) != AXK_OK) {
-        AXK_LOGE("[os] task_create failed, halted");
+    if (xTaskCreateStatic(axk_osboot_task_entry, "osboot",
+                          AXK_OSBOOT_STACK_BYTES / sizeof(StackType_t), NULL,
+                          AXK_OSBOOT_PRIO, s_axk_osboot_stack, &s_axk_osboot_tcb) == NULL) {
+        AXK_LOGE("[os] osboot task create failed, halted");
         halt_forever();
     }
 
