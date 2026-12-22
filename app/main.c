@@ -150,6 +150,17 @@ static void on_timer_tick(void *arg)
 
 /** @brief 显示初始化任务栈（字节）：display_init + lv_init + boot splash 调用链较深 */
 #define AXK_DISPLAY_INIT_STACK_BYTES (28U * 1024U)
+/**
+ * @brief osboot 任务栈
+ *
+ * OSAL 默认单任务栈上限是 AXK_TASK_STACK_BYTES=4 KB；叠加离线规则轮询
+ * （首 tick 中的 VM/远端调用链）后，实测会触发
+ * "stack overflow task name osboot"，因此 osboot 改为独立的静态大栈任务。
+ */
+#define AXK_OSBOOT_STACK_BYTES (12U * 1024U)
+#define AXK_OSBOOT_PRIO        10U
+static StackType_t s_axk_osboot_stack[AXK_OSBOOT_STACK_BYTES / sizeof(StackType_t)];
+static StaticTask_t s_axk_osboot_tcb;
 /** @brief 显示初始化任务优先级：高于 osboot（AXK_PRIO_NORM→10），让屏幕尽早出画面；LVGL 任务（30）再高于它 */
 #define AXK_DISPLAY_INIT_PRIO (configMAX_PRIORITIES - 3U)
 
@@ -575,6 +586,13 @@ static void halt_forever(void)
     }
 }
 
+/** @brief osboot 大栈任务入口（FreeRTOS 任务函数返回类型为 void） */
+static void axk_osboot_task_entry(void *arg)
+{
+    (void)run_os_boot_task(arg);
+    vTaskDelete(NULL);
+}
+
 /**
  * @brief  固件入口
  *
@@ -608,9 +626,10 @@ int main(void)
              AXK_FW_COMMIT);
 
     AXK_LOGI("[os] starting FreeRTOS scheduler...");
-    if (g_axk_osal->task_create(run_os_boot_task, NULL, "osboot",
-                                AXK_TASK_STACK_BYTES, AXK_PRIO_NORM) != AXK_OK) {
-        AXK_LOGE("[os] task_create failed, halted");
+    if (xTaskCreateStatic(axk_osboot_task_entry, "osboot",
+                          AXK_OSBOOT_STACK_BYTES / sizeof(StackType_t), NULL,
+                          AXK_OSBOOT_PRIO, s_axk_osboot_stack, &s_axk_osboot_tcb) == NULL) {
+        AXK_LOGE("[os] osboot task create failed, halted");
         halt_forever();
     }
 
