@@ -6,6 +6,9 @@
 
 #include <string.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "axk/common/axk_errcode.h"
 #include "axk/common/axk_log.h"
 #include "axk/comm/axk_link.h"
@@ -162,6 +165,8 @@ void axk_host_ctrl_app_pump(void)
             /* §1.3：device.reboot 的响应已发完（end OK）→ 清标志 → 复位 */
             axk_host_ctrl_clear_reboot_requested(&s_axk_hc);
             AXK_LOGI("[w2] device.reboot: response sent -> reset");
+            /* 让 USB-CDC TX 有机会把响应真正送到主机（vTaskDelay 让出 CPU/USB 中断跑） */
+            vTaskDelay(pdMS_TO_TICKS(1000));
             axk_ota_meta_reboot();
         }
     }
