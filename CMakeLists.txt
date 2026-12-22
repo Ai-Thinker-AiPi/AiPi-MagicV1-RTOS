@@ -21,6 +21,19 @@ if(Python3_Interpreter_FOUND)
     endif()
 endif()
 
+# 「分区表外」存储区（配网页 0x300000 / gzip 0x30A000 / 设置 0x30E000 / WiFi 凭据 0x30F000）
+# 必须真的落在分区表的空隙里。源文件里的 _Static_assert 只能自证彼此不重叠 → 这里读
+# 真实 partition_cfg_8M.toml 校验（分区表一改就配置期 FATAL，发布门前置）。
+if(Python3_Interpreter_FOUND)
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/check_flash_regions.py
+                --repo-root ${CMAKE_CURRENT_LIST_DIR}
+        RESULT_VARIABLE AXK_FLASH_REGION_RESULT)
+    if(NOT AXK_FLASH_REGION_RESULT EQUAL 0)
+        message(FATAL_ERROR "Flash 分区表与分区表外存储区冲突（见上方 flash-regions 输出）")
+    endif()
+endif()
+
 # 固件入口。
 sdk_set_main_file(app/main.c)
 

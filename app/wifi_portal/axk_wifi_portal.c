@@ -39,7 +39,7 @@
 #define AXK_WFP_MAX_CONN     8U
 #define AXK_WFP_REQ_MAX      768U
 #define AXK_WFP_GZ_BASE      0x30A000U     /* 配网页(gzip) 的 Flash 区，0x30A000..0x30D000 */
-#define AXK_WFP_GZ_MAX       (16U * 1024U)
+#define AXK_WFP_GZ_MAX       (0x30E000U - AXK_WFP_GZ_BASE - AXK_WFP_HDR_SIZE)   /* 16K-16：含 16B 头仍不越到 settings 扇区 */
 #define AXK_WFP_GZ_MAGIC     0x5A504657U    /* "WFPZ" */
 
 /* 编译期断言：这些地址都寄生在「双 bank 之间的 64KB 对齐余量 (0x300000..0x310000)」里。
@@ -51,7 +51,8 @@
 _Static_assert(AXK_WFP_FLASH_BASE == 0x300000U, "page region must start at bank0 end 0x300000");
 _Static_assert(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE + AXK_WFP_PAGE_MAX <= AXK_WFP_GZ_BASE,
                "plain page region overlaps gzip page base");
-_Static_assert(AXK_WFP_GZ_BASE + AXK_WFP_GZ_MAX <= 0x30E000U, "gzip page region overlaps settings sector");
+_Static_assert(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE + AXK_WFP_GZ_MAX <= 0x30E000U,
+               "gzip page region (incl. header) overlaps settings sector");
 _Static_assert(0x30E000U + 4096U <= 0x30F000U, "settings sector overlaps wifi cred sector");
 _Static_assert(0x30F000U + 4096U <= 0x310000U, "wifi cred sector runs past the 64KB margin");
 

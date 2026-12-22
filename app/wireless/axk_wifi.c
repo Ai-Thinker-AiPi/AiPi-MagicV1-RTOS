@@ -81,6 +81,9 @@ static volatile uint8_t s_axk_wifi_scan_state;
 static wifi_mgmr_scan_item_t s_axk_wifi_scan_items[AXK_WIFI_SCAN_MAX_ITEMS];
 /** @brief 保护 s_axk_wifi_scan_items：tcpip 回调里拼 JSON 与 LVGL poll 查信道会并发写它 */
 static SemaphoreHandle_t s_axk_wifi_scan_lock;
+/** @brief ssid_lock_get 的上一份结果缓存（tcpip 回调 try-lock 失败时兜底，不阻塞） */
+static char s_axk_wifi_lock_cache_ssid[33];
+static int8_t s_axk_wifi_lock_cache_val = -1;
 
 /** @brief 频段选择：0 = 自动，1 = 5G，2 = 2.4G */
 static volatile uint8_t s_axk_wifi_band;
@@ -948,7 +951,14 @@ int32_t axk_wifi_ssid_lock_get(const char *ssid)
         return -1;
     }
     if (s_axk_wifi_scan_lock != NULL) {
-        (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
+        /* 本函数在 /api/wifi/status 的 tcpip 回调里被调：绝不 portMAX_DELAY 等 LVGL 的锁。
+         * 拿不到锁 → 返回同 SSID 的上次缓存（没有就 -1「未知」，页面显示 —）。 */
+        if (xSemaphoreTake(s_axk_wifi_scan_lock, 0U) != pdTRUE) {
+            if (strcmp(ssid, s_axk_wifi_lock_cache_ssid) == 0) {
+                return s_axk_wifi_lock_cache_val;
+            }
+            return -1;
+        }
     }
     n = wifi_mgmr_sta_scanlist_nums_get();
     if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
@@ -972,6 +982,10 @@ int32_t axk_wifi_ssid_lock_get(const char *ssid)
     if (s_axk_wifi_scan_lock != NULL) {
         (void)xSemaphoreGive(s_axk_wifi_scan_lock);
     }
+    /* 缓存一份：下次 lock 被 LVGL 占着时可以免阻塞给出答案 */
+    (void)strncpy(s_axk_wifi_lock_cache_ssid, ssid, sizeof(s_axk_wifi_lock_cache_ssid) - 1U);
+    s_axk_wifi_lock_cache_ssid[sizeof(s_axk_wifi_lock_cache_ssid) - 1U] = '\0';
+    s_axk_wifi_lock_cache_val = res;
     return res;
 }
 
