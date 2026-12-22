@@ -80,7 +80,7 @@ timer 回调（窗口2，212 次 wake）：`lv_display_refr_timer` 1.757s、`lv_
 next（handler 返回值）、sleep（`vTaskDelay` 实际耗时）；每 3s 在 `[lvgl] duty` 行后输出 `[lvstat]`（avg/p50/p95/max）。
 默认关（一个 if），不占性能。
 
-RGB 色盘拖动（sim 20ms 节拍）窗口2：`n=198 wakes/3s，wall avg 15.4ms p50 10.0 p95 43.0 max 47.0 |
+RGB 色盘拖动（sim 20ms 节拍）窗口2（**测量版本：d25e853 + LV_DEF_REFR_PERIOD 仍为 4 + 未含拖动冻结的旧拖动逻辑**；duty≈76%）：`n=198 wakes/3s，wall avg 15.4ms p50 10.0 p95 43.0 max 47.0 |
 busy avg 11.7ms p50 0.87 p95 42.8 | sleep avg 3.45ms p50 0.95 p95 9.6 | next avg 3ms p50 1ms`。
 
 → 每帧（~34ms）里 off-CPU 的 ~8ms 基本就是 **`vTaskDelay` 的 sleep**（3.45ms/wake × 198 = 0.68s/3s ≈ 23% 墙钟），
@@ -123,3 +123,53 @@ busy avg 11.7ms p50 0.87 p95 42.8 | sleep avg 3.45ms p50 0.95 p95 9.6 | next avg
 - `bsp/lcd/axk_lcd_lvgl.c`：新增 opt-in `lvstat` 逐帧统计（shell 命令，默认关）
 - 临时 sim（touch sim / lvsim）已全部删除，未入库。
 - 未做（rev2-perf 列为后段/不建议）：double-buffered DIRECT、LV_USE_OS+2 draw unit、升 CPU/DPU、旋转 copy。
+
+
+---
+
+# B2-fix（2026-12-22，rev2-perf 二次复审）— P1 修复 + 动态刷新周期 + 打点瘦身
+
+## 0. 数据归属更正（上一版报告）
+- “wall avg 15.4 / busy 11.7 / sleep 3.45 × n=198，duty≈76%”= **d25e853 + LV_DEF_REFR_PERIOD 仍为 4 + 旧拖动逻辑** 的窗口，不是 150ca4c 的 47–67% 窗口。
+- “fps 31–46 / duty 47–67% / busy≈14ms”= **150ca4c（LV_DEF_REFR_PERIOD=1 + RGB 拖动冻结）**。
+- 下文每条 [lvstat] 都标测量版本。
+
+## 1. P1 根因（1ms 只在首次休眠前有效）
+`app/ui/axk_backlight.c` 里 `#define AXK_BL_REFR_ACTIVE_MS 4U`；`axk_bl_fade_start` / `axk_bl_fade_done`（ACTIVE 分支）/ 唤醒回 ACTIVE 分支都会
+`axk_bl_set_refr(4)` → `lv_timer_set_period(lv_display_get_refr_timer(disp), 4)`。
+→ 只要发生过一次自动变暗/熄屏/唤醒/亮度渐变，显示刷新周期永久回 4ms（`LV_DEF_REFR_PERIOD=1` 被覆盖）。
+
+**修**：`#define AXK_BL_REFR_ACTIVE_MS LV_DEF_REFR_PERIOD`（=1）；`axk_bl_fade_done` ACTIVE 分支不再硬写 4。
+grep 全仓 `lv_timer_set_period|lv_display_get_refr_timer`：显示刷新定时器只在 `axk_backlight.c` 的 `axk_bl_set_refr()` 里被改；
+`bsp/touch` 的 `lv_timer_set_period(t,10)` 是 `lv_indev_get_read_timer(indev)`（触摸读取定时器，不是显示刷新），无其它覆盖。
+
+## 2. P2 动态刷新周期（省电，无失效时不再 1000 wake/s）
+新增 `axk_bl_active_refr_tick()`：仅在 `state==ACTIVE && target==ACTIVE` 时：
+- 触摸 idle < `AXK_BL_FAST_HOLD_MS`(500ms) **或** `lv_anim_count_running()!=0` → `AXK_BL_REFR_ACTIVE_MS`=1ms
+- 否则 → `AXK_BL_REFR_ACTIVE_SLOW_MS`=4ms
+调用点：`axk_bl_timer_cb`(300ms) 开头 + `axk_bl_req_timer_cb`(100ms) 开头（触摸后 ≤100ms 切 1ms；松手 ≤500ms+100ms 回 4ms）。
+DIM/OFF 的 33/100ms 不变（tick 只管 ACTIVE→ACTIVE）。
+
+## 3. lvstat 瘦身
+- 全部用 `#if AXK_LVSTAT_ENABLE`（**默认 0**）包住：默认构建 **零 BSS（原 4×512×4=8192B）、零代码、零 `lvstat` 命令**；测量时 `-DAXK_LVSTAT_ENABLE=1`（本次临时在 lvgl9_conf_user.h 定义后已删）才编入。
+- `bflb_mtimer_get_time_us()` 的 sleep 计时调用移进 `if (s_lvstat_on)` 内；关掉后每次 wake 不再有额外计时调用。
+
+## 4. 验收实测（B2-fix 代码，`AXK_LVSTAT_ENABLE=1` 测量构建；sim 20ms 节拍；硬件同前）
+
+| # | 场景 | duty | fps | flips/3s | [lvstat] n / wall avg,p50,p95,max / busy avg,p50,p95,max / sleep avg,p50,p95,max |
+|---|---|---|---|---|---|
+| A | **开机后** RGB 拖动 5s（窗口1） | 66% | 47 | 142 | 304 / 9865,10003,17001,20990 / 6608,826,16404,20346 / 3271,946,9632,9858 |
+| A′ | 同一次拖动（另一重复，窗口1） | 53% | 34 | 104 | 230 / 10226,10000,17997,45008 / 6984,812,17847,44613 / 3259,956,9874,9957 |
+| B | `bl idle 30005` → DIM fade(200ms) → 触摸 → `wake fade-in (200ms)` → RGB 拖动 5s | 68% | 46 | 141 | 301 / 9980,10004,17030,21011 / 6808,812,16758,20731 / 3166,944,9626,9766 |
+| C | `bl idle 90005` → OFF fade(200ms) → 触摸 → wake fade-in → RGB 拖动 5s | 68% | 47 | 142 | 288 / 10416,10009,17020,21997 / 7154,848,16768,21920 / 3255,927,9639,9706 |
+| D | 静态主页（等 12s 后，lvstat 3s 窗口） | **2%** | 0 | 3 | 304 / 6940,9996,10005,13008 / 190,61,379,12600 / 6716,9891,9955,9963 (next avg/p50=6/10) |
+
+→ **P1 验收通过**：开机拖 34–47fps，DIM 唤醒后 46fps，OFF 唤醒后 47fps（都恢复 31–46+，busy/帧同样 ~14ms）；动态 slow 下静态主页 duty 仅 2%。
+→ 中间有跨越状态切换的窗口（如 DIM 前后 duty 40%/fps21、OFF 前 47%/26）属窗口混了 dim 后/拖动前，不算稳态数据；未单列。
+→ 平均电流 / 升温：板上没有现成整机电流/温度遥测可引（未测，仅 duty/wakes 数据）。
+→ **仍只覆盖 RGB 色轮拖动**；设置页展开仍 ~20fps、滑动/旋转动画未测 → 记为后续 B3（非回归）。
+
+## 5. 本批入库
+- `app/ui/axk_backlight.c`：P1 对齐 LV_DEF_REFR_PERIOD；`axk_bl_active_refr_tick()` 动态 1↔4ms（含 fade_done ACTIVE 分支）
+- `bsp/lcd/axk_lcd_lvgl.c`：lvstat 加编译开关（默认 0，零成本）+ sleep 计时移入 if
+- 临时 sim/lvsim/`AXK_LVSTAT_ENABLE=1` 定义已全部移除，未入库。

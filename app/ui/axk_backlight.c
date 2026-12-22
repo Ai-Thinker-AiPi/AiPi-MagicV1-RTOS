@@ -44,8 +44,10 @@ static uint32_t s_bl_idle_sleep_ms = AXK_BL_IDLE_SLEEP_MS;
 static uint8_t s_bl_sleep_led = 1U;
 static uint8_t s_bl_led_cut;
 
-/** @brief 各状态下的 LVGL 刷新周期（ms）：交互要 240 fps，暗屏/熄屏时不必 */
-#define AXK_BL_REFR_ACTIVE_MS 4U
+/** @brief 各状态下的 LVGL 刷新周期（ms）：交互要 1 ms，静态可回 4 ms，暗屏/熄屏时不必 */
+#define AXK_BL_REFR_ACTIVE_MS LV_DEF_REFR_PERIOD  /**< ACTIVE 快速：与 LVGL 配置一致（1ms） */
+#define AXK_BL_REFR_ACTIVE_SLOW_MS 4U             /**< ACTIVE 静态：触摸/动画结束 500ms 后回 4ms */
+#define AXK_BL_FAST_HOLD_MS   500U               /**< 最后一次触摸后保持 1ms 的时长（覆盖松手后的收尾动画） */
 #define AXK_BL_REFR_DIM_MS    33U
 #define AXK_BL_REFR_OFF_MS    100U
 
@@ -114,6 +116,25 @@ static void axk_bl_apply(uint8_t level)
  * @note 亮度要走"停 DSI 视频 → 写 DCS 0x51 → 恢复视频"，
  *       必须与 LVGL 在同一条线程上做，否则会和刷新抢显示总线而死锁。
  */
+/**
+ * @brief ACTIVE 态动态刷新周期：触摸/动画期间 1ms，松手 500ms 后无动画回 4ms
+ *
+ * @note 必须在状态为 ACTIVE 且目标为 ACTIVE 时才调整（DIM/OFF 由 fade_done 固定 33/100）。
+ *       由 300ms 的休眠定时器和 100ms 的 bl 命令定时器周期调用（≤100ms 就能切到 1ms）。
+ *
+ * @return void
+ */
+static void axk_bl_active_refr_tick(void)
+{
+    uint8_t fast;
+
+    if ((s_bl_state != AXK_BL_STATE_ACTIVE) || (s_bl_target_state != AXK_BL_STATE_ACTIVE)) {
+        return;
+    }
+    fast = (axk_touch_idle_ms() < AXK_BL_FAST_HOLD_MS) || (lv_anim_count_running() != 0U);
+    axk_bl_set_refr(fast ? AXK_BL_REFR_ACTIVE_MS : AXK_BL_REFR_ACTIVE_SLOW_MS);
+}
+
 static void axk_bl_timer_cb(lv_timer_t *t)
 {
     uint32_t idle = axk_touch_idle_ms();
@@ -126,6 +147,7 @@ static void axk_bl_timer_cb(lv_timer_t *t)
         idle = axk_touch_idle_ms();
         forced_wake = true;
     }
+    axk_bl_active_refr_tick();      /* 触摸中/动画中 1ms；静态 ACTIVE 回 4ms */
     if (!s_bl_auto && !forced_wake) {
         return;
     }
@@ -208,6 +230,7 @@ static void axk_bl_req_timer_cb(lv_timer_t *t)
 {
     (void)t;
 
+    axk_bl_active_refr_tick();      /* 每 100ms 评估一次：触摸一来 ≤100ms 内切到 1ms */
     if (s_bl_has_pending) {
         s_bl_has_pending = false;
         axk_bl_apply(s_bl_pending);
@@ -361,7 +384,12 @@ static void axk_bl_fade_done(lv_anim_t *a)
         axk_bl_set_refr(AXK_BL_REFR_OFF_MS);
         break;
     case AXK_BL_STATE_ACTIVE:
-        axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS);
+        /* 不再硬写 ACTIVE 周期：按「触摸/动画中 1ms，静态 4ms」动态选（否则渐亮后永久回 4ms） */
+        {
+            uint8_t fast = (axk_touch_idle_ms() < AXK_BL_FAST_HOLD_MS) || (lv_anim_count_running() != 0U);
+
+            axk_bl_set_refr(fast ? AXK_BL_REFR_ACTIVE_MS : AXK_BL_REFR_ACTIVE_SLOW_MS);
+        }
         break;
     default:
         break;
