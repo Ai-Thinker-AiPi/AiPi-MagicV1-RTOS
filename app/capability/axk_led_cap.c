@@ -69,9 +69,12 @@ static int32_t axk_led_cap_fill(int16_t in, int16_t *out)
     s_axk_led_r = r;
     s_axk_led_g = g;
     s_axk_led_b = b;
-    (void)axk_ws2812_fill(r, g, b);
     if (out != NULL) {
         *out = 0;
+    }
+    if (axk_ws2812_fill(r, g, b) != 0) {
+        AXK_LOGW("[ledcap] fill #%04X failed (ws2812 not ready)", (unsigned)c);
+        return AXK_ERROR;
     }
     AXK_LOGI("[ledcap] fill #%04X -> %u,%u,%u", (unsigned)c, (unsigned)r, (unsigned)g,
              (unsigned)b);
@@ -98,7 +101,7 @@ int32_t axk_led_cap_register(axk_cap_reg_t *reg)
     (void)snprintf(d.name, sizeof(d.name), "led.power");
     d.kind = (uint8_t)AXK_CAP_COMPUTE;   /* 本地绑定表：只有 COMPUTE 走 axk_cap_bind_local */
     d.min = 0;
-    d.max = 1;
+    d.max = 32767;                      /* 文档口径「非 0 = 上电」；内核按 min/max 校验入参 */
     d.valid = 1U;
     rc = axk_cap_reg_add(reg, &d);
     if (rc != AXK_OK) {
