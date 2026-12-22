@@ -1,0 +1,192 @@
+/**
+ * @file    axk_prog_runtime.c
+ * @brief   W2 正式程序运行态：槽启动链 + 周期调度任务 + mark_good + run.status 快照
+ */
+#include "axk_prog_runtime.h"
+
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+#include "axk_config.h"
+#include "axk/kernel/axk_osal.h"
+#include "axk/common/axk_log.h"
+#include "axk/execution/axk_runfile.h"
+#include "axk/execution/axk_sched.h"
+#include "axk/service/axk_slot.h"
+
+#include "axk_host_ctrl_app.h"
+#include "axk_app_service.h"
+#include "axk_ddcp_app.h"
+#include "axk_core_test.h"
+
+/** @brief 调度任务栈（字） */
+#define AXK_PR_TASK_WORDS 1024U
+
+static axk_prog_t s_axk_pr_prog;
+static axk_sched_t s_axk_pr_sched;
+static uint8_t s_axk_pr_buf[AXK_RUNFILE_MAX];
+static uint8_t s_axk_pr_running;
+static uint8_t s_axk_pr_selftest_ok;
+static uint8_t s_axk_pr_marked;
+static uint32_t s_axk_pr_boot_ms;
+static uint32_t s_axk_pr_slot_idx;
+
+/**
+ * @brief 把调度器统计写入 host-control 的 run.status 运行态快照
+ *
+ * @return void
+ */
+static void axk_pr_update_runtime(void)
+{
+    axk_host_ctrl_t *hc = axk_host_ctrl_app_ctx();
+    axk_host_ctrl_runtime_t rt;
+
+    if (hc == NULL) {
+        return;
+    }
+    (void)memset(&rt, 0, sizeof(rt));
+    rt.state = (s_axk_pr_running != 0U) ? (uint8_t)AXK_HOST_CTRL_RUN_RUNNING
+                                         : (uint8_t)AXK_HOST_CTRL_RUN_IDLE;
+    rt.uptime_ms = g_axk_osal->now_ms() - s_axk_pr_boot_ms;
+    if (s_axk_pr_running != 0U) {
+        rt.runs = s_axk_pr_sched.slots[0].runs;
+        rt.faults = s_axk_pr_sched.slots[0].faults;
+        rt.last_diag = (int32_t)s_axk_pr_sched.slots[0].last_diag;
+    }
+    axk_host_ctrl_set_runtime(hc, &rt);
+}
+
+/**
+ * @brief 周期调度任务：按 axk_sched_next_deadline 睡眠，醒来 axk_sched_tick
+ *
+ * @param[in] arg 未使用
+ * @return void 不返回
+ */
+static void axk_pr_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t deadline = 0U;
+        uint32_t now;
+        int32_t wait;
+
+        if (axk_sched_next_deadline(&s_axk_pr_sched, &deadline) != AXK_OK) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        now = g_axk_osal->now_ms();
+        wait = (int32_t)(deadline - now);
+        if (wait > 0) {
+            vTaskDelay(pdMS_TO_TICKS((uint32_t)wait));
+        }
+        now = g_axk_osal->now_ms();
+        if ((int32_t)(now - deadline) < 0) {
+            continue;
+        }
+        (void)axk_sched_tick(&s_axk_pr_sched, now, axk_core_test_invoke_cap, NULL);
+    }
+}
+
+/**
+ * @brief 启动 W2 程序运行态：slot_boot → load → decode → sched_add → 建周期任务
+ *
+ * @return int32_t AXK_OK 成功（含无可启动槽）；AXK_ERROR 失败
+ */
+int32_t axk_prog_runtime_start(void)
+{
+    axk_slot_t *slot = axk_app_service_slot();
+    axk_diag_t diag = AXK_DIAG_NONE;
+    axk_runfile_info_t info;
+    uint32_t len = 0U;
+    uint32_t period = 0U;
+    uint8_t idx = 0U;
+    axk_host_ctrl_t *hc = axk_host_ctrl_app_ctx();
+
+    s_axk_pr_boot_ms = g_axk_osal->now_ms();
+    if (slot == NULL) {
+        return AXK_ERROR;
+    }
+    if (axk_slot_boot(slot, &idx) != AXK_OK) {
+        AXK_LOGI("[prog] no bootable slot (boot)");
+        return AXK_OK;
+    }
+    if (axk_slot_load(slot, idx, s_axk_pr_buf, (uint32_t)sizeof(s_axk_pr_buf), &len) != AXK_OK) {
+        AXK_LOGW("[prog] slot %u load failed", (unsigned)idx);
+        return AXK_ERROR;
+    }
+    if (axk_runfile_decode_ex(s_axk_pr_buf, len, &s_axk_pr_prog, &diag, &info) != AXK_OK) {
+        AXK_LOGW("[prog] slot %u runfile decode failed diag=%d", (unsigned)idx, (int)diag);
+        return AXK_ERROR;
+    }
+    if (hc != NULL) {
+        period = axk_host_ctrl_period_ms(hc);
+    }
+    if (period == 0U) {
+        uint32_t saved = 0U;
+
+        if ((axk_app_service_w2_period_get(&saved) == AXK_OK) && (saved != 0U)) {
+            period = saved;
+        }
+    }
+    if (period == 0U) {
+        period = 1000U;
+        AXK_LOGW("[prog] no persisted period_ms -> default 1000");
+    }
+    if (axk_sched_init(&s_axk_pr_sched) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (axk_sched_add(&s_axk_pr_sched, &s_axk_pr_prog, period, g_axk_osal->now_ms()) != AXK_OK) {
+        AXK_LOGW("[prog] sched_add failed");
+        return AXK_ERROR;
+    }
+    if (xTaskCreate(axk_pr_task, "axk_prog", (configSTACK_DEPTH_TYPE)AXK_PR_TASK_WORDS, NULL,
+                    (UBaseType_t)(tskIDLE_PRIORITY + 3U), NULL) != pdPASS) {
+        AXK_LOGW("[prog] task create failed");
+        return AXK_ERROR;
+    }
+    s_axk_pr_running = 1U;
+    s_axk_pr_slot_idx = idx;
+    s_axk_pr_marked = 0U;
+    AXK_LOGI("[prog] running slot=%u len=%u period_ms=%u crc_ok=%u", (unsigned)idx, (unsigned)len,
+             (unsigned)period, (unsigned)info.crc_ok);
+    axk_pr_update_runtime();
+    return AXK_OK;
+}
+
+/**
+ * @brief 主循环轮询：条件满足时 axk_slot_mark_good()；刷新 run.status 快照
+ *
+ * @return void
+ */
+void axk_prog_runtime_poll(void)
+{
+    if (s_axk_pr_running != 0U) {
+        if ((s_axk_pr_marked == 0U) && (s_axk_pr_selftest_ok != 0U)) {
+            uint8_t ready = 0U;
+
+            (void)axk_ddcp_app_status(NULL, &ready, NULL);
+            if (ready != 0U) {
+                if (axk_slot_mark_good(axk_app_service_slot()) == AXK_OK) {
+                    s_axk_pr_marked = 1U;
+                    AXK_LOGI("[prog] slot %u marked good (selftest+ddcp ok)", (unsigned)s_axk_pr_slot_idx);
+                } else {
+                    AXK_LOGW("[prog] slot mark_good failed");
+                }
+            }
+        }
+    }
+    axk_pr_update_runtime();
+}
+
+/**
+ * @brief 记录启动自检结果
+ *
+ * @param[in] ok 1 = 自检通过
+ * @return void
+ */
+void axk_prog_runtime_set_selftest_ok(uint8_t ok)
+{
+    s_axk_pr_selftest_ok = ok;
+}

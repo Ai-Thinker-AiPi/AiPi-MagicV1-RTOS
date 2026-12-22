@@ -53,6 +53,7 @@
 #include "axk_app_service.h"
 #include "axk_core_test.h"
 #include "axk_host_ctrl_app.h"
+#include "axk_prog_runtime.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -425,6 +426,7 @@ static int32_t run_os_boot_task(void *arg)
     {
         int axk_osal_fails = axk_osal_selftest_run();
         axk_ui_boot_selftest_done((int32_t)axk_osal_fails);
+        axk_prog_runtime_set_selftest_ok((axk_osal_fails == 0) ? 1U : 0U);
     }
 
     /* DDCP：插件总线（MCP over UART）运行时；握手失败只影响 DDCP 自身 */
@@ -472,6 +474,10 @@ static int32_t run_os_boot_task(void *arg)
     if (axk_host_ctrl_app_init() != AXK_OK) {
         AXK_LOGW("[w2] host_ctrl init failed");
     }
+    /* W2 §1.4：启动链 —— slot_boot → load → decode → sched（周期任务）+ mark_good 在 poll 里 */
+    if (axk_prog_runtime_start() != AXK_OK) {
+        AXK_LOGW("[prog] runtime start failed");
+    }
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。
      * 默认不在启动时跑：20000 x 10 ms 约 200 s，会把后面的每秒时钟打印顶到三分钟后。
@@ -490,6 +496,7 @@ static int32_t run_os_boot_task(void *arg)
         g_axk_osal->task_delay(50U);
 
         axk_link_app_poll();
+        axk_prog_runtime_poll();
         axk_ch9438_try_init();
 
         if (tick == 200U) { /* 10 s：跑稳了才确认启动；确认后不再回滚 */

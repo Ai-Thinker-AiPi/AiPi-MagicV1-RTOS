@@ -20,4 +20,17 @@
  */
 int32_t axk_core_test_init(void);
 
+/**
+ * @brief 对外暴露 VM 能力适配器（W2 正式程序运行态复用同一个能力注册表）
+ *
+ * @param[in] ctx 观测区，可为空
+ * @param[in] plugin_id 插件号
+ * @param[in] cap_id 能力号
+ * @param[in] in 入参
+ * @param[out] out 出参
+ * @return int32_t axk_cap_invoke_id 的返回码
+ */
+int32_t axk_core_test_invoke_cap(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t in,
+                                 int16_t *out);
+
 #endif /* AXK_CORE_TEST_H */
