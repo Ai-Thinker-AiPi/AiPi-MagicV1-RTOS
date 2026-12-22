@@ -26,6 +26,7 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
+#include "shell.h"
 
 /** @brief 渲染任务栈（字节）；xTaskCreate 的栈深单位是“字”，必须除以 sizeof(StackType_t) */
 #define AXK_LVGL_TASK_STACK_BYTES (32U * 1024U)
@@ -321,6 +322,68 @@ static void axk_lvgl_flush_wait_cb(lv_display_t *disp)
     lv_display_flush_ready(disp);
 }
 
+/* ================= opt-in 逐帧统计（串口 `lvstat 1` 开启，`lvstat 0` 关闭） =================
+ * 补 Batch B 的数据缺口：帧周期(wall) 比 busy 多出来的那段到底去哪了。
+ * 每帧记录：wall(两次 lv_timer_handler 起点之差) / busy(lv_timer_handler 内) /
+ *          next(lv_timer_handler 返回值=想睡多久) / sleep(vTaskDelay 实际耗时)。
+ * 每 3s 窗口在 [lvgl] duty 行之后输出 avg/p50/p95/max。默认关闭，零开销（一个 if 判断）。 */
+#define AXK_LVSTAT_MAX 512U
+static uint8_t s_lvstat_on;
+static uint32_t s_lvstat_n;
+static uint32_t s_lvstat_wall[AXK_LVSTAT_MAX];
+static uint32_t s_lvstat_busy[AXK_LVSTAT_MAX];
+static uint32_t s_lvstat_slp[AXK_LVSTAT_MAX];
+static uint32_t s_lvstat_next[AXK_LVSTAT_MAX];
+static uint32_t s_lvstat_prev_start;
+
+/** @brief 升序比较（qsort 用） */
+static int axk_lvstat_cmp(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a;
+    uint32_t y = *(const uint32_t *)b;
+
+    return (x < y) ? -1 : ((x > y) ? 1 : 0);
+}
+
+/** @brief 对一组样本求 avg/p50/p95/max（会原地排序） */
+static void axk_lvstat_calc(uint32_t *v, uint32_t n, uint32_t *avg, uint32_t *p50, uint32_t *p95, uint32_t *mx)
+{
+    uint64_t sum = 0U;
+    uint32_t i;
+
+    for (i = 0U; i < n; i++) {
+        sum += v[i];
+    }
+    qsort(v, n, sizeof(uint32_t), axk_lvstat_cmp);
+    *avg = (uint32_t)(sum / n);
+    *p50 = v[(n * 50U) / 100U];
+    *p95 = v[(n * 95U) / 100U < n ? (n * 95U) / 100U : n - 1U];
+    *mx = v[n - 1U];
+}
+
+/** @brief 输出并清空 3s 窗口的逐帧统计 */
+static void axk_lvstat_summary(void)
+{
+    if ((s_lvstat_on == 0U) || (s_lvstat_n < 2U)) {
+        s_lvstat_n = 0U;
+        return;
+    }
+    {
+        uint32_t n = s_lvstat_n;
+        uint32_t wa, w5, w9, wx, ba, b5, b9, bx; uint32_t sa, s5, s9, sx, na, n5, n9x, nx;
+
+        axk_lvstat_calc(s_lvstat_wall, n, &wa, &w5, &w9, &wx);
+        axk_lvstat_calc(s_lvstat_busy, n, &ba, &b5, &b9, &bx);
+        axk_lvstat_calc(s_lvstat_slp, n, &sa, &s5, &s9, &sx);
+        axk_lvstat_calc(s_lvstat_next, n, &na, &n5, &n9x, &nx);
+        AXK_LOGI("[lvstat] n=%u wall a/p50/p95/max=%u/%u/%u/%u | busy=%u/%u/%u/%u | sleep=%u/%u/%u/%u | next avg/p50=%u/%u",
+                 (unsigned)n, (unsigned)wa, (unsigned)w5, (unsigned)w9, (unsigned)wx, (unsigned)ba, (unsigned)b5,
+                 (unsigned)b9, (unsigned)bx, (unsigned)sa, (unsigned)s5, (unsigned)s9, (unsigned)sx, (unsigned)na,
+                 (unsigned)n5);
+        s_lvstat_n = 0U;
+    }
+}
+
 static void axk_lvgl_task(void *param)
 {
     (void)param;
@@ -333,10 +396,23 @@ static void axk_lvgl_task(void *param)
         static uint32_t s_prev_ok;
         uint32_t t0 = (uint32_t)bflb_mtimer_get_time_us();
         uint32_t next_ms;
+        uint32_t tbusy;
+        uint32_t tsleep0;
+        uint32_t tslp;
 
         next_ms = lv_timer_handler();
         s_wakes++;
-        s_busy_us += (uint32_t)bflb_mtimer_get_time_us() - t0;
+        tbusy = (uint32_t)bflb_mtimer_get_time_us() - t0;
+        s_busy_us += tbusy;
+        if ((s_lvstat_on != 0U) && (s_lvstat_n < AXK_LVSTAT_MAX)) {
+            uint32_t si = s_lvstat_n;
+
+            s_lvstat_wall[si] = (s_lvstat_prev_start != 0U) ? (t0 - s_lvstat_prev_start) : 0U;
+            s_lvstat_busy[si] = tbusy;
+            s_lvstat_next[si] = next_ms;
+            s_lvstat_slp[si] = 0U;
+            s_lvstat_n++;
+        }
 
         if ((uint32_t)bflb_mtimer_get_time_ms() - s_log_ms > 3000U) {
             uint32_t now = (uint32_t)bflb_mtimer_get_time_us();
@@ -353,6 +429,7 @@ static void axk_lvgl_task(void *param)
             s_prev_ok = s_cnt_flip_ok;
             s_last_fps = fps;
             s_last_flips = flips;
+            axk_lvstat_summary();
         }
 
         /* lv_timer_handler 返回 0 表示“有定时器立刻到期”，不能当成最大睡眠 */
@@ -361,7 +438,15 @@ static void axk_lvgl_task(void *param)
         } else if (next_ms > AXK_LVGL_MAX_SLEEP_MS) {
             next_ms = AXK_LVGL_MAX_SLEEP_MS;
         }
+        tsleep0 = (uint32_t)bflb_mtimer_get_time_us();
         vTaskDelay(pdMS_TO_TICKS(next_ms));
+        tslp = (uint32_t)bflb_mtimer_get_time_us() - tsleep0;
+        if (s_lvstat_on != 0U) {
+            if (s_lvstat_n > 0U) {
+                s_lvstat_slp[s_lvstat_n - 1U] = tslp;
+            }
+            s_lvstat_prev_start = t0;
+        }
     }
 }
 
@@ -476,3 +561,22 @@ void axk_lcd_lvgl_get_stats(uint32_t *fps, uint32_t *flips)
         *flips = s_last_flips;
     }
 }
+
+/**
+ * @brief 调试：开关逐帧 wall/busy/sleep/next 统计（opt-in，默认关）
+ *
+ * @param[in] argc 参数个数
+ * @param[in] argv 参数（lvstat 1 | lvstat 0）
+ * @return int 0
+ */
+static int cmd_lvstat(int argc, char **argv)
+{
+    if (argc >= 2) {
+        s_lvstat_on = (atoi(argv[1]) != 0) ? 1U : 0U;
+        s_lvstat_n = 0U;
+        s_lvstat_prev_start = (s_lvstat_on != 0U) ? (uint32_t)bflb_mtimer_get_time_us() : 0U;
+    }
+    AXK_LOGI("[lvstat] %s", (s_lvstat_on != 0U) ? "on" : "off");
+    return 0;
+}
+SHELL_CMD_EXPORT_ALIAS(cmd_lvstat, lvstat, "LVGL frame stats: lvstat 1|0 (opt-in)");

@@ -2730,7 +2730,6 @@ static uint8_t s_cc_chstate[6];
 /* ---- 切页手势阈值（左右滑都切页，均需超过阈值） ---- */
 #define AXK_RGB_SWIPE_START    24    /* 起手水平位移阈值(px)：未达前页面完全不动 */
 #define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
-#define AXK_RGB_HS_UI_MS       70U   /* 拖动中整卡刷新合并间隔：只快移滑块，其余 ~14Hz 刷；松手补一次 */
 #define AXK_CC_SWIPE_UP_START  24    /* CC 面板上滑折叠阈值(px)：与切页一致；防点击磁贴的抖动误折叠 */
 
 /** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
@@ -2764,7 +2763,6 @@ static uint32_t s_rgb_color = AXK_RGB_COLOR_DEFAULT;
 static uint32_t s_rgb_light = 0xFFC57DU;   /* 设计稿 --cl：当前色的浅色版（着色数值/图标/填充） */
 static uint32_t s_rgb_last_apply_ms;
 static uint8_t s_rgb_apply_pending;
-static uint32_t s_rgb_hs_ui_ms;    /* 上次整卡 update_ui 的时刻（拖动合流计时） */
 static TaskHandle_t s_rgb_led_task;
 static uint32_t s_rgb_led_last_rgb;     /* 最近一次提交的灯环颜色（删任务时补写） */
 static volatile bool s_rgb_led_stop_req; /* 1 = 请 worker 退出（等它从 DMA fill 返回再删） */
@@ -3813,19 +3811,16 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
             ns = 100U;
         }
         if ((nh != s_rgb_hue) || (ns != s_rgb_sat)) {
-            uint32_t now = bflb_mtimer_get_time_ms();
-
             s_rgb_hue = nh;
             s_rgb_sat = ns;
             s_rgb_color = axk_home_rgb_hsv_color(s_rgb_hue, s_rgb_sat);
-            /* 拖动中（PRESSING）整卡刷新按 AXK_RGB_HS_UI_MS 合并：其余每拍只移动滑块；
-             * 松手（RELEASED/PRESS_LOST）时由上面的分支补一次完整刷新。 */
-            if ((code == LV_EVENT_PRESSING) &&
-                ((uint32_t)(now - s_rgb_hs_ui_ms) < AXK_RGB_HS_UI_MS)) {
+            /* 拖动中（PRESSING）只快移滑块（+圆点色）；整卡光晕/刻度/HEX/文字 全部冻结，
+             * 松手（RELEASED/PRESS_LOST）时上面的分支补一次 axk_home_rgb_update_ui() 整卡。
+             * （原先每 70ms 还整卡重绘一次 ≈30k px/30 个 draw task → 拖动帧率被拉低） */
+            if (code == LV_EVENT_PRESSING) {
                 axk_home_rgb_knob_fast();
             } else {
                 axk_home_rgb_update_ui();
-                s_rgb_hs_ui_ms = now;
             }
             if (code == LV_EVENT_PRESSED) {
                 axk_home_rgb_apply_now();

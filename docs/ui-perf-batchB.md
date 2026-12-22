@@ -68,3 +68,58 @@ timer 回调（窗口2，212 次 wake）：`lv_display_refr_timer` 1.757s、`lv_
 - `lvgl9_conf_user.h`：`LV_USE_PERF_MONITOR 1 → 0`（按评审「可临时看，不要留」；实测无可测性能差异）。
 - 本文档。
 - 其余临时打点 / sim / DMA2D 实验代码均未入库（工作树已清理）。
+
+
+---
+
+# B2（2026-12-22，rev2-perf 复审后）— 逐帧墙钟缺口 + 调度/应用侧优化
+
+## 1. 逐帧墙钟缺口（opt-in 打点，已保留在 `axk_lcd_lvgl.c`：串口 `lvstat 1|0`）
+
+`axk_lvgl_task` 每帧记：wall（相邻两次 `lv_timer_handler` 起点之差）、busy（handler 内）、
+next（handler 返回值）、sleep（`vTaskDelay` 实际耗时）；每 3s 在 `[lvgl] duty` 行后输出 `[lvstat]`（avg/p50/p95/max）。
+默认关（一个 if），不占性能。
+
+RGB 色盘拖动（sim 20ms 节拍）窗口2：`n=198 wakes/3s，wall avg 15.4ms p50 10.0 p95 43.0 max 47.0 |
+busy avg 11.7ms p50 0.87 p95 42.8 | sleep avg 3.45ms p50 0.95 p95 9.6 | next avg 3ms p50 1ms`。
+
+→ 每帧（~34ms）里 off-CPU 的 ~8ms 基本就是 **`vTaskDelay` 的 sleep**（3.45ms/wake × 198 = 0.68s/3s ≈ 23% 墙钟），
+  p50 睡眠 0.95ms 与 `next_ms` 1ms 一致 → **没有睡多**（不是 tick 粒度/睡眠粒度 bug）。
+→ 把 sim 触摸节拍从 20ms 加密到 5ms：fps 29 → 32（同窗口），说明一部分“空等”只是等下一次输入（测试节拍造成，非设备限制）。
+→ 所以不是“漏算 10–16ms 的某段 busy”，而是 LVGL 按 `next_ms` 到点再醒来：`next_ms` 由 LVGL 内部定时器（刷新定时器周期）决定。
+
+## 2. 调度/配置实验
+
+| 实验 | 结果 | 结论 |
+|---|---|---|
+| 只改 `LV_DEF_REFR_PERIOD` 4→1（旧拖动逻辑） | fps 20/29 → 19/30 | 单独无显著 |
+| `LV_DEF_REFR_PERIOD` 4→1 + 拖动变轻（下节） | 4ms: fps 11/25、duty 17/31%；**1ms: fps 31/46、duty 47/67%** | **保留 1ms**（轻帧后 4ms 周期成为瓶颈，约 2×） |
+| rgbled worker 降优先级 | 之前已试：LED latency 23.8ms 太差，保持 max-1 | 未动 |
+| touch 优先级 | 保持 31（100Hz） | 未动 |
+
+## 3. 应用侧：RGB 色盘拖动时冻结整卡（`app/ui/axk_home_ui.c` 非 wfg 段）
+
+原逻辑：PRESSING 每 70ms 还会 `axk_home_rgb_update_ui()` 整卡重绘（≈30k px、~30 个 draw task）；
+其余帧才走 `axk_home_rgb_knob_fast()`（仅 knob+圆点色）。
+改成：**PRESSING 一律只 `knob_fast()`**（光晕/刻度/HEX/文字冻结）；`RELEASED/PRESS_LOST` 分支原有
+`axk_home_rgb_update_ui()` 补一次整卡。删除 `AXK_RGB_HS_UI_MS` / `s_rgb_hs_ui_ms`。
+
+实测（同一 5s 色盘拖动，20ms sim 节拍，3s 窗口）：
+
+| | 修前（B 基线 4ms） | 修后（period1 + 拖动冻结） |
+|---|---|---|
+| fps | 22–27 | **31–46** |
+| flips/3s | 67–84 | **96–140** |
+| duty | 60–72% | **47–67%**（同帧数下更省） |
+| busy/flip | ~26 ms | **~14 ms** |
+
+设置页上滑展开：修前 duty 60%/fps 20/flips 64 → 修后 duty 60%/fps 20/flips 63（未回归，基本不变）。
+触摸 100Hz / LED 延迟：未改 touch 任务、LED 提交路径（apply_throttled 仍在每次移位后调用），无回归预期。
+
+## 4. 入库（B2）
+
+- `app/ui/axk_home_ui.c`：RGB 色盘拖动 PRESSING 只 knob_fast（冻结整卡/文字，松手补整卡）
+- `lvgl9_conf_user.h`：`LV_DEF_REFR_PERIOD 4 → 1`
+- `bsp/lcd/axk_lcd_lvgl.c`：新增 opt-in `lvstat` 逐帧统计（shell 命令，默认关）
+- 临时 sim（touch sim / lvsim）已全部删除，未入库。
+- 未做（rev2-perf 列为后段/不建议）：double-buffered DIRECT、LV_USE_OS+2 draw unit、升 CPU/DPU、旋转 copy。
