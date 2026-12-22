@@ -105,4 +105,11 @@ int32_t axk_app_service_fw_version_set(const char *ver);
  */
 int32_t axk_app_service_fw_version_get(char *out, uint32_t cap);
 
+/**
+ * @brief 恢复出厂：W2/OTA 参数回到默认值并落盘
+ *
+ * @return int32_t AXK_OK 成功
+ */
+int32_t axk_app_service_factory_reset(void);
+
 #endif /* AXK_APP_SERVICE_H */

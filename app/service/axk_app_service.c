@@ -1356,3 +1356,15 @@ int32_t axk_app_service_fw_version_get(char *out, uint32_t cap)
     out[cap - 1U] = '\0';
     return AXK_OK;
 }
+
+
+/**
+ * @brief 恢复出厂：清除 W2/OTA 相关参数（已安装版本、period_ms 等）回到默认值并落盘
+ *
+ * @return int32_t AXK_OK 成功；AXK_ERROR 落盘失败
+ */
+int32_t axk_app_service_factory_reset(void)
+{
+    (void)axk_param_reset_defaults(&s_param);
+    return axk_param_commit(&s_param);
+}
