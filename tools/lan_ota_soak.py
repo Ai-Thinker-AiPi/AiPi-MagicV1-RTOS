@@ -70,8 +70,8 @@ def main():
         if ('version=' + a.new) not in t.split('update available')[-1]:
             pass  # manifest version 会在日志里，下面 download 再看
         ser.write(b'lanota download\r\n')
-        m, t = read_until(ser, [r'ota done popup', r'download failed', r'verify failed', r'FAIL'], a.timeout)
-        if not m or 'popup' not in m:
+        m, t = read_until(ser, [r'ota done popup', r'\[lanota\] (?:download http failed|verify failed|erase failed)'], a.timeout)
+        if not m or ('popup' not in m):
             print('[%d] FAIL: download/popup (matched=%r)' % (rnd, m))
             print(t[-800:])
             break
