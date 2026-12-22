@@ -57,6 +57,22 @@ bool axk_wifi_portal_submit_seen(void);
 bool axk_wifi_portal_result_delivered(void);
 
 /**
+ * @brief 同步清一轮配网会话的 UI 事件 flag（client_seen/page_opened/submit_seen/result_delivered）
+ *
+ * @return void
+ * @note wfg_open / wfg_close 里直接调：不要等 worker 里的 portal_start 才清，否则旧 flag
+ *       会被 LVGL poll 先读到 → 重开 G1 直接跳 G2→G3。
+ */
+void axk_wifi_portal_session_reset(void);
+
+/**
+ * @brief 关窗前把「已提交、还在等 conn_due」的凭据立刻发起连接（防关窗丢提交）
+ *
+ * @return bool true=有挂起的提交并被发起（调用方不要再恢复 enabled）
+ */
+bool axk_wifi_portal_pending_submit_flush(void);
+
+/**
  * @brief 门户周期服务（LVGL 任务里 100ms 调一次）：处理挂起的 /api/wifi/scan 应答
  *
  * @return void

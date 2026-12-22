@@ -227,8 +227,9 @@ static void axk_wifi_task(void *arg)
             }
 
             for (uint32_t i = 0U; (i < 30U) && !s_axk_wifi_ip; i++) {
-                if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || s_axk_wifi_switch_req) {
-                    break;      /* 配网失败（事件已置 FAIL）/ 又提交了新凭据 → 不傻等 15s */
+                if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || s_axk_wifi_switch_req ||
+                    !s_axk_wifi_enabled) {
+                    break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 15s */
                 }
                 vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
                 if (!s_axk_wifi_ip && (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP) &&
@@ -253,6 +254,9 @@ static void axk_wifi_task(void *arg)
             if (s_axk_wifi_switch_req) {
                 break;          /* 新凭据：回外层顶部走「断旧连接→重连」流程 */
             }
+            if (!s_axk_wifi_enabled) {
+                break;          /* 被暂停（配网抢射频 / 控制中心关）→ 立刻停，别继续换频段干扰 AP */
+            }
             if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
                 break;          /* 本次配网失败：停止换频段重试，等用户重新提交 */
             }
@@ -269,6 +273,9 @@ static void axk_wifi_task(void *arg)
         if (!online) {
             if (s_axk_wifi_switch_req) {
                 continue;
+            }
+            if (!s_axk_wifi_enabled) {
+                continue;       /* 暂停中：回外层顶部走 enabled 分支，不记 error/不重试 */
             }
             s_axk_wifi_error = true;
             axk_wifi_prov_fail("all bands failed");
@@ -816,26 +823,20 @@ void axk_wifi_scan_reset(void)
     s_axk_wifi_scan_state = 0U;
 }
 
-uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
+/**
+ * @brief 调用方已持 s_axk_wifi_scan_lock 时：把扫描结果压成页面要的数组并排序
+ */
+static uint32_t axk_wifi_scan_results_under_lock(axk_wifi_scan_ap_t *out, uint32_t max)
 {
     uint32_t n;
     uint32_t i;
     uint32_t cnt = 0U;
 
-    if ((out == NULL) || (max == 0U)) {
-        return 0U;
-    }
-    if (s_axk_wifi_scan_lock != NULL) {
-        (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
-    }
     n = wifi_mgmr_sta_scanlist_nums_get();
     if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
         n = AXK_WIFI_SCAN_MAX_ITEMS;
     }
     if (n == 0U) {
-        if (s_axk_wifi_scan_lock != NULL) {
-            (void)xSemaphoreGive(s_axk_wifi_scan_lock);
-        }
         return 0U;
     }
     n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
@@ -870,9 +871,6 @@ uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
         out[cnt].lock = (it->auth != 0U) ? 1U : 0U;
         cnt++;
     }
-    if (s_axk_wifi_scan_lock != NULL) {
-        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
-    }
     for (i = 1U; i < cnt; i++) {
         axk_wifi_scan_ap_t t = out[i];
         uint32_t j = i;
@@ -884,6 +882,97 @@ uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
         out[j] = t;
     }
     return cnt;
+}
+
+uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
+{
+    uint32_t cnt;
+
+    if ((out == NULL) || (max == 0U)) {
+        return 0U;
+    }
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
+    }
+    cnt = axk_wifi_scan_results_under_lock(out, max);
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
+    }
+    return cnt;
+}
+
+/**
+ * @brief 同 axk_wifi_scan_results，但锁被占用时立即返回 false（tcpip 回调不能阻塞等 LVGL）
+ *
+ * @param[out] out   输出数组
+ * @param[in]  max   最多条数
+ * @param[out] count 条数（成功时写）
+ * @return bool true=成功取出；false=中转缓冲忙（调用方回 pending，下轮重试）
+ */
+bool axk_wifi_scan_results_try(axk_wifi_scan_ap_t *out, uint32_t max, uint32_t *count)
+{
+    bool ok;
+
+    if (count != NULL) {
+        *count = 0U;
+    }
+    if ((out == NULL) || (max == 0U) || (count == NULL)) {
+        return false;
+    }
+    if (s_axk_wifi_scan_lock != NULL) {
+        if (xSemaphoreTake(s_axk_wifi_scan_lock, 0U) != pdTRUE) {
+            return false;
+        }
+    }
+    ok = true;
+    *count = axk_wifi_scan_results_under_lock(out, max);
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
+    }
+    return ok;
+}
+
+/**
+ * @brief 在上一次扫描结果里查某个 SSID 是否加密（配网页「当前 WiFi」副标签按实际显示）
+ *
+ * @param[in] ssid SSID
+ * @return int32_t 1=加密；0=开放；-1=找不到/参数错
+ */
+int32_t axk_wifi_ssid_lock_get(const char *ssid)
+{
+    uint32_t n;
+    uint32_t i;
+    int32_t res = -1;
+
+    if ((ssid == NULL) || (ssid[0] == '\0')) {
+        return -1;
+    }
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
+    }
+    n = wifi_mgmr_sta_scanlist_nums_get();
+    if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
+        n = AXK_WIFI_SCAN_MAX_ITEMS;
+    }
+    if (n > 0U) {
+        n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
+        for (i = 0U; i < n; i++) {
+            wifi_mgmr_scan_item_t *it = &s_axk_wifi_scan_items[i];
+
+            if ((it->ssid_len <= 0) || ((uint32_t)it->ssid_len > 32U)) {
+                continue;
+            }
+            if ((strlen(ssid) == (size_t)it->ssid_len) &&
+                (memcmp(ssid, it->ssid, (size_t)it->ssid_len) == 0)) {
+                res = (it->auth != 0U) ? 1 : 0;
+                break;
+            }
+        }
+    }
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
+    }
+    return res;
 }
 
 /**

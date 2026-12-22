@@ -176,6 +176,24 @@ void axk_wifi_scan_reset(void);
 uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max);
 
 /**
+ * @brief 同 axk_wifi_scan_results，但不阻塞：中转缓冲被占用时返回 false（tcpip 回调里用）
+ *
+ * @param[out] out   输出数组
+ * @param[in]  max   最多条数
+ * @param[out] count 条数，成功时写
+ * @return bool true=成功；false=缓冲忙（调用方回 pending，下轮重试）
+ */
+bool axk_wifi_scan_results_try(axk_wifi_scan_ap_t *out, uint32_t max, uint32_t *count);
+
+/**
+ * @brief 在上一次扫描结果里查某 SSID 是否加密（配网页「当前 WiFi」副标签按实际显示）
+ *
+ * @param[in] ssid SSID
+ * @return int32_t 1=加密；0=开放；-1=找不到/参数错
+ */
+int32_t axk_wifi_ssid_lock_get(const char *ssid);
+
+/**
  * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗用：无凭据时按钮显示「配置WiFi」）
  *
  * @return bool true=有凭据；false=无凭据

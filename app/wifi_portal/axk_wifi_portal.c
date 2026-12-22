@@ -34,13 +34,26 @@
 #define AXK_WFP_FLASH_MAX    (64U * 1024U)
 #define AXK_WFP_HDR_MAGIC    0x47504657U   /* "WFPG" */
 #define AXK_WFP_HDR_SIZE     16U
-#define AXK_WFP_PAGE_MAX     (48U * 1024U)
+#define AXK_WFP_PAGE_MAX     (AXK_WFP_GZ_BASE - AXK_WFP_FLASH_BASE - AXK_WFP_HDR_SIZE)   /* 40K-16：plain 区上限（到 gz 区之前） */
 
 #define AXK_WFP_MAX_CONN     8U
 #define AXK_WFP_REQ_MAX      768U
 #define AXK_WFP_GZ_BASE      0x30A000U     /* 配网页(gzip) 的 Flash 区，0x30A000..0x30D000 */
 #define AXK_WFP_GZ_MAX       (16U * 1024U)
 #define AXK_WFP_GZ_MAGIC     0x5A504657U    /* "WFPZ" */
+
+/* 编译期断言：这些地址都寄生在「双 bank 之间的 64KB 对齐余量 (0x300000..0x310000)」里。
+ * 分区表 / bank 大小一变就编不过，别再靠注释口头约定。
+ *   0x300000..0x30A000  配网页 plain（最大 AXK_WFP_PAGE_MAX + 16 头）
+ *   0x30A000..0x30E000  gzip 页（16KB 上限）
+ *   0x30E000..0x30F000  系统设置记录（axk_settings.c）
+ *   0x30F000..0x310000  WiFi 凭据（axk_wifi_cred.c） */
+_Static_assert(AXK_WFP_FLASH_BASE == 0x300000U, "page region must start at bank0 end 0x300000");
+_Static_assert(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE + AXK_WFP_PAGE_MAX <= AXK_WFP_GZ_BASE,
+               "plain page region overlaps gzip page base");
+_Static_assert(AXK_WFP_GZ_BASE + AXK_WFP_GZ_MAX <= 0x30E000U, "gzip page region overlaps settings sector");
+_Static_assert(0x30E000U + 4096U <= 0x30F000U, "settings sector overlaps wifi cred sector");
+_Static_assert(0x30F000U + 4096U <= 0x310000U, "wifi cred sector runs past the 64KB margin");
 
 /** @brief Flash 页头：magic + len + crc32 + rsvd */
 typedef struct {
@@ -362,6 +375,28 @@ static void axk_wfp_conn_abort(axk_wfp_conn_t *c)
     c->aborted = 1U;    /* 提醒本次 lwIP 回调：pcb 已被 abort，必须 return ERR_ABRT */
 }
 
+/**
+ * @brief 关 pcb；tcp_close 返回 ERR_MEM 时退回 tcp_abort 释放，避免 pcb 泄漏
+ *
+ * @param[in] p pcb
+ * @return bool true=走了 tcp_abort（lwIP 回调里调用方必须 return ERR_ABRT）
+ */
+static bool axk_wfp_close_or_abort(struct tcp_pcb *p)
+{
+    err_t e;
+
+    if (p == NULL) {
+        return false;
+    }
+    e = tcp_close(p);
+    if (e == ERR_OK) {
+        return false;
+    }
+    AXK_LOGW("[wfp] tcp_close ret=%d -> tcp_abort pcb=%p", (int)e, (void *)p);
+    tcp_abort(p);
+    return true;
+}
+
 /** @brief 把 s_wfp_page 的剩余部分按 tcp_sndbuf 分块 tcp_write（ERR_MEM → 等 tcp_sent 再续） */
 static void axk_wfp_send_body(axk_wfp_conn_t *c)
 {
@@ -398,7 +433,9 @@ static void axk_wfp_send_body(axk_wfp_conn_t *c)
         tcp_recv(pcb, NULL);
         tcp_sent(pcb, NULL);
         tcp_err(pcb, NULL);
-        (void)tcp_close(pcb);
+        if (axk_wfp_close_or_abort(pcb)) {
+            c->aborted = 1U;      /* tcp_close 失败→已 abort：sent_cb 必须回 ERR_ABRT */
+        }
         c->pcb = NULL;
         c->used = 0U;
         c->sending = 0U;
@@ -444,6 +481,43 @@ bool axk_wifi_portal_page_opened(void)
 void axk_wifi_portal_page_opened_clear(void)
 {
     s_wfp_page_opened = 0U;
+}
+
+/**
+ * @brief 同步清一轮配网会话的 UI 事件 flag（wfg_open / wfg_close 里直接调）
+ *
+ * @return void
+ * @note 以前的 clear 只在 portal_start（现在是 worker 里、还带 300ms 暂停）才做 →
+ *       上一轮遗留的 client_seen/page_opened 会被 LVGL poll 先读到，重开 G1 立刻跳 G2→G3。
+ *       不清 submit_pending / conn_due（那是待发的凭据提交，由 pending_submit_flush 负责）。
+ */
+void axk_wifi_portal_session_reset(void)
+{
+    s_wfp_client_seen = 0U;
+    s_wfp_page_opened = 0U;
+    s_wfp_submit_seen = 0U;
+    s_wfp_result_delivered = 0U;
+}
+
+/**
+ * @brief 关窗前把「已提交、还在等 conn_due(CSA 1.4s)」的凭据立刻发起连接
+ *
+ * @return bool true=有挂起的提交并用它发起了 prov_connect（调用方不要恢复 enabled）
+ * @note 否则 portal_stop 之后 poll 不再跑（modal==NULL 早退）→ conn_due 永不执行 →
+ *       提交后 1.4s 内关窗会把用户刚填的凭据丢掉。
+ */
+bool axk_wifi_portal_pending_submit_flush(void)
+{
+    if ((s_wfp_submit_pending == 0U) && (s_wfp_conn_due == 0U)) {
+        return false;
+    }
+    s_wfp_submit_pending = 0U;
+    s_wfp_conn_due = 0U;
+    (void)axk_wifi_set_enabled(true);
+    (void)axk_wifi_prov_connect(s_wfp_sub_ssid, s_wfp_sub_key, s_wfp_sub_channel);
+    AXK_LOGI("[wfp] pending submit flushed: \"%s\" (ch=%u)", s_wfp_sub_ssid,
+             (unsigned)s_wfp_sub_channel);
+    return true;
 }
 
 /** @brief 是否已收到手机提交的 WiFi 凭据 */
@@ -560,7 +634,9 @@ static void axk_wfp_send_json(axk_wfp_conn_t *c, int code, const char *body)
         tcp_recv(p, NULL);
         tcp_sent(p, NULL);
         tcp_err(p, NULL);
-        (void)tcp_close(p);
+        if (axk_wfp_close_or_abort(p)) {
+            c->aborted = 1U;
+        }
         c->pcb = NULL;
         c->used = 0U;
         c->waiting_scan = 0U;
@@ -639,12 +715,20 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
     char esc[96];
     char sta[33];
     char sta_esc[128];
+    char lockjson[24] = "";
     const char *msg = "";
 
     ip[0] = '\0';
     sta[0] = '\0';
     (void)axk_wifi_current_ssid_get(sta, (uint32_t)sizeof(sta));
     (void)axk_wfp_json_escape(sta_esc, (uint16_t)sizeof(sta_esc), sta);
+    if ((st == AXK_WIFI_PROV_OK) && (sta[0] != '\0')) {
+        int32_t lk = axk_wifi_ssid_lock_get(sta);
+
+        if (lk >= 0) {
+            (void)snprintf(lockjson, sizeof(lockjson), ",\"lock\":%s", (lk != 0) ? "true" : "false");
+        }
+    }
     switch (st) {
     case AXK_WIFI_PROV_CONNECTING:
         name = "connecting"; step = 1; break;
@@ -661,19 +745,28 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
     }
     (void)axk_wfp_json_escape(esc, sizeof(esc), msg);
     (void)snprintf(buf, sz,
-                   "{\"state\":\"%s\",\"step\":%d,\"ip\":\"%s\",\"msg\":\"%s\",\"sta_ssid\":\"%s\"}",
-                   name, step, ip, esc, sta_esc);
+                   "{\"state\":\"%s\",\"step\":%d,\"ip\":\"%s\",\"msg\":\"%s\",\"sta_ssid\":\"%s\"%s}",
+                   name, step, ip, esc, sta_esc, lockjson);
 }
 
-/** @brief 把扫描结果拼成页面要的 [{ssid,signal(1-3),lock}] */
-static uint32_t axk_wfp_build_scan_json(char *buf, uint32_t sz)
+/**
+ * @brief 把扫描结果拼成页面要的 [{ssid,signal(1-3),lock}]
+ *
+ * @param[out] ok false=扫描中转缓冲正被 LVGL（查信道）占用 → 调用方回 pending 别 ack
+ * @return uint32_t 条数
+ */
+static uint32_t axk_wfp_build_scan_json(char *buf, uint32_t sz, bool *ok)
 {
     static axk_wifi_scan_ap_t aps[16];
-    uint32_t n = axk_wifi_scan_results(aps, 16U);
+    uint32_t n = 0U;
     uint32_t i;
     uint32_t off = 0U;
     int w;
 
+    *ok = axk_wifi_scan_results_try(aps, 16U, &n);
+    if (!*ok) {
+        return 0U;
+    }
     w = snprintf(buf, sz, "[");
     if (w < 0) return 0U;
     off = (uint32_t)w;
@@ -724,7 +817,15 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
     }
     if ((strcmp(path, "/api/wifi/scan/result") == 0) && !is_post) {
         if (axk_wifi_scan_ready()) {
-            (void)axk_wfp_build_scan_json(s_wfp_scan_json, (uint32_t)sizeof(s_wfp_scan_json));
+            bool got = false;
+
+            (void)axk_wfp_build_scan_json(s_wfp_scan_json, (uint32_t)sizeof(s_wfp_scan_json), &got);
+            if (!got) {
+                /* A13：tcpip 回调里不阻塞等锁（LVGL 可能正拿着 mutex 查信道）→ 回 pending，
+                 * 不 ack，页面 500ms 后重试即可 */
+                axk_wfp_send_json(c, 200, "{\"pending\":true}");
+                return;
+            }
             axk_wfp_send_json(c, 200, s_wfp_scan_json);
             /* 本份结果已交给页面 → 消费掉，下一次「刷新」才会重新发起扫描而不是拿旧结果 */
             axk_wifi_scan_ack();
@@ -965,7 +1066,9 @@ static void axk_wfp_handle_req(axk_wfp_conn_t *c)
             tcp_recv(p, NULL);
             tcp_sent(p, NULL);
             tcp_err(p, NULL);
-            (void)tcp_close(p);
+            if (axk_wfp_close_or_abort(p)) {
+                c->aborted = 1U;
+            }
             c->pcb = NULL;
             c->used = 0U;
         }
@@ -1102,7 +1205,7 @@ static uint16_t axk_wfp_dns_qend(const uint8_t *q, uint16_t n)
     return off;
 }
 
-/** @brief udp_recv：任何域名 A 查询 → 192.168.4.1（TTL 30）；其它类型回 NOERROR 空答 */
+/** @brief udp_recv：任何域名 A 查询 → 192.168.4.1（TTL 1s）；其它类型回 NOERROR 空答 */
 static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr,
                              uint16_t port)
 {
@@ -1274,11 +1377,11 @@ int32_t axk_wifi_portal_start(const char *ssid)
                 s_wfp_http_pcb = l;
                 tcp_accept(l, axk_wfp_accept_cb);
             } else {
-                tcp_close(s_wfp_http_pcb);
+                (void)axk_wfp_close_or_abort(s_wfp_http_pcb);
                 s_wfp_http_pcb = NULL;
             }
         } else {
-            tcp_close(s_wfp_http_pcb);
+            (void)axk_wfp_close_or_abort(s_wfp_http_pcb);
             s_wfp_http_pcb = NULL;
         }
     }
@@ -1324,7 +1427,7 @@ void axk_wifi_portal_stop(void)
     if (s_wfp_http_pcb != NULL) {
         tcp_arg(s_wfp_http_pcb, NULL);
         tcp_accept(s_wfp_http_pcb, NULL);
-        (void)tcp_close(s_wfp_http_pcb);
+        (void)axk_wfp_close_or_abort(s_wfp_http_pcb);
         s_wfp_http_pcb = NULL;
     }
     if (s_wfp_dns_pcb != NULL) {

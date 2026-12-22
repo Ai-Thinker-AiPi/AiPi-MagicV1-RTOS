@@ -351,18 +351,24 @@ static void axk_touch_input_task(void *arg)
         if (s_axk_touch_ready == 0U) {
             continue;
         }
-        /* 标准 seqlock 写序：seq 先变奇数（写中）→ 屏障 → 写快照 → 屏障 → seq 变偶数（写完）。
-         * 以前是「先写数据、最后 seq+1」：读者可能在 seq 还没变的窗口里读到半新半旧的
-         * 撕裂坐标（x 新/y 旧）。 */
-        s_axk_touch_seq = s_axk_touch_seq + 1U;
-        __sync_synchronize();
-        if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
-            uint32_t tx = (uint32_t)p.x;
-            uint32_t ty = (uint32_t)p.y;
+        bool down = false;
+        uint32_t tx = 0U;
+        uint32_t ty = 0U;
 
-            /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标 */
+        if ((axk_touch_read(&p) == 0) && (p.points > 0U)) {
+            tx = (uint32_t)p.x;
+            ty = (uint32_t)p.y;
+            /* 显示按陀螺仪旋转后，触摸原始坐标要逆变换回未旋转的逻辑坐标。
+             * I2C 读与旋转都在 seqlock 之外做 —— 以前奇区间把 I2C（mutex 重试最多 30ms）
+             * 都圈进去，读侧要空转等写；现在奇区间只有写 3 个字段的几条指令。 */
             axk_lcd_rot_touch(AXK_LCD_WIDTH, AXK_LCD_HEIGHT, axk_lcd_lvgl_get_rotation(), &tx, &ty);
             s_axk_touch_last_ms = bflb_mtimer_get_time_ms();
+            down = true;
+        }
+        /* 标准 seqlock 写序：seq 奇数（写中）→ 屏障 → 写快照 → 屏障 → seq 偶数（写完） */
+        s_axk_touch_seq = s_axk_touch_seq + 1U;
+        __sync_synchronize();
+        if (down) {
             s_axk_touch_x = (int32_t)tx;
             s_axk_touch_y = (int32_t)ty;
             s_axk_touch_pressed = 1U;
@@ -393,18 +399,23 @@ static void axk_touch_input_task(void *arg)
 static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     static uint32_t s_last_log_ms;
+    static int32_t s_valid_lx, s_valid_ly;
+    static uint32_t s_valid_pressed, s_valid_valid;
     uint32_t now = bflb_mtimer_get_time_ms();
     uint32_t s0, pressed;
     int32_t lx, ly;
+    bool got = false;
+    uint32_t tries;
 
     (void)indev;
 
     /* 只读输入任务发布的快照（无锁 seqlock 读法：读两次 seq 一致才算一次合法样本）。
-     * 不读 I2C、不做延时 —— LVGL 这一拍再慢也不会拖低采样率。 */
-    for (;;) {
+     * 写侧奇区间现在只有几条赋值（I2C/旋转已移出）；这里仍限次重试（4 次），
+     * 万一连续撞上写中就复用上一次有效快照 —— 不做无界空转拖慢 LVGL。 */
+    for (tries = 0U; tries < 4U; tries++) {
         s0 = s_axk_touch_seq;
         if ((s0 & 1U) != 0U) {
-            continue;           /* 写中（奇数）→ 等写完 */
+            continue;           /* 写中（奇数）→ 下一轮（限次） */
         }
         __sync_synchronize();
         pressed = s_axk_touch_pressed;
@@ -412,8 +423,23 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
         ly = s_axk_touch_y;
         __sync_synchronize();
         if (s0 == s_axk_touch_seq) {
+            got = true;
             break;              /* 两次 seq 一致且为偶数：快照一致 */
         }
+    }
+    if (got) {
+        s_valid_pressed = pressed;
+        s_valid_lx = lx;
+        s_valid_ly = ly;
+        s_valid_valid = 1U;
+    } else if (s_valid_valid != 0U) {
+        pressed = s_valid_pressed;
+        lx = s_valid_lx;
+        ly = s_valid_ly;
+    } else {
+        pressed = 0U;
+        lx = 0;
+        ly = 0;
     }
 
     if (pressed != 0U) {
