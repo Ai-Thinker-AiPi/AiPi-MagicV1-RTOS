@@ -5,6 +5,7 @@
  * @date    2026-12-14
  */
 #include <stddef.h>
+#include "aipi_os_io.h"
 #include <string.h>
 
 #include "bflb_core.h"
@@ -90,7 +91,7 @@ static bool axk_ota_meta_read_slot(uint32_t slot, axk_ota_meta_t *out)
     if (slot >= AXK_OTA_META_SLOTS) {
         return false;
     }
-    if (bflb_flash_read(AXK_OTA_META_ADDR + (slot * AXK_OTA_META_REC_LEN), (uint8_t *)out,
+    if (axk_board_flash_read(AXK_OTA_META_ADDR + (slot * AXK_OTA_META_REC_LEN), (uint8_t *)out,
                         AXK_OTA_META_REC_LEN) != 0) {
         return false;
     }
@@ -142,7 +143,7 @@ int axk_ota_meta_write(const axk_ota_meta_t *in)
     for (slot = 0U; slot < AXK_OTA_META_SLOTS; slot++) {
         uint32_t magic = 0U;
 
-        if (bflb_flash_read(AXK_OTA_META_ADDR + (slot * AXK_OTA_META_REC_LEN), (uint8_t *)&magic,
+        if (axk_board_flash_read(AXK_OTA_META_ADDR + (slot * AXK_OTA_META_REC_LEN), (uint8_t *)&magic,
                             sizeof(magic)) != 0) {
             return -1;
         }
@@ -152,7 +153,7 @@ int axk_ota_meta_write(const axk_ota_meta_t *in)
         }
     }
     if (free_slot >= AXK_OTA_META_SLOTS) {
-        if (bflb_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR) != 0) {
+        if (axk_board_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR) != 0) {
             return -1;
         }
         free_slot = 0U;
@@ -167,7 +168,7 @@ int axk_ota_meta_write(const axk_ota_meta_t *in)
     rec.seq = (has_old ? old.seq : 0U) + 1U;
     axk_ota_meta_seal(&rec);
 
-    if (bflb_flash_write(AXK_OTA_META_ADDR + (free_slot * AXK_OTA_META_REC_LEN), (uint8_t *)&rec,
+    if (axk_board_flash_write(AXK_OTA_META_ADDR + (free_slot * AXK_OTA_META_REC_LEN), (uint8_t *)&rec,
                          AXK_OTA_META_REC_LEN) != 0) {
         return -1;
     }
@@ -183,7 +184,7 @@ int axk_ota_meta_active_bank(void)
     pt_table_id_type active;
     pt_table_entry_config entry;
 
-    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
     active = pt_table_get_active_partition_need_lock(s_axk_meta_pt);
     if (active == PT_TABLE_ID_INVALID) {
         return -1;
@@ -206,7 +207,7 @@ static int axk_ota_meta_switch_bank(int from, uint32_t prev_len)
     pt_table_id_type active;
     pt_table_entry_config entry;
 
-    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
     active = pt_table_get_active_partition_need_lock(s_axk_meta_pt);
     if (active == PT_TABLE_ID_INVALID) {
         return -1;
@@ -264,7 +265,7 @@ int axk_ota_meta_boot_begin(void)
         m.tx_off = 0U;
         (void)axk_ota_meta_write(&m);
         AXK_LOGE("[ota] 已回滚，复位进入 bank=%d", (int)m.bank);
-        bflb_mtimer_delay_ms(300U);
+        axk_board_delay_ms(300U);
         (void)GLB_SW_System_Reset();
         return 1;
     }
@@ -297,7 +298,7 @@ int axk_ota_meta_begin_transfer(uint32_t img_len, uint32_t img_crc)
     axk_ota_meta_t m;
 
     /* 传输开始前整体擦一次，后续进度只追加写，不在传输中擦除 */
-    (void)bflb_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR);
+    (void)axk_board_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR);
     (void)memset(&m, 0, sizeof(m));
     m.state = (uint16_t)AXK_OTA_STATE_IDLE;
     m.img_len = img_len;
@@ -345,7 +346,7 @@ int axk_ota_meta_confirm(void)
 
 int axk_ota_meta_clear(void)
 {
-    return (bflb_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR) == 0) ? 0 : -1;
+    return (axk_board_flash_erase(AXK_OTA_META_ADDR, AXK_OTA_META_SECTOR) == 0) ? 0 : -1;
 }
 
 int axk_ota_meta_set_test_fail(uint8_t on)
@@ -367,7 +368,7 @@ bool axk_ota_meta_test_fail_armed(void)
 
 void axk_ota_meta_reboot(void)
 {
-    bflb_mtimer_delay_ms(200U);
+    axk_board_delay_ms(200U);
     (void)GLB_SW_System_Reset();
 }
 

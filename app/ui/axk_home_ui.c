@@ -14,6 +14,7 @@
  * 6 路卡片显示 3 s 平均电流（整 mA），详情弹层显示瞬时/最大/最小电流与 DDCP tools/list 元数据。
  */
 #include "lvgl.h"
+#include "aipi_os_io.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -331,6 +332,9 @@ static bool axk_home_click_is_tap(lv_event_t *e)
     return false;
 }
 
+/**
+ * @brief 模态遮罩点击：关掉 WiFi 信息弹窗（回调时清 s_wifi_modal）
+ */
 static void axk_home_modal_close(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -346,6 +350,9 @@ static void axk_home_modal_close(lv_event_t *e)
     }
 }
 
+/**
+ * @brief 吞掉面板内点击（防穿透到遮罩）
+ */
 static void axk_home_swallow(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -742,6 +749,9 @@ static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t 
 static void axk_home_wfg_open(void);
 static int32_t axk_home_wfg_portal_start(void);
 
+/**
+ * @brief WiFi 弹窗「切换网络/配置WiFi」：关弹窗并进入配网引导 G1
+ */
 static void axk_home_wifi_switch_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -1052,8 +1062,6 @@ static void axk_home_wfg_close(void)
     axk_home_wfg_portal_cmd(AXK_WFG_PCMD_STOP);   /* A7：停门户交给 worker（不堵 LVGL） */
 }
 
-extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
-
 /**
  * @brief 用 G1 相同的 SSID 启动配网门户（wfg_open / G1「重试」共用）
  *
@@ -1062,12 +1070,9 @@ extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
 static int32_t axk_home_wfg_portal_start(void)
 {
     char ssid[24];
-    uint8_t mac[6];
 
-    if (wifi_mgmr_sta_mac_get(mac) == 0) {
-        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-%02X%02X", (unsigned)mac[4], (unsigned)mac[5]);
-    } else {
-        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
+    if (axk_wifi_softap_ssid_get(ssid, (uint32_t)sizeof(ssid)) != 0) {
+        return -1;
     }
     return axk_wifi_portal_start(ssid);
 }
@@ -1456,8 +1461,6 @@ static void axk_home_wfg_retry_cb(lv_event_t *e)
     }
 }
 
-extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
-
 /** @brief G1 第一步 · 连接设备热点 */
 static void axk_home_wfg_build_g1(void)
 {
@@ -1473,20 +1476,14 @@ static void axk_home_wfg_build_g1(void)
     lv_obj_t *lbl;
     char ssid[24];
     char item0[96];
-    uint8_t mac[6];
     const char *items[2] = {
         item0,
         "连接后若提示「无互联网」，属正常现象"
     };
     int32_t i;
 
-    /* 热点名 = AiPi-MagicV1- + 设备 MAC 后四位（取 MAC 最后两个字节，大写十六进制） */
-    if (wifi_mgmr_sta_mac_get(mac) == 0) {
-        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-%02X%02X",
-                       (unsigned)mac[4], (unsigned)mac[5]);
-    } else {
-        (void)snprintf(ssid, sizeof(ssid), "AiPi-MagicV1-xxxx");
-    }
+    /* 热点名 = AiPi-MagicV1- + 设备 MAC 后四位（由 wifi 模块统一生成，UI 不直调 SDK） */
+    (void)axk_wifi_softap_ssid_get(ssid, (uint32_t)sizeof(ssid));
     (void)snprintf(item0, sizeof(item0), "打开手机 Wi-Fi，找到并连接 #6CB1FF %s#", ssid);
 
     axk_home_wfg_header(panel, "1 / 2", false);
@@ -1843,6 +1840,9 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
     s_wfg_seen_ms = 0U;
 }
 
+/**
+ * @brief 顶栏 WiFi 胶囊点击：打开 WiFi 信息弹窗
+ */
 static void axk_home_wifi_click_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -1852,6 +1852,9 @@ static void axk_home_wifi_click_cb(lv_event_t *e)
     axk_home_wifi_modal_open();
 }
 
+/**
+ * @brief 通道详情弹层「关闭」按钮：删弹层并清句柄
+ */
 static void axk_home_card_modal_close(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -2054,7 +2057,7 @@ static void axk_home_card_modal_open(uint32_t idx)
 
     agebuf[0] = '\0';
     if (ready != 0U) {
-        uint32_t now = bflb_mtimer_get_time_ms();
+        uint32_t now = axk_board_time_ms();
         uint32_t age = (now > slot->updated_ms) ? ((now - slot->updated_ms) / 1000U) : 0U;
 
         (void)snprintf(agebuf, sizeof(agebuf), "%u 秒前更新", (unsigned)age);
@@ -2127,6 +2130,9 @@ static void axk_home_card_modal_open(uint32_t idx)
              (unsigned)slot->working_current, cur);
 }
 
+/**
+ * @brief 主页通道卡片点击：进入对应通道详情弹层
+ */
 static void axk_home_card_click_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -2252,6 +2258,9 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
     }
 }
 
+/**
+ * @brief 主页背景装饰层（渐变/光晕等非交互装饰）
+ */
 static void axk_home_decor_create(lv_obj_t *s)
 {
     lv_obj_t *d = lv_obj_create(s);
@@ -2526,6 +2535,9 @@ static int axk_home_weekday(int32_t y, int32_t m, int32_t d)
     return (int)((y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7);
 }
 
+/**
+ * @brief 把 RTC 时间刷到主页时钟/日期/星期（每秒调用）
+ */
 static void axk_home_update_time(const axk_rtc_time_t *tm)
 {
     char buf[48];
@@ -2837,6 +2849,9 @@ static lv_obj_t *axk_home_cc_line(lv_obj_t *parent, const lv_point_precise_t *pt
     return l;
 }
 
+/**
+ * @brief 控制中心磁贴图标容器（20x20，透明）
+ */
 static lv_obj_t *axk_home_cc_iconbox(lv_obj_t *parent)
 {
     lv_obj_t *b = lv_obj_create(parent);
@@ -2959,6 +2974,9 @@ static void axk_home_cc_pwr_task(void *arg)
     }
 }
 
+/**
+ * @brief 控制中心开关回调（点击切换对应磁贴开关）
+ */
 static void axk_home_cc_sw_cb(lv_event_t *e)
 {
     uintptr_t i;
@@ -2999,6 +3017,9 @@ static void axk_home_cc_sw_cb(lv_event_t *e)
     (void)xTaskNotifyGive(s_cc_pwr_task_h);
 }
 
+/**
+ * @brief 控制中心遮罩点击：收起控制中心
+ */
 static void axk_home_cc_close_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -3007,6 +3028,9 @@ static void axk_home_cc_close_cb(lv_event_t *e)
     axk_home_cc_close();
 }
 
+/**
+ * @brief 构建控制中心（下拉面板）控件树，挂到主页屏幕
+ */
 static void axk_home_cc_create(lv_obj_t *s)
 {
     static const char *const tnames[3] = {"WiFi", "时间", "灯条"};
@@ -3731,7 +3755,7 @@ static void axk_home_rgb_apply_now(void)
     uint32_t br = (uint32_t)s_rgb_bright;
 
     s_rgb_apply_pending = 0U;
-    s_rgb_last_apply_ms = bflb_mtimer_get_time_ms();
+    s_rgb_last_apply_ms = axk_board_time_ms();
     if ((s_rgb == NULL) || (s_cc_led_on == 0U)) {
         return;
     }
@@ -3747,7 +3771,7 @@ static void axk_home_rgb_apply_now(void)
 /** @brief 拖动中限频写灯：最多每 30ms 发一帧（松手时补发最后一帧） */
 static void axk_home_rgb_apply_throttled(void)
 {
-    uint32_t now = bflb_mtimer_get_time_ms();
+    uint32_t now = axk_board_time_ms();
 
     s_rgb_apply_pending = 1U;
     if ((uint32_t)(now - s_rgb_last_apply_ms) >= 30U) {
@@ -4342,13 +4366,13 @@ extern const lv_image_dsc_t axk_set_icon_check14;
 extern const lv_image_dsc_t axk_set_icon_warn;
 extern const lv_image_dsc_t axk_set_icon_warnsm;
 extern const lv_image_dsc_t axk_set_icon_logo;
-extern int wifi_mgmr_sta_mac_get(uint8_t mac[6]);
-
-/* 系统更新的「最新版本」清单（暂无在线更新后端：用内置清单；接入真实服务时替换本段） */
-#define AXK_SET_REL_VERSION   "v1.5.0"
-#define AXK_SET_REL_SIZE      "12.4 MB"
-#define AXK_SET_REL_DATE      "2026-12-20"
-/** @brief 显示用的当前版本（"v" + axk_sys_version()） */
+/* 系统更新的「最新版本」清单：占位演示数据（无在线更新后端），不要当真实发布信息。
+ * TODO(update-backend): 接入真实 OTA 服务后，这里的 v1.5.0 / 12.4 MB / 日期与下面的假进度
+ * 都应改为从服务端查询/下载进度驱动；当前行为是既定 UI 演示稿（确认无后端，行为暂不改）。 */
+#define AXK_SET_REL_VERSION   "v1.5.0"      /* TODO(update-backend): 演示占位，非真实最新版 */
+#define AXK_SET_REL_SIZE      "12.4 MB"     /* TODO(update-backend): 演示占位 */
+#define AXK_SET_REL_DATE      "2026-12-20"  /* TODO(update-backend): 演示占位 */
+/** @brief 显示用的当前版本（写死的演示版本串；不是 axk_sys_version() 的运行时值） */
 #define AXK_SET_CUR_VER       "v0.1.0-dev"
 /** @brief U1 检查时长 / U4 下载演示时长（ms） */
 #define AXK_SET_UP_CHECK_MS   1800U
@@ -4523,6 +4547,9 @@ static void axk_set_refresh_all(void)
 /* ---------------- ST1 设置主页 ---------------- */
 static uint8_t s_set_rot_on;
 
+/**
+ * @brief 设置主页 4 个条目点击：0 系统信息 / 1 屏幕旋转开关 / 2 休眠设置 / 3 关于
+ */
 static void axk_set_item_cb(lv_event_t *e)
 {
     uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
@@ -4556,6 +4583,9 @@ static void axk_set_item_cb(lv_event_t *e)
     }
 }
 
+/**
+ * @brief 同步屏幕旋转开关的视觉（s_set_sw_rot 非空时重画）
+ */
 static void axk_set_sw_rot_set(uint8_t on)
 {
     s_set_rot_on = (on != 0U) ? 1U : 0U;
@@ -4564,6 +4594,9 @@ static void axk_set_sw_rot_set(uint8_t on)
     }
 }
 
+/**
+ * @brief 创建 ST1 设置主页（4 个条目：系统信息/屏幕旋转/休眠设置/关于 AiPi）
+ */
 static void axk_set_page_main_create(lv_obj_t *pg)
 {
     static const char *const names[4] = {"系统信息", "屏幕旋转", "休眠设置", "关于 AiPi"};
@@ -4632,6 +4665,9 @@ static void axk_set_info_row(lv_obj_t *card, int32_t slot, const char *key, int3
     }
 }
 
+/**
+ * @brief 创建 ST2 系统信息页（设备/网络 8 行，每秒刷新）
+ */
 static void axk_set_page_info_create(lv_obj_t *pg)
 {
     lv_obj_t *sc;
@@ -4708,6 +4744,9 @@ static void axk_set_sl_refresh(void)
     }
 }
 
+/**
+ * @brief 休眠档位行点击：更新 s_sl_sel、重算 backlight 超时并落盘
+ */
 static void axk_set_sl_cb(lv_event_t *e)
 {
     uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
@@ -4727,6 +4766,9 @@ static void axk_set_sl_cb(lv_event_t *e)
     }
 }
 
+/**
+ * @brief 同步「休眠时关闭氛围灯」开关的视觉
+ */
 static void axk_set_sled_refresh(void)
 {
     if (s_set_sw_sled != NULL) {
@@ -4734,6 +4776,9 @@ static void axk_set_sled_refresh(void)
     }
 }
 
+/**
+ * @brief 「休眠时关闭氛围灯」整行点击：翻转开关并落盘
+ */
 static void axk_set_sled_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -4743,6 +4788,9 @@ static void axk_set_sled_cb(lv_event_t *e)
     axk_settings_persist();
 }
 
+/**
+ * @brief 设「休眠时关闭氛围灯」状态：更新开关视觉 + backlight LED 策略 + 日志
+ */
 static void axk_set_sled_set(uint8_t on)
 {
     s_set_sled_on = (on != 0U) ? 1U : 0U;
@@ -4751,6 +4799,9 @@ static void axk_set_sled_set(uint8_t on)
     AXK_LOGI("[ui] set sleep-led-off -> %s", (s_set_sled_on != 0U) ? "on" : "off");
 }
 
+/**
+ * @brief 把休眠档位 select 应用为 s_sl_sel 并刷新 ST4 单选高亮
+ */
 static void axk_set_sleep_apply(uint8_t sel)
 {
     if (sel >= 5U) {
@@ -4809,6 +4860,9 @@ void axk_home_settings_restore(void)
              (unsigned)s_sl_sel, (unsigned)s_set_sled_on, (unsigned)rot);
 }
 
+/**
+ * @brief 创建 ST4 休眠设置页（5 档休眠单选 + 休眠关灯开关）
+ */
 static void axk_set_page_sleep_create(lv_obj_t *pg)
 {
     lv_obj_t *list;
@@ -4865,6 +4919,9 @@ static void axk_set_check_update_cb(lv_event_t *e)
     axk_set_update_enter();
 }
 
+/**
+ * @brief 刷新关于页的版本号文字（ST1 右侧值与 ST3/关于卡片）
+ */
 static void axk_set_refresh_about(void)
 {
     if (s_set_about_val != NULL) {
@@ -4897,6 +4954,9 @@ static void axk_set_about_row(lv_obj_t *card, int32_t i, const char *key, const 
     }
 }
 
+/**
+ * @brief 创建 ST3 关于 AiPi 页（版本/协议/官网/检查更新按钮）
+ */
 static void axk_set_page_about_create(lv_obj_t *pg)
 {
     lv_obj_t *card;
@@ -5166,6 +5226,9 @@ static void axk_set_upd_page_build(uint8_t idx)
     axk_home_gesture_bubble(u);
 }
 
+/**
+ * @brief 更新假进度条：按 pct 设填充宽度/百分比文字/整卡缩放等
+ */
 static void axk_set_upd_progress_set(uint32_t pct)
 {
     char buf[48];
@@ -5189,6 +5252,9 @@ static void axk_set_upd_progress_set(uint32_t pct)
     }
 }
 
+/**
+ * @brief 系统更新视图切到第 idx 页（U1 检查/U2 最新/U3 进度/U4 迁移/U5 失败 等）
+ */
 static void axk_set_upd_show(uint8_t idx)
 {
     uint8_t i;
@@ -5233,6 +5299,9 @@ static void axk_set_upd_show(uint8_t idx)
     }
 }
 
+/**
+ * @brief 系统更新页 100ms 定时器：推进假进度/状态机（纯演示，无后端）
+ */
 static void axk_set_upd_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -5274,11 +5343,17 @@ static void axk_set_upd_timer_cb(lv_timer_t *t)
 static lv_obj_t *s_upd_zoom_img;
 static lv_draw_buf_t *s_upd_zoom_snap;
 
+/**
+ * @brief 更新视图缩放动画执行回调（lv_anim exec）
+ */
 static void axk_set_upd_scale_exec(void *var, int32_t v)
 {
     lv_image_set_scale((lv_obj_t *)var, (uint32_t)v);
 }
 
+/**
+ * @brief 更新视图缩放动画完成回调：切到目标页/收尾
+ */
 static void axk_set_upd_zoom_done(lv_anim_t *a)
 {
     (void)a;
@@ -5300,6 +5375,9 @@ static void axk_set_upd_zoom_done(lv_anim_t *a)
     AXK_LOGI("[ui] set update zoom-in done");
 }
 
+/**
+ * @brief 进入系统更新流程视图（演示版：先检查→最新→假进度→…）
+ */
 static void axk_set_update_enter(void)
 {
     lv_anim_t a;
@@ -5352,6 +5430,9 @@ static void axk_set_update_enter(void)
     AXK_LOGI("[ui] set update enter (snapshot zoom 100->256, 300ms)");
 }
 
+/**
+ * @brief 退出系统更新视图：停定时器/删缩放对象/回设置页
+ */
 static void axk_set_update_leave(void)
 {
     uint8_t i;
@@ -5385,6 +5466,9 @@ static void axk_set_update_leave(void)
 /* ---------------- ST1..ST4 页面切换与系统信息刷新 ---------------- */
 static const char *const s_set_page_names[AXK_SET_P_NUM] = {"main", "info", "about", "sleep"};
 
+/**
+ * @brief 设置子页左上「返回」：回设置主页（ST1）
+ */
 static void axk_set_back_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -5545,6 +5629,9 @@ static void axk_set_page_ensure(uint8_t p)
     lv_obj_move_foreground(pg);
 }
 
+/**
+ * @brief 切到设置子页 p：按需懒建页面、释放旧页并做进场动画
+ */
 static void axk_set_show_page(uint8_t p)
 {
     uint8_t i;
@@ -5595,6 +5682,9 @@ static void axk_set_show_page(uint8_t p)
     }
 }
 
+/**
+ * @brief 系统信息页某行 value 文本（有变化才 set，避免每秒重绘）
+ */
 static void axk_set_info_set(uint8_t i, const char *txt)
 {
     if (s_info_val[i] == NULL) {
@@ -5608,13 +5698,15 @@ static void axk_set_info_set(uint8_t i, const char *txt)
     lv_label_set_text(s_info_val[i], txt);
 }
 
+/**
+ * @brief 每秒刷新 ST2 系统信息动态值（版本/IP/时长等）
+ */
 static void axk_set_info_refresh(void)
 {
     char ssid[64];
     char ip[24];
     char gw[24];
     char buf[48];
-    uint8_t mac[6] = {0};
     uint32_t sec;
     uint32_t d;
     uint32_t h;
@@ -5637,10 +5729,7 @@ static void axk_set_info_refresh(void)
     gw[0] = '\0';
     axk_wifi_get_netinfo(ip, sizeof(ip), gw, sizeof(gw));
     axk_set_info_set(5U, (ip[0] != '\0') ? ip : "—");
-    if (wifi_mgmr_sta_mac_get(mac) == 0) {
-        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
-                 (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
-                 (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+    if (axk_wifi_sta_mac_str(buf, (uint32_t)sizeof(buf)) == 0) {
         axk_set_info_set(6U, buf);
     } else {
         axk_set_info_set(6U, "—");
@@ -5663,6 +5752,9 @@ static void axk_set_info_refresh(void)
     }
 }
 
+/**
+ * @brief 系统信息 1000ms 定时器：调 axk_set_info_refresh()
+ */
 static void axk_set_info_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -5708,6 +5800,9 @@ static void axk_set_cover_hide(void)
     }
 }
 
+/**
+ * @brief 设置页展开动画完成回调：释放旧页/恢复标志
+ */
 static void axk_set_open_done(lv_anim_t *a)
 {
     (void)a;
@@ -5721,6 +5816,9 @@ static void axk_set_open_done(lv_anim_t *a)
     AXK_LOGI("[ui] set opened");
 }
 
+/**
+ * @brief 设置页折叠动画完成回调：释放页面/清动画状态
+ */
 static void axk_set_close_done(lv_anim_t *a)
 {
     uint8_t i;
@@ -5767,6 +5865,9 @@ static void axk_set_close_done(lv_anim_t *a)
     AXK_LOGI("[ui] set closed (pages released)");
 }
 
+/**
+ * @brief 设置页 Y 位移动画（to=0 展开 / 460 折叠），done 可空
+ */
 static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
 {
     lv_anim_t a;
@@ -5859,6 +5960,9 @@ static void axk_home_set_create(lv_obj_t *s)
     AXK_LOGI("[ui] set ui ready (lazy pages ST1-ST4 + U1-U5)");
 }
 
+/**
+ * @brief 打开控制中心（下拉）：动画把 s_cc 从屏外拉入
+ */
 static void axk_home_cc_open(void)
 {
     if ((s_cc == NULL) || (s_cc_open != 0U) || (s_rgb_open != 0U) || (s_rgb_closing != 0U) ||
@@ -5885,6 +5989,9 @@ static void axk_home_cc_close_exec(void *var, int32_t v)
     lv_obj_set_y((lv_obj_t *)var, v);
 }
 
+/**
+ * @brief 控制中心收起动画完成回调：隐藏并清标志
+ */
 static void axk_home_cc_close_done(lv_anim_t *a)
 {
     (void)a;
@@ -5896,6 +6003,9 @@ static void axk_home_cc_close_done(lv_anim_t *a)
     s_cc_closing = 0U;
 }
 
+/**
+ * @brief 收起控制中心（上滑/点遮罩）：启动收起动画
+ */
 static void axk_home_cc_close(void)
 {
     lv_anim_t a;
@@ -6378,6 +6488,9 @@ static void axk_home_gesture_bubble(lv_obj_t *o)
     }
 }
 
+/**
+ * @brief 主页 1s 刷新定时器：时钟/日期/WiFi 状态/DDCP 遥测/卡片数据
+ */
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
@@ -6650,7 +6763,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         const axk_ch_slot_t *as = axk_ch_ddcp_slot((uint8_t)s_card_modal_idx);
 
         if ((as != NULL) && (as->state == AXK_CH_DDCP_SLOT_READY)) {
-            uint32_t now2 = bflb_mtimer_get_time_ms();
+            uint32_t now2 = axk_board_time_ms();
             uint32_t age2 = (now2 > as->updated_ms) ? ((now2 - as->updated_ms) / 1000U) : 0U;
             char ab[32];
 
@@ -6689,6 +6802,9 @@ void axk_home_led_after_wake(void)
     }
 }
 
+/**
+ * @brief 在 screen(NULL=新屏) 上构建整页主页（V4A/V4B）并返回 screen
+ */
 lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
 {
     lv_obj_t *s = screen;

@@ -12,6 +12,7 @@
  * 测试命令：m5 ...（param/state/slot 操作）、m6 ...（console/logdump 操作与自测）。
  */
 #include <stdbool.h>
+#include "aipi_os_io.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -1102,7 +1103,7 @@ static int cmd_ptshow(int argc, char **argv)
 
     (void)argc;
     (void)argv;
-    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
     active = pt_table_get_active_partition_need_lock(pt);
     if (active == PT_TABLE_ID_INVALID) {
         AXK_LOGI("[pt] invalid table");

@@ -5,6 +5,7 @@
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
+#include "axk_ui_res.h"
 #include "lvgl.h"
 #else
 #include "lvgl/lvgl.h"
@@ -21,7 +22,7 @@
  *----------------*/
 
 /*Store the image of the glyphs*/
-static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
+static AXK_UI_RES_PSRAM uint8_t glyph_bitmap[] = {
     /* U+0031 "1" */
     0x0, 0x19, 0xfc, 0x29, 0xff, 0xfc, 0x8f, 0xff,
     0xfc, 0x69, 0x3c, 0xfc, 0x0, 0xc, 0xfc, 0x0,

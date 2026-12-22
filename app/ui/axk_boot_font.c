@@ -9,6 +9,7 @@
  * Opts: --font /mnt/c/Windows/Fonts/Noto Sans SC Medium (TrueType).otf --size 24 --bpp 4 --format lvgl --symbols 让AI创造不止于软件 --no-compress --lv-font-name axk_boot_font -o /tmp/axk_boot_font_medium.c
  ******************************************************************************/
 
+#include "axk_ui_res.h"
 #include "lvgl.h"
 
 #ifndef AXK_BOOT_FONT
@@ -22,7 +23,7 @@
  *----------------*/
 
 /*Store the image of the glyphs*/
-static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
+static AXK_UI_RES_PSRAM uint8_t glyph_bitmap[] = {
     /* U+0041 "A" */
     0x0, 0x0, 0x4, 0xff, 0xf3, 0x0, 0x0, 0x0,
     0x0, 0x0, 0xaf, 0xff, 0x90, 0x0, 0x0, 0x0,

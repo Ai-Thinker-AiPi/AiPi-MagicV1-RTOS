@@ -2,6 +2,8 @@
 # 项目自有板用 CONFIG_OVERRIDE_* 指向 board/magicv1/config 下的文件）。
 CONFIG_PSRAM=y
 CONFIG_PSRAM_LENGTH=0x1000000
+# 显示资源(.psram_data)也放 PSRAM → AP 的 PSRAM 区域从 SDK 默认 2MB 扩到 4MB（物理 16MB）
+CONFIG_PSRAM_FOR_AP_SIZE=0x400000
 CONFIG_OVERRIDE_BOOT2FILE="board/magicv1/config/boot2_bl618dg_isp_release_v8.2.5.bin"
 CONFIG_OVERRIDE_PTFILE="board/magicv1/config/partition_cfg_8M.toml"
 CONFIG_OVERRIDE_DTSFILE="board/magicv1/config/bl_factory_params_IoTKitA_auto.dts"

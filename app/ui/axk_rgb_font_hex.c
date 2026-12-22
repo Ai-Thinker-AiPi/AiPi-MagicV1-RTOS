@@ -6,6 +6,7 @@
 /* res: tools/rgb_ui/gen_fonts.sh (源字体不入库; 见该脚本头注释) */
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
+#include "axk_ui_res.h"
 #include "lvgl.h"
 #else
 #include "lvgl/lvgl.h"
@@ -22,7 +23,7 @@
  *----------------*/
 
 /*Store the image of the glyphs*/
-static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
+static AXK_UI_RES_PSRAM uint8_t glyph_bitmap[] = {
     /* U+0023 "#" */
     0x0, 0x79, 0xd, 0x40, 0x0, 0xa6, 0xf, 0x10,
     0x2f, 0xff, 0xff, 0xf2, 0x2, 0xf3, 0x8b, 0x20,

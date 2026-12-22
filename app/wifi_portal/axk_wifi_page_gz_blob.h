@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-extern const uint8_t axk_wifi_page_gz[];
+extern uint8_t axk_wifi_page_gz[];    /* 定义在 .psram_data（启动时装入 PSRAM）；使用方按 const 读 */
 extern const uint32_t axk_wifi_page_gz_len;
 
 #endif /* AXK_WIFI_PAGE_GZ_BLOB_H */

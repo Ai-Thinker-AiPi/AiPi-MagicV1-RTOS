@@ -35,3 +35,18 @@
 
 - `defconfig`: `CONFIG_PSRAM=y`、`CONFIG_PSRAM_LENGTH=0x1000000`
 - 链接脚本的 `.psram_noinit`（NOLOAD）用于零 Flash 占用的资源
+
+## 实施记录（2026-12-22，Batch C）
+
+- 37 个字体/图标源文件里的**大块像素数组**（`glyph_bitmap` / `*_map`）已从 const(.rodata) 改到
+  `.psram_data`（宏：`app/ui/axk_ui_res.h` 的 `AXK_UI_RES_PSRAM`；去掉 const，因 PSRAM 段可写）。
+- `.psram_data` 由 boot2 的 mem_copy_sections 在启动早期拷进 PSRAM（与 .data 同机制），之后
+  LVGL 读 glyph_bitmap/image data 都在 PSRAM。`axk_ui_init()` 里有一行装载自检日志
+  `[ui] .psram_data resources loaded (page blob ok, 35043 bytes)`。
+- 已迁：全部字体 `glyph_bitmap`、各图标/logo/glow 像素图、配网页 plain(35043B)+gzip(10892B) blob。
+  **未迁**（考虑性能/体积）：字体 unicode_list/cmap/glyph_dsc 等小元数据（字号查找热路径留在 Flash XIP）；
+  很小的图标（如 sun/moon 已迁，部分 <1KB 的未迁；见 `AXK_UI_RES_PSRAM` 声明处）。
+- 为容纳 ~0.7MB 的 .psram_data，defconfig 增设 `CONFIG_PSRAM_FOR_AP_SIZE=0x400000`
+  （SDK 默认 AP 的 PSRAM 区 2MB → 4MB；物理 PSRAM 16MB）。当前 ram_psram 用 51.6%。
+- 注意：`.psram_data` 仍是 boot2 从 Flash load 区拷入的，**flash 镜像体积并未减少**（只是运行时
+  位于 PSRAM）。要做到零 Flash 占用需走数据分区/media 加载（本轮未做，属后续）。

@@ -5,6 +5,7 @@
  * @date    2026-12-11
  */
 #include <string.h>
+#include <stdio.h>
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -531,6 +532,9 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
     }
 }
 
+/**
+ * @brief 启动 WiFi：入参或读 Flash 凭据 → 注册事件 → 创建 wifi 任务
+ */
 int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *key)
 {
     memset(s_axk_wifi_ssid_24g, 0, sizeof(s_axk_wifi_ssid_24g));
@@ -584,6 +588,9 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
     return 0;
 }
 
+/**
+ * @brief 读取「当前尝试的 SSID」（主页/WiFi 弹窗显示用）
+ */
 int32_t axk_wifi_get_ssid(char *buf, uint32_t len)
 {
     if (buf == NULL || len == 0U) {
@@ -648,6 +655,9 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     return 0;
 }
 
+/**
+ * @brief 取配网流程状态（IDLE/CONNECTING/OBTAINING_IP/OK/FAIL）
+ */
 axk_wifi_prov_state_t axk_wifi_prov_state_get(void)
 {
     return (axk_wifi_prov_state_t)s_axk_wifi_prov_state;
@@ -668,9 +678,24 @@ void axk_wifi_prov_reset(void)
     s_axk_wifi_prov_state = AXK_WIFI_PROV_IDLE;
 }
 
+/**
+ * @brief 配网用：已知信道 → quickconnect，否则普通 connect
+ */
+/** @brief 信道是否合法：2.4G 1..14 或 5G 36..165（0 表示「未知」由调用方另行处理） */
+static bool axk_wifi_channel_valid(uint8_t channel)
+{
+    return ((channel >= 1U) && (channel <= 14U)) || ((channel >= 36U) && (channel <= 165U));
+}
+
 int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel)
 {
-    int32_t ret = axk_wifi_set_credentials(ssid, key);
+    int32_t ret;
+
+    if ((channel != 0U) && !axk_wifi_channel_valid(channel)) {
+        AXK_LOGW("[wifi] prov connect bad channel %u", (unsigned)channel);
+        return -1;
+    }
+    ret = axk_wifi_set_credentials(ssid, key);
 
     if (ret != 0) {
         return ret;
@@ -687,11 +712,15 @@ int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel
     return 0;
 }
 
+/**
+ * @brief 配网用：让 SoftAP 通过 CSA 迁到指定 2.4G 信道
+ */
 int32_t axk_wifi_ap_move_channel(uint8_t channel)
 {
     int ret;
 
-    if (channel == 0U) {
+    if (!axk_wifi_channel_valid(channel)) {
+        AXK_LOGW("[wifi] ap move bad channel %u", (unsigned)channel);
         return -1;
     }
     ret = wifi_mgmr_ap_chan_switch((int)channel, 10U);
@@ -699,6 +728,9 @@ int32_t axk_wifi_ap_move_channel(uint8_t channel)
     return (ret == 0) ? 0 : -1;
 }
 
+/**
+ * @brief 在上次扫描结果里查某 SSID 的信道（互斥保护）
+ */
 int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
 {
     uint32_t i;
@@ -738,6 +770,9 @@ int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
     return found;
 }
 
+/**
+ * @brief 取当前在线 STA 的 SSID（仅在线时有值；离线返回 -1）
+ */
 int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
 {
     char live[33];
@@ -765,6 +800,9 @@ int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
     return -1;
 }
 
+/**
+ * @brief 取 STA netif 的 IPv4 字符串（配网成功页/status 用）
+ */
 int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len)
 {
     struct netif *sta;
@@ -782,6 +820,9 @@ int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len)
     return 0;
 }
 
+/**
+ * @brief 发起一次全信道扫描（门户 /api/wifi/scan），异步
+ */
 int32_t axk_wifi_scan_start(void)
 {
     wifi_mgmr_scan_params_t scan;
@@ -804,11 +845,17 @@ int32_t axk_wifi_scan_start(void)
     return 0;
 }
 
+/**
+ * @brief 扫描是否完成（scan_state==2，结果可读）
+ */
 bool axk_wifi_scan_ready(void)
 {
     return s_axk_wifi_scan_state == 2U;
 }
 
+/**
+ * @brief 消费扫描结果：done→idle，允许下一次扫描
+ */
 void axk_wifi_scan_ack(void)
 {
     if (s_axk_wifi_scan_state == 2U) {
@@ -887,6 +934,9 @@ static uint32_t axk_wifi_scan_results_under_lock(axk_wifi_scan_ap_t *out, uint32
     return cnt;
 }
 
+/**
+ * @brief 把扫描结果压成 [{ssid,rssi,lock}] 并按信号降序（互斥、阻塞）
+ */
 uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
 {
     uint32_t cnt;
@@ -1022,6 +1072,9 @@ void axk_wifi_ap_client_reset(void)
     s_axk_wifi_ap_client = 0U;
 }
 
+/**
+ * @brief 查询当前联网状态（connected/rssi/channel 均可空）
+ */
 void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
 {
     if (connected != NULL) {
@@ -1035,6 +1088,9 @@ void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
     }
 }
 
+/**
+ * @brief 取当前 STA 的 IP/网关字符串（未连接出 "--"）
+ */
 void axk_wifi_get_netinfo(char *ip, uint32_t ip_len, char *gw, uint32_t gw_len)
 {
     struct netif *n;
@@ -1062,16 +1118,25 @@ void axk_wifi_get_netinfo(char *ip, uint32_t ip_len, char *gw, uint32_t gw_len)
     }
 }
 
+/**
+ * @brief 是否正在连接（主页 WiFi 连接中状态用）
+ */
 bool axk_wifi_is_connecting(void)
 {
     return s_axk_wifi_connecting;
 }
 
+/**
+ * @brief 最近一次连接尝试是否失败（主页连接错误态用）
+ */
 bool axk_wifi_has_error(void)
 {
     return s_axk_wifi_error;
 }
 
+/**
+ * @brief 开关 WiFi 省电（DTIM）：进入/退出 PS
+ */
 int32_t axk_wifi_ps_set(bool on)
 {
     int32_t ret;
@@ -1090,16 +1155,25 @@ int32_t axk_wifi_ps_set(bool on)
     return ret;
 }
 
+/**
+ * @brief 查询当前是否省电模式
+ */
 bool axk_wifi_ps_get(void)
 {
     return s_axk_wifi_ps;
 }
 
+/**
+ * @brief 查询 listen_interval（DTIM 等效值）
+ */
 uint8_t axk_wifi_listen_get(void)
 {
     return s_axk_wifi_listen;
 }
 
+/**
+ * @brief 设置 listen_interval（1..100；下次连接生效）
+ */
 int32_t axk_wifi_listen_set(uint8_t interval)
 {
     if ((interval < 1U) || (interval > 100U)) {
@@ -1147,6 +1221,9 @@ void axk_wifi_set_enabled(bool on)
     AXK_LOGI("[wifi] enabled=%d", on ? 1 : 0);
 }
 
+/**
+ * @brief 主动断开并重连（让 listen_interval 等参数立即生效）
+ */
 void axk_wifi_reconnect(void)
 {
     /* 断开并清掉在线标志：后台任务下一轮会用新的 listen_interval/频段重连。
@@ -1162,4 +1239,50 @@ void axk_wifi_reconnect(void)
     s_axk_wifi_ps = false;
     s_axk_wifi_ps_wanted = false;
     AXK_LOGI("[wifi] reconnect requested (listen=%u)", (unsigned)s_axk_wifi_listen);
+}
+
+/**
+ * @brief 生成配网 SoftAP 名：AiPi-MagicV1- + 设备 MAC 后两位（大写 hex）；失败给 xxxx
+ *
+ * @param[out] buf 输出缓冲（≥24 字节）
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 成功；-1 参数错
+ * @note SDK 的 wifi_mgmr_sta_mac_get 调用收口在 wifi.c，UI 不直接调 SDK。
+ */
+int32_t axk_wifi_softap_ssid_get(char *buf, uint32_t len)
+{
+    uint8_t mac[6];
+
+    if ((buf == NULL) || (len < 24U)) {
+        return -1;
+    }
+    if (wifi_mgmr_sta_mac_get(mac) == 0) {
+        (void)snprintf(buf, len, "AiPi-MagicV1-%02X%02X", (unsigned)mac[4], (unsigned)mac[5]);
+    } else {
+        (void)snprintf(buf, len, "AiPi-MagicV1-xxxx");
+    }
+    return 0;
+}
+
+/**
+ * @brief 取 STA MAC 的冒号分隔字符串 "AA:BB:CC:DD:EE:FF"（系统信息页显示）
+ *
+ * @param[out] buf 输出缓冲（≥18 字节）
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 成功；-1 失败
+ */
+int32_t axk_wifi_sta_mac_str(char *buf, uint32_t len)
+{
+    uint8_t mac[6];
+
+    if ((buf == NULL) || (len < 18U)) {
+        return -1;
+    }
+    if (wifi_mgmr_sta_mac_get(mac) != 0) {
+        buf[0] = '\0';
+        return -1;
+    }
+    (void)snprintf(buf, len, "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)mac[0], (unsigned)mac[1],
+                   (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+    return 0;
 }

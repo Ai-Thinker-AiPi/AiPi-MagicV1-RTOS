@@ -6,6 +6,7 @@
 /* res: /tmp/gen_set_fonts.py (字体源: Windows 自带 msyh/msyhbd/bahnschrift, 不入库) */
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
+#include "axk_ui_res.h"
 #include "lvgl.h"
 #else
 #include "lvgl/lvgl.h"
@@ -22,7 +23,7 @@
  *----------------*/
 
 /*Store the image of the glyphs*/
-static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
+static AXK_UI_RES_PSRAM uint8_t glyph_bitmap[] = {
     /* U+002D "-" */
     0x13, 0x33, 0x33, 0x30, 0x8f, 0xff, 0xff, 0xf3,
     0x8f, 0xff, 0xff, 0xf3,

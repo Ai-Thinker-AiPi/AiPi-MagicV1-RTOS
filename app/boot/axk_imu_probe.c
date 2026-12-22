@@ -5,6 +5,7 @@
  * 复用 RTC 已初始化的 I2C1（IO47/46）；先写 CTRL_REG1/4 配 100 Hz、±2g，再读 6 字节输出。
  */
 #include <string.h>
+#include "aipi_os_io.h"
 
 #include "bflb_core.h"
 #include "bflb_i2c.h"
@@ -88,7 +89,7 @@ int axk_imu_probe(void)
         if (axk_imu_read_regs(AXK_IMU_REG_WHO_AM_I, &who, 1U) == 0) {
             break;
         }
-        bflb_mtimer_delay_ms(10U);
+        axk_board_delay_ms(10U);
         who = 0U;
     }
 

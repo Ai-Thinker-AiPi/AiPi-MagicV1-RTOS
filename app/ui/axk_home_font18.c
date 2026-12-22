@@ -5,6 +5,7 @@
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
+#include "axk_ui_res.h"
 #include "lvgl.h"
 #else
 #include "lvgl/lvgl.h"
@@ -21,7 +22,7 @@
  *----------------*/
 
 /*Store the image of the glyphs*/
-static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
+static AXK_UI_RES_PSRAM uint8_t glyph_bitmap[] = {
     /* U+0020 " " */
 
     /* U+0023 "#" */
@@ -6462,7 +6463,7 @@ static const uint8_t glyph_id_ofs_list_0[] = {
     0, 0, 0, 1, 2, 3, 4
 };
 
-static const uint16_t unicode_list_4[] = {
+static AXK_UI_RES_PSRAM uint16_t unicode_list_4[] = {
     0x0, 0x7, 0x1f63, 0x1f64, 0x1f89, 0x1f8a, 0x2663, 0x4d50,
     0x4d59, 0x4d5a, 0x4d5d, 0x4d5e, 0x4d75, 0x4d7a, 0x4d7d, 0x4d8b,
     0x4ddc, 0x4dde, 0x4de4, 0x4e0a, 0x4e46, 0x4e4b, 0x4e6a, 0x4e9d,
@@ -6529,7 +6530,7 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
 
 
 /*Map glyph_ids to kern left classes*/
-static const uint8_t kern_left_class_mapping[] =
+static AXK_UI_RES_PSRAM uint8_t kern_left_class_mapping[] =
 {
     0, 0, 0, 0, 0, 0, 1, 0,
     0, 0, 2, 3, 2, 4, 0, 0,
@@ -6578,7 +6579,7 @@ static const uint8_t kern_left_class_mapping[] =
 };
 
 /*Map glyph_ids to kern right classes*/
-static const uint8_t kern_right_class_mapping[] =
+static AXK_UI_RES_PSRAM uint8_t kern_right_class_mapping[] =
 {
     0, 0, 0, 0, 0, 0, 0, 1,
     2, 0, 3, 4, 5, 6, 0, 0,

@@ -142,6 +142,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/lcd/axk_lcd_rotate.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/service/axk_app_service.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_core_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_crc32.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/uart/axk_ch9438.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/led/axk_ws2812.c

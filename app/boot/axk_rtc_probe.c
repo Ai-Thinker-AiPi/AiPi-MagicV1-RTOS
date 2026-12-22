@@ -5,6 +5,7 @@
  * 依据：EasyEDA 网表（2026-12-09）。注意 I2C 引脚必须带 GPIO_ALTERNATE。
  */
 #include <string.h>
+#include "aipi_os_io.h"
 
 #include "bflb_core.h"
 #include "bflb_gpio.h"
@@ -78,7 +79,7 @@ static int axk_rtc_init(void)
                    GPIO_FUNC_I2C1 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_1);
     bflb_i2c_init(s_axk_rtc_i2c, AXK_I2C1_FREQ_HZ);
     /* 总线刚初始化时第一笔传输常失败（外设/上拉尚未稳定），给一点建立时间 */
-    bflb_mtimer_delay_ms(5U);
+    axk_board_delay_ms(5U);
     s_axk_rtc_inited = 1U;
     return 0;
 }
@@ -217,7 +218,7 @@ int axk_rtc_probe(void)
             }
             break;
         }
-        bflb_mtimer_delay_ms(50U);
+        axk_board_delay_ms(50U);
     }
 
     if (!ok) {

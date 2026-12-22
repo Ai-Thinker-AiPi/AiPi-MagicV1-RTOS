@@ -9,6 +9,7 @@
  *       本模块的 API 从 LVGL 任务调用，lwip 核心操作都套 LOCK_TCPIP_CORE()/UNLOCK_TCPIP_CORE()。
  */
 #include <stdio.h>
+#include "aipi_os_io.h"
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -24,6 +25,7 @@
 
 #include "axk/common/axk_log.h"
 #include "axk_wifi_portal.h"
+#include "axk_crc32.h"
 #include "axk_wifi.h"
 #include "axk_wifi_page_blob.h"
 #include "axk_wifi_page_gz_blob.h"
@@ -64,7 +66,7 @@ typedef struct {
     uint32_t rsvd;
 } axk_wfp_hdr_t;
 
-/** @brief 一条 HTTP 连接的状态（槽位固定 4 个，不动态分配） */
+/** @brief 一条 HTTP 连接的状态（AXK_WFP_MAX_CONN=8 个固定槽位，不动态分配） */
 typedef struct {
     struct tcp_pcb *pcb;
     uint16_t len;
@@ -83,30 +85,33 @@ typedef struct {
     uint32_t send_ms;          /* 最近一次有发送进度/开始发送的时刻（sending 超时回收用） */
 } axk_wfp_conn_t;
 
-static uint8_t s_wfp_started;
-static uint8_t s_wfp_ap_open = 1U;   /* 当前 SoftAP 是否开放（无密码）；G1 副标签按实际取 */
-static char s_wfp_ssid[33];
-static struct tcp_pcb *s_wfp_http_pcb;
-static struct udp_pcb *s_wfp_dns_pcb;
-static axk_wfp_conn_t s_wfp_conns[AXK_WFP_MAX_CONN];
-static uint32_t s_wfp_req_n;
-static uint32_t s_wfp_redir_n;
-static uint32_t s_wfp_dns_n;
-static volatile uint8_t s_wfp_client_seen;   /* 是否已有客户端来请求（DNS/TCP）→ G1 自动跳 G2 */
-static volatile uint8_t s_wfp_page_opened;   /* 已把配网页 200 回给手机 → G2 进 G3「配网中」 */
-static volatile uint8_t s_wfp_submit_seen;   /* 已收到 POST /api/wifi */
-static volatile uint8_t s_wfp_result_delivered; /* 手机已取到 status=ok（UI 稍后再关 AP） */
-static volatile uint8_t s_wfp_scan_wanted;   /* /api/wifi/scan 已请求 → 下个 poll 发起扫描 */
-static volatile uint8_t s_wfp_submit_pending;/* 收到 POST /api/wifi，等 poll 里切 AP 信道 + 发起连接 */
-static char s_wfp_sub_ssid[33];
-static char s_wfp_sub_key[65];
-static uint8_t s_wfp_sub_channel;
-static uint32_t s_wfp_conn_due;              /* 到点才调 axk_wifi_prov_connect（等 CSA 生效） */
-static uint32_t s_wfp_api_n;
+static uint8_t s_axk_wfp_started;
+static uint8_t s_axk_wfp_ap_open = 1U;   /* 当前 SoftAP 是否开放（无密码）；G1 副标签按实际取 */
+static char s_axk_wfp_ssid[33];
+static struct tcp_pcb *s_axk_wfp_http_pcb;
+static struct udp_pcb *s_axk_wfp_dns_pcb;
+static axk_wfp_conn_t s_axk_wfp_conns[AXK_WFP_MAX_CONN];
+static uint32_t s_axk_wfp_req_n;
+static uint32_t s_axk_wfp_redir_n;
+static uint32_t s_axk_wfp_dns_n;
+static volatile uint8_t s_axk_wfp_client_seen;   /* 是否已有客户端来请求（DNS/TCP）→ G1 自动跳 G2 */
+static volatile uint8_t s_axk_wfp_page_opened;   /* 已把配网页 200 回给手机 → G2 进 G3「配网中」 */
+static volatile uint8_t s_axk_wfp_submit_seen;   /* 已收到 POST /api/wifi */
+static volatile uint8_t s_axk_wfp_result_delivered; /* 手机已取到 status=ok（UI 稍后再关 AP） */
+static volatile uint8_t s_axk_wfp_scan_wanted;   /* /api/wifi/scan 已请求 → 下个 poll 发起扫描 */
+static volatile uint8_t s_axk_wfp_submit_pending;/* 收到 POST /api/wifi，等 poll 里切 AP 信道 + 发起连接 */
+static char s_axk_wfp_sub_ssid[33];
+static char s_axk_wfp_sub_key[65];
+static uint8_t s_axk_wfp_sub_channel;
+static uint32_t s_axk_wfp_conn_due;              /* 到点才调 axk_wifi_prov_connect（等 CSA 生效） */
+static uint32_t s_axk_wfp_api_n;
 /* lwIP 内部 pcb 链表（诊断用；不改变其语义） */
 extern struct tcp_pcb *tcp_active_pcbs;
 extern struct tcp_pcb *tcp_tw_pcbs;
 
+/**
+ * @brief 诊断：打印 lwIP active/tw pcb 数量（与每条 active 的 state/port/prio）
+ */
 static void axk_wfp_pcb_dump(const char *where)
 {
     struct tcp_pcb *p;
@@ -122,41 +127,19 @@ static void axk_wfp_pcb_dump(const char *where)
     }
     AXK_LOGI("[wfp] %s pcb: active=%u tw=%u", where, (unsigned)act, (unsigned)tw);
 }
-static uint32_t s_wfp_slot_full_n;
+static uint32_t s_axk_wfp_slot_full_n;
 /** @brief /api/wifi/scan 应答 JSON 缓冲（PSRAM，无初始化） */
-__attribute__((section(".psram_noinit"), aligned(4))) static char s_wfp_scan_json[2048];
+__attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_wfp_scan_json[2048];
 /** @brief 从 Flash 读出的配网页（HTTP 回包直接从这里分块发） */
-__attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_wfp_page[AXK_WFP_PAGE_MAX];
-static uint32_t s_wfp_page_len;
+__attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_axk_wfp_page[AXK_WFP_PAGE_MAX];
+static uint32_t s_axk_wfp_page_len;
 /** @brief 从 Flash 读出的 gzip 页面（Accept-Encoding: gzip 的客户端发这份，9582B → 约 1/3 大小） */
-__attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_wfp_gz_page[AXK_WFP_GZ_MAX];
-static uint32_t s_wfp_gz_len;
+__attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_axk_wfp_gz_page[AXK_WFP_GZ_MAX];
+static uint32_t s_axk_wfp_gz_len;
+
 
 /**
- * @brief 标准 CRC32（多项式 0xEDB88320），用于校验 Flash 里的配网页是否完整
- *
- * @param[in] p 数据
- * @param[in] n 长度
- * @return uint32_t CRC32
- */
-static uint32_t axk_wfp_crc32(const uint8_t *p, uint32_t n)
-{
-    uint32_t crc = 0xFFFFFFFFU;
-    uint32_t i;
-
-    for (i = 0U; i < n; i++) {
-        uint32_t k;
-
-        crc ^= p[i];
-        for (k = 0U; k < 8U; k++) {
-            crc = (crc >> 1) ^ (0xEDB88320U & (uint32_t)(-(int32_t)(crc & 1U)));
-        }
-    }
-    return crc ^ 0xFFFFFFFFU;
-}
-
-/**
- * @brief 确保配网页已写入 Flash，并把它读入 s_wfp_page（HTTP 回包用）
+ * @brief 确保配网页已写入 Flash，并把它读入 s_axk_wfp_page（HTTP 回包用）
  *
  * @return int32_t 0 成功；-1 失败
  */
@@ -164,24 +147,24 @@ static int32_t axk_wfp_page_ensure(void)
 {
     axk_wfp_hdr_t h;
     uint32_t want_len = axk_wifi_page_blob_len;
-    uint32_t want_crc = axk_wfp_crc32(axk_wifi_page_blob, want_len);
+    uint32_t want_crc = axk_crc32_calc(axk_wifi_page_blob, want_len);
     bool ok = false;
 
     if (want_len == 0U || want_len > AXK_WFP_PAGE_MAX) {
         AXK_LOGE("[wfp] page blob too large: %u", (unsigned)want_len);
         return -1;
     }
-    if (bflb_flash_read(AXK_WFP_FLASH_BASE, (uint8_t *)&h, (uint32_t)sizeof(h)) == 0) {
+    if (axk_board_flash_read(AXK_WFP_FLASH_BASE, (uint8_t *)&h, (uint32_t)sizeof(h)) == 0) {
         if ((h.magic == AXK_WFP_HDR_MAGIC) && (h.len == want_len) && (h.crc32 == want_crc)) {
-            if (bflb_flash_read(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE, s_wfp_page, want_len) == 0) {
-                if (axk_wfp_crc32(s_wfp_page, want_len) == want_crc) {
+            if (axk_board_flash_read(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE, s_axk_wfp_page, want_len) == 0) {
+                if (axk_crc32_calc(s_axk_wfp_page, want_len) == want_crc) {
                     ok = true;
                 }
             }
         }
     }
     if (ok) {
-        s_wfp_page_len = want_len;
+        s_axk_wfp_page_len = want_len;
         AXK_LOGI("[wfp] page from flash: %u bytes @0x%x crc=%08x", (unsigned)want_len,
                  (unsigned)AXK_WFP_FLASH_BASE, (unsigned)want_crc);
         return 0;
@@ -190,12 +173,12 @@ static int32_t axk_wfp_page_ensure(void)
     /* 未写入/校验失败：把编译进固件的页面写入 Flash（擦 4K 对齐的整段 → 写头 → 写页） */
     AXK_LOGI("[wfp] page not in flash -> write %u bytes @0x%x", (unsigned)want_len,
              (unsigned)AXK_WFP_FLASH_BASE);
-    memcpy(s_wfp_page, axk_wifi_page_blob, want_len);
+    memcpy(s_axk_wfp_page, axk_wifi_page_blob, want_len);
     {
         uint32_t total = AXK_WFP_HDR_SIZE + want_len;
         uint32_t erase_len = (total + 4095U) & ~4095U;
 
-        if (bflb_flash_erase(AXK_WFP_FLASH_BASE, erase_len) != 0) {
+        if (axk_board_flash_erase(AXK_WFP_FLASH_BASE, erase_len) != 0) {
             AXK_LOGE("[wfp] flash erase failed (%u bytes)", (unsigned)erase_len);
             return -1;
         }
@@ -204,27 +187,27 @@ static int32_t axk_wfp_page_ensure(void)
     h.len = want_len;
     h.crc32 = want_crc;
     h.rsvd = 0U;
-    if ((bflb_flash_write(AXK_WFP_FLASH_BASE, (const uint8_t *)&h, (uint32_t)sizeof(h)) != 0) ||
-        (bflb_flash_write(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE, s_wfp_page, want_len) != 0)) {
+    if ((axk_board_flash_write(AXK_WFP_FLASH_BASE, (const uint8_t *)&h, (uint32_t)sizeof(h)) != 0) ||
+        (axk_board_flash_write(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE, s_axk_wfp_page, want_len) != 0)) {
         AXK_LOGE("[wfp] flash write failed");
         return -1;
     }
     /* 回读确认：头 + 整页 CRC */
     memset(&h, 0, sizeof(h));
-    (void)bflb_flash_read(AXK_WFP_FLASH_BASE, (uint8_t *)&h, (uint32_t)sizeof(h));
-    (void)bflb_flash_read(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE, s_wfp_page, want_len);
+    (void)axk_board_flash_read(AXK_WFP_FLASH_BASE, (uint8_t *)&h, (uint32_t)sizeof(h));
+    (void)axk_board_flash_read(AXK_WFP_FLASH_BASE + AXK_WFP_HDR_SIZE, s_axk_wfp_page, want_len);
     if ((h.magic != AXK_WFP_HDR_MAGIC) || (h.len != want_len) ||
-        (axk_wfp_crc32(s_wfp_page, want_len) != want_crc)) {
+        (axk_crc32_calc(s_axk_wfp_page, want_len) != want_crc)) {
         AXK_LOGE("[wfp] flash verify failed after write");
         return -1;
     }
-    s_wfp_page_len = want_len;
+    s_axk_wfp_page_len = want_len;
     AXK_LOGI("[wfp] page written to flash ok: %u bytes, crc=%08x", (unsigned)want_len, (unsigned)want_crc);
     return 0;
 }
 
 /**
- * @brief 确保 gzip 配网页（9582B）已写入 Flash 0x30A000，并读入 s_wfp_gz_page
+ * @brief 确保 gzip 配网页（9582B）已写入 Flash 0x30A000，并读入 s_axk_wfp_gz_page
  *
  * @return int32_t 0 成功；-1 失败（失败时仍可只用纯页）
  */
@@ -238,11 +221,11 @@ static int32_t axk_wfp_gz_ensure(void)
     if ((want_len == 0U) || (want_len > AXK_WFP_GZ_MAX)) {
         return -1;
     }
-    want_crc = axk_wfp_crc32(axk_wifi_page_gz, want_len);
-    if (bflb_flash_read(AXK_WFP_GZ_BASE, (uint8_t *)&h, (uint32_t)sizeof(h)) == 0) {
+    want_crc = axk_crc32_calc(axk_wifi_page_gz, want_len);
+    if (axk_board_flash_read(AXK_WFP_GZ_BASE, (uint8_t *)&h, (uint32_t)sizeof(h)) == 0) {
         if ((h.magic == AXK_WFP_GZ_MAGIC) && (h.len == want_len) && (h.crc32 == want_crc)) {
-            if (bflb_flash_read(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_wfp_gz_page, want_len) == 0) {
-                if (axk_wfp_crc32(s_wfp_gz_page, want_len) == want_crc) {
+            if (axk_board_flash_read(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_axk_wfp_gz_page, want_len) == 0) {
+                if (axk_crc32_calc(s_axk_wfp_gz_page, want_len) == want_crc) {
                     ok = true;
                 }
             }
@@ -254,23 +237,23 @@ static int32_t axk_wfp_gz_ensure(void)
 
         AXK_LOGI("[wfp] gz page not in flash -> write %u bytes @0x%x", (unsigned)want_len,
                  (unsigned)AXK_WFP_GZ_BASE);
-        memcpy(s_wfp_gz_page, axk_wifi_page_gz, want_len);
-        if (bflb_flash_erase(AXK_WFP_GZ_BASE, erase_len) != 0) {
+        memcpy(s_axk_wfp_gz_page, axk_wifi_page_gz, want_len);
+        if (axk_board_flash_erase(AXK_WFP_GZ_BASE, erase_len) != 0) {
             return -1;
         }
         h.magic = AXK_WFP_GZ_MAGIC;
         h.len = want_len;
         h.crc32 = want_crc;
         h.rsvd = 0U;
-        if ((bflb_flash_write(AXK_WFP_GZ_BASE, (const uint8_t *)&h, (uint32_t)sizeof(h)) != 0) ||
-            (bflb_flash_write(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_wfp_gz_page, want_len) != 0)) {
+        if ((axk_board_flash_write(AXK_WFP_GZ_BASE, (const uint8_t *)&h, (uint32_t)sizeof(h)) != 0) ||
+            (axk_board_flash_write(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_axk_wfp_gz_page, want_len) != 0)) {
             return -1;
         }
         memset(&h, 0, sizeof(h));
-        (void)bflb_flash_read(AXK_WFP_GZ_BASE, (uint8_t *)&h, (uint32_t)sizeof(h));
-        (void)bflb_flash_read(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_wfp_gz_page, want_len);
+        (void)axk_board_flash_read(AXK_WFP_GZ_BASE, (uint8_t *)&h, (uint32_t)sizeof(h));
+        (void)axk_board_flash_read(AXK_WFP_GZ_BASE + AXK_WFP_HDR_SIZE, s_axk_wfp_gz_page, want_len);
         if ((h.magic != AXK_WFP_GZ_MAGIC) || (h.len != want_len) ||
-            (axk_wfp_crc32(s_wfp_gz_page, want_len) != want_crc)) {
+            (axk_crc32_calc(s_axk_wfp_gz_page, want_len) != want_crc)) {
             return -1;
         }
         AXK_LOGI("[wfp] gz page written to flash ok: %u bytes crc=%08x", (unsigned)want_len,
@@ -278,7 +261,7 @@ static int32_t axk_wfp_gz_ensure(void)
     } else {
         AXK_LOGI("[wfp] gz page from flash: %u bytes @0x%x", (unsigned)want_len, (unsigned)AXK_WFP_GZ_BASE);
     }
-    s_wfp_gz_len = want_len;
+    s_axk_wfp_gz_len = want_len;
     return 0;
 }
 
@@ -292,8 +275,12 @@ static bool axk_wfp_starts_ci(const char *s, const char *lit, uint32_t n)
     for (i = 0U; i < n; i++) {
         char a = s[i];
         char b = lit[i];
-        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
-        if (a != b) return false;
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
     }
     return true;
 }
@@ -333,7 +320,9 @@ static bool axk_wfp_req_accepts_gzip(const char *req, uint16_t n)
             while ((j < n) && (req[j] != '\r') && (req[j] != '\n')) j++;
             e = j;
             for (i = (uint16_t)(i + 16U); i + 4U <= e; i++) {
-                if (axk_wfp_starts_ci(req + i, "gzip", 4U)) return true;
+                if (axk_wfp_starts_ci(req + i, "gzip", 4U)) {
+                    return true;
+                }
             }
             return false;
         }
@@ -398,7 +387,7 @@ static bool axk_wfp_close_or_abort(struct tcp_pcb *p)
     return true;
 }
 
-/** @brief 把 s_wfp_page 的剩余部分按 tcp_sndbuf 分块 tcp_write（ERR_MEM → 等 tcp_sent 再续） */
+/** @brief 把 s_axk_wfp_page 的剩余部分按 tcp_sndbuf 分块 tcp_write（ERR_MEM → 等 tcp_sent 再续） */
 static void axk_wfp_send_body(axk_wfp_conn_t *c)
 {
     struct tcp_pcb *pcb = c->pcb;
@@ -414,8 +403,12 @@ static void axk_wfp_send_body(axk_wfp_conn_t *c)
         if (room == 0U) {
             break;
         }
-        if (n > room) n = room;
-        if (n > 4096U) n = 4096U;
+        if (n > room) {
+            n = room;
+        }
+        if (n > 4096U) {
+            n = 4096U;
+        }
         e = tcp_write(pcb, c->body + c->page_off, (uint16_t)n, TCP_WRITE_FLAG_COPY);
         if (e == ERR_MEM) {
             break;
@@ -425,7 +418,7 @@ static void axk_wfp_send_body(axk_wfp_conn_t *c)
             return;
         }
         c->page_off += n;
-        c->send_ms = (uint32_t)bflb_mtimer_get_time_ms();   /* 有进度：刷新发送超时 */
+        c->send_ms = (uint32_t)axk_board_time_ms();   /* 有进度：刷新发送超时 */
     }
     (void)tcp_output(pcb);
     if (c->page_off >= c->body_len) {
@@ -475,13 +468,13 @@ static err_t axk_wfp_write_all(struct tcp_pcb *pcb, const void *data, uint16_t n
 /** @brief 取并清「配网页已发给手机」事件 */
 bool axk_wifi_portal_page_opened(void)
 {
-    return s_wfp_page_opened != 0U;
+    return s_axk_wfp_page_opened != 0U;
 }
 
 /** @brief 清「配网页已打开」会话标志（回到等待页/手机离开 AP 时调用） */
 void axk_wifi_portal_page_opened_clear(void)
 {
-    s_wfp_page_opened = 0U;
+    s_axk_wfp_page_opened = 0U;
 }
 
 /**
@@ -494,10 +487,10 @@ void axk_wifi_portal_page_opened_clear(void)
  */
 void axk_wifi_portal_session_reset(void)
 {
-    s_wfp_client_seen = 0U;
-    s_wfp_page_opened = 0U;
-    s_wfp_submit_seen = 0U;
-    s_wfp_result_delivered = 0U;
+    s_axk_wfp_client_seen = 0U;
+    s_axk_wfp_page_opened = 0U;
+    s_axk_wfp_submit_seen = 0U;
+    s_axk_wfp_result_delivered = 0U;
 }
 
 /**
@@ -509,28 +502,28 @@ void axk_wifi_portal_session_reset(void)
  */
 bool axk_wifi_portal_pending_submit_flush(void)
 {
-    if ((s_wfp_submit_pending == 0U) && (s_wfp_conn_due == 0U)) {
+    if ((s_axk_wfp_submit_pending == 0U) && (s_axk_wfp_conn_due == 0U)) {
         return false;
     }
-    s_wfp_submit_pending = 0U;
-    s_wfp_conn_due = 0U;
+    s_axk_wfp_submit_pending = 0U;
+    s_axk_wfp_conn_due = 0U;
     (void)axk_wifi_set_enabled(true);
-    (void)axk_wifi_prov_connect(s_wfp_sub_ssid, s_wfp_sub_key, s_wfp_sub_channel);
-    AXK_LOGI("[wfp] pending submit flushed: \"%s\" (ch=%u)", s_wfp_sub_ssid,
-             (unsigned)s_wfp_sub_channel);
+    (void)axk_wifi_prov_connect(s_axk_wfp_sub_ssid, s_axk_wfp_sub_key, s_axk_wfp_sub_channel);
+    AXK_LOGI("[wfp] pending submit flushed: \"%s\" (ch=%u)", s_axk_wfp_sub_ssid,
+             (unsigned)s_axk_wfp_sub_channel);
     return true;
 }
 
 /** @brief 是否已收到手机提交的 WiFi 凭据 */
 bool axk_wifi_portal_submit_seen(void)
 {
-    return s_wfp_submit_seen != 0U;
+    return s_axk_wfp_submit_seen != 0U;
 }
 
 /** @brief 手机是否已取到配网成功结果 */
 bool axk_wifi_portal_result_delivered(void)
 {
-    return s_wfp_result_delivered != 0U;
+    return s_axk_wfp_result_delivered != 0U;
 }
 
 /** @brief 把页面请求头里的 Content-Length 解析出来（没有就是 0） */
@@ -546,7 +539,9 @@ static uint16_t axk_wfp_req_content_length(const char *req, uint16_t n)
             while ((j < n) && (req[j] == ' ' || req[j] == '\t')) j++;
             while ((j < n) && (req[j] >= '0') && (req[j] <= '9')) {
                 v = v * 10U + (uint32_t)(req[j] - '0');
-                if (v > 4096U) return 4096U;
+                if (v > 4096U) {
+                    return 4096U;
+                }
                 j++;
             }
             return (uint16_t)v;
@@ -620,7 +615,7 @@ static void axk_wfp_send_json(axk_wfp_conn_t *c, int code, const char *body)
                  "Cache-Control: no-store\r\n"
                  "Connection: close\r\n"
                  "\r\n", st, (unsigned)blen);
-    s_wfp_api_n++;
+    s_axk_wfp_api_n++;
     if ((n <= 0) || ((uint32_t)n >= sizeof(hdr)) ||
         (tcp_write(c->pcb, hdr, (uint16_t)n, TCP_WRITE_FLAG_COPY) != ERR_OK) ||
         (tcp_write(c->pcb, body, blen, TCP_WRITE_FLAG_COPY) != ERR_OK) ||
@@ -686,10 +681,15 @@ static int axk_wfp_json_get_str(const char *body, const char *key, char *out, ui
             if (*p == '\0') {
                 return AXK_WFP_JSON_INVALID;
             }
-            if (*p == 'n') ch = '\n';
-            else if (*p == 't') ch = '\t';
-            else if (*p == 'r') ch = '\r';
-            else ch = *p;
+            if (*p == 'n') {
+                ch = '\n';
+            } else if (*p == 't') {
+                ch = '\t';
+            } else if (*p == 'r') {
+                ch = '\r';
+            } else {
+                ch = *p;
+            }
             p++;
         } else {
             ch = *p++;
@@ -769,20 +769,26 @@ static uint32_t axk_wfp_build_scan_json(char *buf, uint32_t sz, bool *ok)
         return 0U;
     }
     w = snprintf(buf, sz, "[");
-    if (w < 0) return 0U;
+    if (w < 0) {
+        return 0U;
+    }
     off = (uint32_t)w;
     for (i = 0U; i < n; i++) {
         char esc[128];
         int sig;
         uint32_t room;
 
-        if (off + 8U >= sz) break;
+        if (off + 8U >= sz) {
+            break;
+        }
         (void)axk_wfp_json_escape(esc, sizeof(esc), aps[i].ssid);
         sig = (aps[i].rssi >= -60) ? 3 : ((aps[i].rssi >= -72) ? 2 : 1);
         room = sz - off;
         w = snprintf(buf + off, room, "%s{\"ssid\":\"%s\",\"signal\":%d,\"lock\":%s}",
                      (i == 0U) ? "" : ",", esc, sig, aps[i].lock ? "true" : "false");
-        if ((w < 0) || ((uint32_t)w >= room)) break;
+        if ((w < 0) || ((uint32_t)w >= room)) {
+            break;
+        }
         off += (uint32_t)w;
     }
     if (off + 2U < sz) {
@@ -800,7 +806,7 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
 
         axk_wfp_build_status_json(j, (uint32_t)sizeof(j));
         if (axk_wifi_prov_state_get() == AXK_WIFI_PROV_OK) {
-            s_wfp_result_delivered = 1U;
+            s_axk_wfp_result_delivered = 1U;
         }
         axk_wfp_send_json(c, 200, j);
         return;
@@ -811,7 +817,7 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
          * 的 axk_wifi_portal_poll() 发起。
          * 扫频会短暂切信道（AP 客户端可能掉线重连），所以立即回 pending，页面拿
          * /api/wifi/scan/result 轮询结果 —— 不依赖这条 TCP 连接活到扫描结束。 */
-        s_wfp_scan_wanted = 1U;
+        s_axk_wfp_scan_wanted = 1U;
         AXK_LOGI("[wfp] api scan requested");
         axk_wfp_send_json(c, 200, "{\"pending\":true}");
         return;
@@ -820,14 +826,14 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
         if (axk_wifi_scan_ready()) {
             bool got = false;
 
-            (void)axk_wfp_build_scan_json(s_wfp_scan_json, (uint32_t)sizeof(s_wfp_scan_json), &got);
+            (void)axk_wfp_build_scan_json(s_axk_wfp_scan_json, (uint32_t)sizeof(s_axk_wfp_scan_json), &got);
             if (!got) {
                 /* A13：tcpip 回调里不阻塞等锁（LVGL 可能正拿着 mutex 查信道）→ 回 pending，
                  * 不 ack，页面 500ms 后重试即可 */
                 axk_wfp_send_json(c, 200, "{\"pending\":true}");
                 return;
             }
-            axk_wfp_send_json(c, 200, s_wfp_scan_json);
+            axk_wfp_send_json(c, 200, s_axk_wfp_scan_json);
             /* 本份结果已交给页面 → 消费掉，下一次「刷新」才会重新发起扫描而不是拿旧结果 */
             axk_wifi_scan_ack();
         } else {
@@ -878,15 +884,15 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
         }
         /* 不在 tcpip 回调里调 AP 信道迁移/STA 连接：记录请求，交给 axk_wifi_portal_poll()
          * （LVGL 任务）切 AP 信道（CSA）→ 等生效 → 用已知信道 quickconnect。 */
-        (void)strncpy(s_wfp_sub_ssid, ssid, sizeof(s_wfp_sub_ssid) - 1U);
-        s_wfp_sub_ssid[sizeof(s_wfp_sub_ssid) - 1U] = '\0';
-        memset(s_wfp_sub_key, 0, sizeof(s_wfp_sub_key));
+        (void)strncpy(s_axk_wfp_sub_ssid, ssid, sizeof(s_axk_wfp_sub_ssid) - 1U);
+        s_axk_wfp_sub_ssid[sizeof(s_axk_wfp_sub_ssid) - 1U] = '\0';
+        memset(s_axk_wfp_sub_key, 0, sizeof(s_axk_wfp_sub_key));
         if (has_pwd) {
-            (void)strncpy(s_wfp_sub_key, pwd, sizeof(s_wfp_sub_key) - 1U);
+            (void)strncpy(s_axk_wfp_sub_key, pwd, sizeof(s_axk_wfp_sub_key) - 1U);
         }
-        s_wfp_sub_channel = 0U;
-        s_wfp_submit_pending = 1U;
-        s_wfp_submit_seen = 1U;
+        s_axk_wfp_sub_channel = 0U;
+        s_axk_wfp_submit_pending = 1U;
+        s_axk_wfp_submit_seen = 1U;
         AXK_LOGI("[wfp] api submit ssid=\"%s\" pwd_len=%u", ssid, (unsigned)strlen(pwd));
         axk_wfp_send_json(c, 200, "{\"ok\":true}");
         return;
@@ -922,10 +928,10 @@ void axk_wifi_portal_poll(void)
 {
     uint32_t now;
 
-    if (s_wfp_started == 0U) {
+    if (s_axk_wfp_started == 0U) {
         return;
     }
-    now = (uint32_t)bflb_mtimer_get_time_ms();
+    now = (uint32_t)axk_board_time_ms();
     {
         /* 回收「连上来但不发请求 / 头没收完」的僵尸连接：浏览器会开 speculative 连接，
          * 4 个槽被占满后新请求（含 /api/wifi/status）会被 abort → 页面就一直卡住。 */
@@ -933,7 +939,7 @@ void axk_wifi_portal_poll(void)
         uint32_t i;
 
         for (i = 0U; i < AXK_WFP_MAX_CONN; i++) {
-            if (axk_wfp_conn_is_stale(&s_wfp_conns[i], now)) {
+            if (axk_wfp_conn_is_stale(&s_axk_wfp_conns[i], now)) {
                 stale = true;
                 break;
             }
@@ -941,7 +947,7 @@ void axk_wifi_portal_poll(void)
         if (stale) {
             LOCK_TCPIP_CORE();
             for (i = 0U; i < AXK_WFP_MAX_CONN; i++) {
-                axk_wfp_conn_t *c = &s_wfp_conns[i];
+                axk_wfp_conn_t *c = &s_axk_wfp_conns[i];
 
                 if (axk_wfp_conn_is_stale(c, now)) {
                     AXK_LOGW("[wfp] stale conn abort age=%u hdr_end=%u sending=%u",
@@ -953,39 +959,39 @@ void axk_wifi_portal_poll(void)
             UNLOCK_TCPIP_CORE();
         }
     }
-    if (s_wfp_scan_wanted != 0U) {
-        s_wfp_scan_wanted = 0U;
+    if (s_axk_wfp_scan_wanted != 0U) {
+        s_axk_wfp_scan_wanted = 0U;
         (void)axk_wifi_scan_start();     /* LVGL 任务上下文，不能从 lwIP 回调里调 */
     }
-    if (s_wfp_submit_pending != 0U) {
+    if (s_axk_wfp_submit_pending != 0U) {
         uint8_t ch = 0U;
         uint8_t cur = 0U;
         bool moved = false;
 
-        s_wfp_submit_pending = 0U;
-        s_wfp_sub_channel = 0U;
-        if (axk_wifi_scan_channel_for_ssid(s_wfp_sub_ssid, &ch) == 0) {
-            s_wfp_sub_channel = ch;
+        s_axk_wfp_submit_pending = 0U;
+        s_axk_wfp_sub_channel = 0U;
+        if (axk_wifi_scan_channel_for_ssid(s_axk_wfp_sub_ssid, &ch) == 0) {
+            s_axk_wfp_sub_channel = ch;
             if ((wifi_mgmr_ap_channel_get(&cur) == 0) && (cur != ch) && (ch <= 14U)) {
                 /* STA 要连的信道和 SoftAP 不同 → 先用 CSA 把 AP 一起挪过去（不踢手机） */
                 if (axk_wifi_ap_move_channel(ch) == 0) {
                     moved = true;
-                    now = (uint32_t)bflb_mtimer_get_time_ms();
-                    s_wfp_conn_due = now + 1400U;
+                    now = (uint32_t)axk_board_time_ms();
+                    s_axk_wfp_conn_due = now + 1400U;
                 }
             }
             AXK_LOGI("[wfp] submit ssid=\"%s\" target ch=%u ap ch=%u moved=%d",
-                     s_wfp_sub_ssid, (unsigned)ch, (unsigned)cur, (int)moved);
+                     s_axk_wfp_sub_ssid, (unsigned)ch, (unsigned)cur, (int)moved);
         }
         if (!moved) {
-            s_wfp_conn_due = now;
+            s_axk_wfp_conn_due = now;
         }
     }
-    if ((s_wfp_conn_due != 0U) && ((int32_t)(now - s_wfp_conn_due) >= 0)) {
-        s_wfp_conn_due = 0U;
+    if ((s_axk_wfp_conn_due != 0U) && ((int32_t)(now - s_axk_wfp_conn_due) >= 0)) {
+        s_axk_wfp_conn_due = 0U;
         (void)axk_wifi_set_enabled(true);   /* 进配网时若暂停过 STA，这里恢复 WiFi 任务 */
-        (void)axk_wifi_prov_connect(s_wfp_sub_ssid, s_wfp_sub_key, s_wfp_sub_channel);
-        AXK_LOGI("[wfp] connecting to \"%s\" (ch=%u)", s_wfp_sub_ssid, (unsigned)s_wfp_sub_channel);
+        (void)axk_wifi_prov_connect(s_axk_wfp_sub_ssid, s_axk_wfp_sub_key, s_axk_wfp_sub_channel);
+        AXK_LOGI("[wfp] connecting to \"%s\" (ch=%u)", s_axk_wfp_sub_ssid, (unsigned)s_axk_wfp_sub_channel);
     }
 }
 
@@ -1018,11 +1024,11 @@ static void axk_wfp_handle_req(axk_wfp_conn_t *c)
     if (local) {
         char hdr[320];
         int n;
-        bool use_gz = (s_wfp_gz_len != 0U) && axk_wfp_req_accepts_gzip(req, c->len);
+        bool use_gz = (s_axk_wfp_gz_len != 0U) && axk_wfp_req_accepts_gzip(req, c->len);
 
-        s_wfp_req_n++;
-        c->body = use_gz ? s_wfp_gz_page : s_wfp_page;
-        c->body_len = use_gz ? s_wfp_gz_len : s_wfp_page_len;
+        s_axk_wfp_req_n++;
+        c->body = use_gz ? s_axk_wfp_gz_page : s_axk_wfp_page;
+        c->body_len = use_gz ? s_axk_wfp_gz_len : s_axk_wfp_page_len;
         n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 200 OK\r\n"
                      "Content-Type: text/html; charset=utf-8\r\n"
@@ -1040,9 +1046,9 @@ static void axk_wfp_handle_req(axk_wfp_conn_t *c)
         }
         c->sending = 1U;
         c->page_off = 0U;
-        c->send_ms = (uint32_t)bflb_mtimer_get_time_ms();
+        c->send_ms = (uint32_t)axk_board_time_ms();
         axk_wfp_send_body(c);
-        s_wfp_page_opened = 1U;
+        s_axk_wfp_page_opened = 1U;
         AXK_LOGI("[wfp] http GET host=192.168.4.1 -> page %u bytes%s", (unsigned)c->body_len,
                  use_gz ? " (gzip)" : "");
     } else {
@@ -1054,7 +1060,7 @@ static void axk_wfp_handle_req(axk_wfp_conn_t *c)
             "Connection: close\r\n"
             "\r\n";
 
-        s_wfp_redir_n++;
+        s_axk_wfp_redir_n++;
         if (axk_wfp_write_all(c->pcb, redir, (uint16_t)(sizeof(redir) - 1U)) != ERR_OK) {
             axk_wfp_conn_abort(c);
             return;
@@ -1159,23 +1165,23 @@ static err_t axk_wfp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
         return ERR_ABRT;
     }
     AXK_LOGI("[wfp] tcp accept (client connected)");
-    s_wfp_client_seen = 1U;
+    s_axk_wfp_client_seen = 1U;
     for (i = 0U; i < AXK_WFP_MAX_CONN; i++) {
-        if (s_wfp_conns[i].used == 0U) {
-            c = &s_wfp_conns[i];
+        if (s_axk_wfp_conns[i].used == 0U) {
+            c = &s_axk_wfp_conns[i];
             break;
         }
     }
     if (c == NULL) {
-        s_wfp_slot_full_n++;
-        AXK_LOGW("[wfp] no free conn slot -> abort new conn (full=%u)", (unsigned)s_wfp_slot_full_n);
+        s_axk_wfp_slot_full_n++;
+        AXK_LOGW("[wfp] no free conn slot -> abort new conn (full=%u)", (unsigned)s_axk_wfp_slot_full_n);
         tcp_abort(newpcb);
         return ERR_ABRT;
     }
     memset(c, 0, sizeof(*c));
     c->pcb = newpcb;
     c->used = 1U;
-    c->accept_ms = (uint32_t)bflb_mtimer_get_time_ms();
+    c->accept_ms = (uint32_t)axk_board_time_ms();
     tcp_arg(newpcb, c);
     tcp_recv(newpcb, axk_wfp_recv_cb);
     tcp_sent(newpcb, axk_wfp_sent_cb);
@@ -1221,7 +1227,7 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
     if (p == NULL) {
         return;
     }
-    s_wfp_client_seen = 1U;
+    s_axk_wfp_client_seen = 1U;
     n = pbuf_copy_partial(p, q, (uint16_t)sizeof(q), 0U);
     pbuf_free(p);
     if (n < 12U) {
@@ -1261,7 +1267,7 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
     (void)pbuf_take(r, q, o);
     (void)udp_sendto(pcb, r, addr, port);
     pbuf_free(r);
-    s_wfp_dns_n++;
+    s_axk_wfp_dns_n++;
 }
 
 /* ============================== start / stop ============================== */
@@ -1273,7 +1279,7 @@ static void axk_wfp_dns_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, con
  */
 bool axk_wifi_portal_running(void)
 {
-    return s_wfp_started != 0U;
+    return s_axk_wfp_started != 0U;
 }
 
 /**
@@ -1283,7 +1289,7 @@ bool axk_wifi_portal_running(void)
  */
 bool axk_wifi_portal_ap_is_open(void)
 {
-    return s_wfp_ap_open != 0U;
+    return s_axk_wfp_ap_open != 0U;
 }
 
 /**
@@ -1293,7 +1299,7 @@ bool axk_wifi_portal_ap_is_open(void)
  */
 bool axk_wifi_portal_client_seen(void)
 {
-    return s_wfp_client_seen != 0U;
+    return s_axk_wfp_client_seen != 0U;
 }
 
 /**
@@ -1301,7 +1307,7 @@ bool axk_wifi_portal_client_seen(void)
  */
 void axk_wifi_portal_client_seen_clear(void)
 {
-    s_wfp_client_seen = 0U;
+    s_axk_wfp_client_seen = 0U;
 }
 
 /**
@@ -1316,7 +1322,7 @@ int32_t axk_wifi_portal_start(const char *ssid)
     int ret;
     err_t e;
 
-    if (s_wfp_started != 0U) {
+    if (s_axk_wfp_started != 0U) {
         return 0;
     }
     if ((ssid == NULL) || (ssid[0] == '\0')) {
@@ -1327,27 +1333,27 @@ int32_t axk_wifi_portal_start(const char *ssid)
     }
     /* 会话标志在任何可能失败的步骤之前就清掉：上次成功留下的 page_opened / client_seen
      * 若残到这次 start 失败（如 tcp_new 返回 NULL）之后，poll 会误显示「页面已打开」G2。 */
-    s_wfp_client_seen = 0U;
-    s_wfp_page_opened = 0U;
-    s_wfp_submit_seen = 0U;
-    s_wfp_result_delivered = 0U;
-    s_wfp_scan_wanted = 0U;
-    s_wfp_submit_pending = 0U;
-    s_wfp_conn_due = 0U;
-    memset(s_wfp_conns, 0, sizeof(s_wfp_conns));
-    s_wfp_slot_full_n = 0U;
+    s_axk_wfp_client_seen = 0U;
+    s_axk_wfp_page_opened = 0U;
+    s_axk_wfp_submit_seen = 0U;
+    s_axk_wfp_result_delivered = 0U;
+    s_axk_wfp_scan_wanted = 0U;
+    s_axk_wfp_submit_pending = 0U;
+    s_axk_wfp_conn_due = 0U;
+    memset(s_axk_wfp_conns, 0, sizeof(s_axk_wfp_conns));
+    s_axk_wfp_slot_full_n = 0U;
     axk_wifi_scan_reset();      /* 新一轮门户：上一轮 scan_state==2 的旧结果不能当首屏结果 */
     /* 从这里起任何一步失败都交给 axk_wifi_portal_stop() 统一回收（pcb / AP / started）。
      * 以前失败早退时 started 还是 0，stop() 会直接 return → http 监听 pcb 泄漏。 */
-    s_wfp_started = 1U;
+    s_axk_wfp_started = 1U;
     if (axk_wfp_gz_ensure() != 0) {
         AXK_LOGW("[wfp] gzip page unavailable -> serve plain only");
-        s_wfp_gz_len = 0U;
+        s_axk_wfp_gz_len = 0U;
     }
     memset(&ap, 0, sizeof(ap));
     ap.ssid = (char *)ssid;
     ap.key = NULL;                   /* 开放网络（无密码） */
-    s_wfp_ap_open = (ap.key == NULL) ? 1U : 0U;
+    s_axk_wfp_ap_open = (ap.key == NULL) ? 1U : 0U;
     ap.channel = 6;                  /* 2.4G */
     ap.use_ipcfg = true;
     ap.use_dhcpd = true;
@@ -1361,44 +1367,44 @@ int32_t axk_wifi_portal_start(const char *ssid)
         axk_wifi_portal_stop();
         return -1;
     }
-    strncpy(s_wfp_ssid, ssid, sizeof(s_wfp_ssid) - 1U);
-    AXK_LOGI("[wfp] SoftAP started: ssid=%s (open, 2.4G ch6) ip=192.168.4.1/24 dhcp .2~17", s_wfp_ssid);
+    strncpy(s_axk_wfp_ssid, ssid, sizeof(s_axk_wfp_ssid) - 1U);
+    AXK_LOGI("[wfp] SoftAP started: ssid=%s (open, 2.4G ch6) ip=192.168.4.1/24 dhcp .2~17", s_axk_wfp_ssid);
     AXK_LOGI("[wfp] ap state after start: %d ext=%d", wifi_mgmr_ap_state_get(), wifi_mgmr_ap_state_get_ext());
 
     axk_wfp_pcb_dump("before-start");
 
     LOCK_TCPIP_CORE();
-    s_wfp_http_pcb = tcp_new();
-    if (s_wfp_http_pcb != NULL) {
-        e = tcp_bind(s_wfp_http_pcb, IP_ADDR_ANY, 80U);
+    s_axk_wfp_http_pcb = tcp_new();
+    if (s_axk_wfp_http_pcb != NULL) {
+        e = tcp_bind(s_axk_wfp_http_pcb, IP_ADDR_ANY, 80U);
         if (e == ERR_OK) {
-            struct tcp_pcb *l = tcp_listen(s_wfp_http_pcb);
+            struct tcp_pcb *l = tcp_listen(s_axk_wfp_http_pcb);
 
             if (l != NULL) {
-                s_wfp_http_pcb = l;
+                s_axk_wfp_http_pcb = l;
                 tcp_accept(l, axk_wfp_accept_cb);
             } else {
-                (void)axk_wfp_close_or_abort(s_wfp_http_pcb);
-                s_wfp_http_pcb = NULL;
+                (void)axk_wfp_close_or_abort(s_axk_wfp_http_pcb);
+                s_axk_wfp_http_pcb = NULL;
             }
         } else {
-            (void)axk_wfp_close_or_abort(s_wfp_http_pcb);
-            s_wfp_http_pcb = NULL;
+            (void)axk_wfp_close_or_abort(s_axk_wfp_http_pcb);
+            s_axk_wfp_http_pcb = NULL;
         }
     }
-    s_wfp_dns_pcb = udp_new();
-    if (s_wfp_dns_pcb != NULL) {
-        if (udp_bind(s_wfp_dns_pcb, IP_ADDR_ANY, 53U) == ERR_OK) {
-            udp_recv(s_wfp_dns_pcb, axk_wfp_dns_recv, NULL);
+    s_axk_wfp_dns_pcb = udp_new();
+    if (s_axk_wfp_dns_pcb != NULL) {
+        if (udp_bind(s_axk_wfp_dns_pcb, IP_ADDR_ANY, 53U) == ERR_OK) {
+            udp_recv(s_axk_wfp_dns_pcb, axk_wfp_dns_recv, NULL);
         } else {
-            udp_remove(s_wfp_dns_pcb);
-            s_wfp_dns_pcb = NULL;
+            udp_remove(s_axk_wfp_dns_pcb);
+            s_axk_wfp_dns_pcb = NULL;
         }
     }
     UNLOCK_TCPIP_CORE();
-    if ((s_wfp_http_pcb == NULL) || (s_wfp_dns_pcb == NULL)) {
-        AXK_LOGE("[wfp] http/dns pcb create failed (http=%p dns=%p)", (void *)s_wfp_http_pcb,
-                 (void *)s_wfp_dns_pcb);
+    if ((s_axk_wfp_http_pcb == NULL) || (s_axk_wfp_dns_pcb == NULL)) {
+        AXK_LOGE("[wfp] http/dns pcb create failed (http=%p dns=%p)", (void *)s_axk_wfp_http_pcb,
+                 (void *)s_axk_wfp_dns_pcb);
         axk_wifi_portal_stop();     /* 统一回收：可能一半已建好的监听 pcb + AP + started */
         return -1;
     }
@@ -1415,25 +1421,25 @@ void axk_wifi_portal_stop(void)
 {
     uint32_t i;
 
-    if (s_wfp_started == 0U) {
+    if (s_axk_wfp_started == 0U) {
         return;
     }
-    s_wfp_started = 0U;
+    s_axk_wfp_started = 0U;
     LOCK_TCPIP_CORE();
     for (i = 0U; i < AXK_WFP_MAX_CONN; i++) {
-        if (s_wfp_conns[i].used != 0U) {
-            axk_wfp_conn_abort(&s_wfp_conns[i]);
+        if (s_axk_wfp_conns[i].used != 0U) {
+            axk_wfp_conn_abort(&s_axk_wfp_conns[i]);
         }
     }
-    if (s_wfp_http_pcb != NULL) {
-        tcp_arg(s_wfp_http_pcb, NULL);
-        tcp_accept(s_wfp_http_pcb, NULL);
-        (void)axk_wfp_close_or_abort(s_wfp_http_pcb);
-        s_wfp_http_pcb = NULL;
+    if (s_axk_wfp_http_pcb != NULL) {
+        tcp_arg(s_axk_wfp_http_pcb, NULL);
+        tcp_accept(s_axk_wfp_http_pcb, NULL);
+        (void)axk_wfp_close_or_abort(s_axk_wfp_http_pcb);
+        s_axk_wfp_http_pcb = NULL;
     }
-    if (s_wfp_dns_pcb != NULL) {
-        udp_remove(s_wfp_dns_pcb);
-        s_wfp_dns_pcb = NULL;
+    if (s_axk_wfp_dns_pcb != NULL) {
+        udp_remove(s_axk_wfp_dns_pcb);
+        s_axk_wfp_dns_pcb = NULL;
     }
     {
         /* 清理本门户遗留的 :80 连接 pcb：包括已经 tcp_close 进入 FIN_WAIT/TIME_WAIT 的。
@@ -1463,5 +1469,5 @@ void axk_wifi_portal_stop(void)
     (void)wifi_mgmr_ap_stop();
     AXK_LOGI("[wfp] ap state after stop: %d ext=%d", wifi_mgmr_ap_state_get(), wifi_mgmr_ap_state_get_ext());
     AXK_LOGI("[wfp] portal stopped (SoftAP off); req=%u redir=%u dns=%u",
-             (unsigned)s_wfp_req_n, (unsigned)s_wfp_redir_n, (unsigned)s_wfp_dns_n);
+             (unsigned)s_axk_wfp_req_n, (unsigned)s_axk_wfp_redir_n, (unsigned)s_axk_wfp_dns_n);
 }

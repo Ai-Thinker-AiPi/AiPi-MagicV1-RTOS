@@ -6,6 +6,7 @@
  * 之间，未分配、OTA 不覆盖、与其它记录不重叠。
  */
 #include <string.h>
+#include "aipi_os_io.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -73,7 +74,7 @@ bool axk_settings_load(uint8_t *sleep_sel, uint8_t *sled_on, uint8_t *rot_auto)
     axk_settings_rec_t r;
 
     memset(&r, 0, sizeof(r));
-    if (bflb_flash_read(AXK_SETTINGS_BASE, (uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
+    if (axk_board_flash_read(AXK_SETTINGS_BASE, (uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
         return false;
     }
     if (!axk_settings_rec_valid(&r)) {
@@ -106,16 +107,16 @@ int32_t axk_settings_save(uint8_t sleep_sel, uint8_t sled_on, uint8_t rot_auto)
     r.sled_on = sled_on;
     r.rot_auto = rot_auto;
     r.crc = axk_settings_crc32((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc)));
-    if (bflb_flash_erase(AXK_SETTINGS_BASE, 4096U) != 0) {
+    if (axk_board_flash_erase(AXK_SETTINGS_BASE, 4096U) != 0) {
         AXK_LOGE("[set] flash erase failed");
         return -1;
     }
-    if (bflb_flash_write(AXK_SETTINGS_BASE, (const uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
+    if (axk_board_flash_write(AXK_SETTINGS_BASE, (const uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
         AXK_LOGE("[set] flash write failed");
         return -1;
     }
     memset(&chk, 0, sizeof(chk));
-    (void)bflb_flash_read(AXK_SETTINGS_BASE, (uint8_t *)&chk, (uint32_t)sizeof(chk));
+    (void)axk_board_flash_read(AXK_SETTINGS_BASE, (uint8_t *)&chk, (uint32_t)sizeof(chk));
     if (!axk_settings_rec_valid(&chk) || (memcmp(&chk, &r, sizeof(r)) != 0)) {
         AXK_LOGE("[set] flash verify failed");
         return -1;
@@ -145,16 +146,16 @@ static int cmd_settings(int argc, char **argv)
     if ((argc >= 2) && (strcmp(argv[1], "bad") == 0)) {
         /* 调试：写一份魔数不对的无效记录 → 下次启动应回默认（验证 CRC/magic 校验路径） */
         static const uint8_t junk[16] = {0U};
-        int32_t r = bflb_flash_erase(AXK_SETTINGS_BASE, 4096U);
+        int32_t r = axk_board_flash_erase(AXK_SETTINGS_BASE, 4096U);
 
         if (r == 0) {
-            r = bflb_flash_write(AXK_SETTINGS_BASE, junk, (uint32_t)sizeof(junk));
+            r = axk_board_flash_write(AXK_SETTINGS_BASE, junk, (uint32_t)sizeof(junk));
         }
         AXK_LOGI("[set] bad record written ret=%d (reboot -> defaults)", (int)r);
         return 0;
     }
     if ((argc >= 2) && (strcmp(argv[1], "reset") == 0)) {
-        int32_t r = bflb_flash_erase(AXK_SETTINGS_BASE, 4096U);
+        int32_t r = axk_board_flash_erase(AXK_SETTINGS_BASE, 4096U);
 
         AXK_LOGI("[set] record erased ret=%d (defaults take effect after reboot)", (int)r);
         return 0;

@@ -4,12 +4,14 @@
  *          对齐余量内，配网页占 0x300000..0x308000，互不重叠；不在分区表里、OTA 不覆盖）。
  */
 #include <string.h>
+#include "aipi_os_io.h"
 #include <stdint.h>
 #include <stdbool.h>
 
 #include "bflb_flash.h"
 #include "axk/common/axk_log.h"
 #include "axk_wifi_cred.h"
+#include "axk_crc32.h"
 
 #define AXK_WCRED_BASE   0x30F000U      /* 0x300000..0x310000 之间，配网页(0x300000..0x308000)之后 */
 #define AXK_WCRED_MAGIC  0x44524357U    /* "WCRD" */
@@ -31,22 +33,6 @@ typedef struct {
     uint32_t crc;          /* 前面所有字节的 CRC32 */
 } axk_wifi_cred_rec_t;
 
-/** @brief CRC32（与配网页同一多项式 0xEDB88320） */
-static uint32_t axk_wcred_crc32(const uint8_t *p, uint32_t n)
-{
-    uint32_t crc = 0xFFFFFFFFU;
-    uint32_t i;
-
-    for (i = 0U; i < n; i++) {
-        uint32_t k;
-
-        crc ^= p[i];
-        for (k = 0U; k < 8U; k++) {
-            crc = (crc >> 1) ^ (0xEDB88320U & (uint32_t)(-(int32_t)(crc & 1U)));
-        }
-    }
-    return crc ^ 0xFFFFFFFFU;
-}
 
 /**
  * @brief 读取已保存的 WiFi 凭据
@@ -67,7 +53,7 @@ bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_c
     if ((ssid == NULL) || (key == NULL) || (ssid_cap == 0U) || (key_cap == 0U)) {
         return false;
     }
-    if (bflb_flash_read(AXK_WCRED_BASE, (uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
+    if (axk_board_flash_read(AXK_WCRED_BASE, (uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
         return false;
     }
     if ((r.magic != AXK_WCRED_MAGIC) || (r.ver != AXK_WCRED_VER)) {
@@ -76,7 +62,7 @@ bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_c
     if ((r.ssid_len == 0U) || (r.ssid_len > 32U) || (r.key_len > AXK_WCRED_KEY_MAX)) {
         return false;
     }
-    if (axk_wcred_crc32((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc))) != r.crc) {
+    if (axk_crc32_calc((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc))) != r.crc) {
         return false;
     }
     if ((r.ssid_len >= ssid_cap) || (r.key_len >= key_cap)) {
@@ -129,23 +115,23 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
     if (kl > 0U) {
         memcpy(r.key, key, kl);
     }
-    r.crc = axk_wcred_crc32((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc)));
+    r.crc = axk_crc32_calc((const uint8_t *)&r, (uint32_t)(sizeof(r) - sizeof(r.crc)));
     {
         /* 内容完全相同 → 不擦写（每次 GOT_IP 都擦 4K 扇区既慢又耗寿命） */
         axk_wifi_cred_rec_t old;
 
         memset(&old, 0, sizeof(old));
-        if ((bflb_flash_read(AXK_WCRED_BASE, (uint8_t *)&old, (uint32_t)sizeof(old)) == 0) &&
+        if ((axk_board_flash_read(AXK_WCRED_BASE, (uint8_t *)&old, (uint32_t)sizeof(old)) == 0) &&
             (memcmp(&old, &r, sizeof(r)) == 0)) {
             AXK_LOGI("[wcred] credentials unchanged -> skip flash write");
             return 0;
         }
     }
-    if (bflb_flash_erase(AXK_WCRED_BASE, 4096U) != 0) {
+    if (axk_board_flash_erase(AXK_WCRED_BASE, 4096U) != 0) {
         AXK_LOGE("[wcred] erase failed");
         return -1;
     }
-    if (bflb_flash_write(AXK_WCRED_BASE, (const uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
+    if (axk_board_flash_write(AXK_WCRED_BASE, (const uint8_t *)&r, (uint32_t)sizeof(r)) != 0) {
         AXK_LOGE("[wcred] write failed");
         return -1;
     }
@@ -153,7 +139,7 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
         axk_wifi_cred_rec_t chk;
 
         memset(&chk, 0, sizeof(chk));
-        (void)bflb_flash_read(AXK_WCRED_BASE, (uint8_t *)&chk, (uint32_t)sizeof(chk));
+        (void)axk_board_flash_read(AXK_WCRED_BASE, (uint8_t *)&chk, (uint32_t)sizeof(chk));
         if (memcmp(&chk, &r, sizeof(r)) != 0) {
             AXK_LOGE("[wcred] verify failed");
             return -1;
@@ -171,7 +157,7 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
  */
 int32_t axk_wifi_cred_clear(void)
 {
-    if (bflb_flash_erase(AXK_WCRED_BASE, 4096U) != 0) {
+    if (axk_board_flash_erase(AXK_WCRED_BASE, 4096U) != 0) {
         return -1;
     }
     AXK_LOGI("[wcred] cleared");

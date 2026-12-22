@@ -15,6 +15,7 @@
  * rx 看计数/hex（全部六路），uart 看寄存器状态，probe [uart] 发 DDCP initialize 探针。
  */
 #include <stdbool.h>
+#include "aipi_os_io.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -277,16 +278,16 @@ static int cmd_ch9438(int argc, char **argv)
         baud = (raw != 0U) ? (192000000U / raw) : 0U;
         (void)axk_ch9438_fifo_count(0U, true, &free_before);
 
-        t0 = bflb_mtimer_get_time_us();
+        t0 = axk_board_time_us();
         sent = axk_ch9438_uart_write(0U, msg, n);
-        t1 = bflb_mtimer_get_time_us();
+        t1 = axk_board_time_us();
         (void)axk_ch9438_fifo_count(0U, true, &free_after);
 
         /* 等发送完全空（TEMT=0x40，THR+TSR 均空）；1 ms 轮询上限 200 ms */
         t2 = t1;
         for (uint32_t i = 0U; i < 200U; i++) {
             (void)axk_ch9438_reg_read(0x05U, &lsr);
-            t2 = bflb_mtimer_get_time_us();
+            t2 = axk_board_time_us();
             if ((lsr & 0x40U) != 0U) {
                 break;
             }
@@ -306,15 +307,15 @@ static int cmd_ch9438(int argc, char **argv)
         uint8_t v = 0U;
         uint64_t t0, t1, t2;
 
-        t0 = bflb_mtimer_get_time_us();
+        t0 = axk_board_time_us();
         for (uint32_t i = 0U; i < 200U; i++) {
             (void)axk_ch9438_reg_read(0x05U, &v);   /* 读 LSR（无副作用） */
         }
-        t1 = bflb_mtimer_get_time_us();
+        t1 = axk_board_time_us();
         for (uint32_t i = 0U; i < 200U; i++) {
             (void)axk_ch9438_reg_write(0x07U, (uint8_t)i); /* SCR：用户寄存器，无副作用 */
         }
-        t2 = bflb_mtimer_get_time_us();
+        t2 = axk_board_time_us();
         AXK_LOGI("spitest rd200 %lu us", (unsigned long)(t1 - t0));
         AXK_LOGI("spitest wr200 %lu us", (unsigned long)(t2 - t1));
         return 0;

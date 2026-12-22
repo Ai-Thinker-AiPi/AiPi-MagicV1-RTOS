@@ -11,6 +11,7 @@
  * 内存：静态 2 KB 收包缓冲 + 静态分区表，无动态分配。
  */
 #include <stdbool.h>
+#include "aipi_os_io.h"
 #include <string.h>
 
 #include "bflb_core.h"
@@ -96,7 +97,7 @@ static bool axk_ota_img_hdr_ok(const uint8_t *p, uint32_t len)
  */
 static int axk_ota_read(struct bflb_device_s *uart, uint8_t *buf, uint32_t len, uint32_t to_ms)
 {
-    uint64_t deadline = bflb_mtimer_get_time_us() + ((uint64_t)to_ms * 1000U);
+    uint64_t deadline = axk_board_time_us() + ((uint64_t)to_ms * 1000U);
     uint32_t got = 0U;
     uint32_t idle_us = 0U;
     uintptr_t irq = bflb_irq_save();   /* 见下：收 2048 字节的 ~13.6ms 内不允许中断插进来 */
@@ -115,14 +116,14 @@ static int axk_ota_read(struct bflb_device_s *uart, uint8_t *buf, uint32_t len, 
          * 所以数据在流的时候把中断关掉，用轮询把 FIFO 抽干；没数据时才放开中断。 */
         if (idle_us >= 20000U) {
             bflb_irq_restore(irq);
-            bflb_mtimer_delay_us(200U);
+            axk_board_delay_us(200U);
             irq = bflb_irq_save();
             idle_us = 0U;
         } else {
-            bflb_mtimer_delay_us(50U);
+            axk_board_delay_us(50U);
             idle_us += 50U;
         }
-        if (bflb_mtimer_get_time_us() > deadline) {
+        if (axk_board_time_us() > deadline) {
             bflb_irq_restore(irq);
             return -1;
         }
@@ -183,10 +184,10 @@ static int32_t axk_ota_wait_magic(struct bflb_device_s *uart, const char *magic,
         return AXK_ERROR;
     }
 
-    deadline = bflb_mtimer_get_time_us() + ((uint64_t)to_ms * 1000U);
-    while (bflb_mtimer_get_time_us() < deadline) {
+    deadline = axk_board_time_us() + ((uint64_t)to_ms * 1000U);
+    while (axk_board_time_us() < deadline) {
         if (bflb_uart_get(uart, &ch, 1U) <= 0) {
-            bflb_mtimer_delay_us(AXK_OTA_POLL_US);
+            axk_board_delay_us(AXK_OTA_POLL_US);
             continue;
         }
 
@@ -223,18 +224,18 @@ static void axk_ota_rx_drain(struct bflb_device_s *uart, uint32_t quiet_ms)
         return;
     }
 
-    hard_deadline = bflb_mtimer_get_time_us() + ((uint64_t)quiet_ms * 1000U * 10U);
-    quiet_deadline = bflb_mtimer_get_time_us() + ((uint64_t)quiet_ms * 1000U);
+    hard_deadline = axk_board_time_us() + ((uint64_t)quiet_ms * 1000U * 10U);
+    quiet_deadline = axk_board_time_us() + ((uint64_t)quiet_ms * 1000U);
 
-    while (bflb_mtimer_get_time_us() < hard_deadline) {
+    while (axk_board_time_us() < hard_deadline) {
         if (bflb_uart_get(uart, &ch, 1U) > 0) {
-            quiet_deadline = bflb_mtimer_get_time_us() + ((uint64_t)quiet_ms * 1000U);
+            quiet_deadline = axk_board_time_us() + ((uint64_t)quiet_ms * 1000U);
             continue;
         }
-        if (bflb_mtimer_get_time_us() >= quiet_deadline) {
+        if (axk_board_time_us() >= quiet_deadline) {
             return;
         }
-        bflb_mtimer_delay_us(AXK_OTA_POLL_US);
+        axk_board_delay_us(AXK_OTA_POLL_US);
     }
 }
 
@@ -319,7 +320,7 @@ int axk_boot_ota_poll(void)
     memcpy(&img_len, hdr, 4);
     memcpy(&img_crc, hdr + 4, 4);
 
-    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
     active = pt_table_get_active_partition_need_lock(s_axk_pt_stuff);
     if ((active == PT_TABLE_ID_INVALID) ||
         (pt_table_get_active_entries_by_name(&s_axk_pt_stuff[active], (uint8_t *)"FW", &s_axk_fw_entry) != 0)) {
@@ -352,7 +353,7 @@ int axk_boot_ota_poll(void)
             if (chunk > AXK_OTA_BUF_SIZE) {
                 chunk = AXK_OTA_BUF_SIZE;
             }
-            if (bflb_flash_read(addr + poff, s_axk_ota_buf, chunk) != 0) {
+            if (axk_board_flash_read(addr + poff, s_axk_ota_buf, chunk) != 0) {
                 return axk_ota_fail(uart, "AXKOTA:ERR-READ\r\n");
             }
             crc = axk_ota_crc32(s_axk_ota_buf, chunk, crc);
@@ -361,7 +362,7 @@ int axk_boot_ota_poll(void)
         resume = true;
     } else {
         erase_len = (img_len + 0xFFFU) & ~0xFFFU;
-        if (bflb_flash_erase(addr, erase_len) != 0) {
+        if (axk_board_flash_erase(addr, erase_len) != 0) {
             return axk_ota_fail(uart, "AXKOTA:ERR-ERASE\r\n");
         }
         (void)axk_ota_meta_begin_transfer(img_len, img_crc);
@@ -392,7 +393,7 @@ int axk_boot_ota_poll(void)
         if (write_len > chunk) {
             (void)memset(s_axk_ota_buf + chunk, 0xFF, write_len - chunk);
         }
-        if (bflb_flash_write(addr + off, s_axk_ota_buf, write_len) != 0) {
+        if (axk_board_flash_write(addr + off, s_axk_ota_buf, write_len) != 0) {
             return axk_ota_fail(uart, "AXKOTA:ERR-WRITE\r\n");
         }
         /* 续传进度必须在回 ACK 之前落盘：主机收到 K 就会立刻发下一块，
@@ -417,7 +418,7 @@ int axk_boot_ota_poll(void)
         if (chunk > AXK_OTA_BUF_SIZE) {
             chunk = AXK_OTA_BUF_SIZE;
         }
-        if (bflb_flash_read(addr + off, s_axk_ota_buf, chunk) != 0) {
+        if (axk_board_flash_read(addr + off, s_axk_ota_buf, chunk) != 0) {
             return axk_ota_fail(uart, "AXKOTA:ERR-READ\r\n");
         }
         crc = axk_ota_crc32(s_axk_ota_buf, chunk, crc);
@@ -428,7 +429,7 @@ int axk_boot_ota_poll(void)
     }
 
     /* 落盘后再从 Flash 读回头部复验：CRC 对得上但写错地址/写坏头，同样不能切 bank */
-    if (bflb_flash_read(addr, lead, sizeof(lead)) != 0) {
+    if (axk_board_flash_read(addr, lead, sizeof(lead)) != 0) {
         return axk_ota_fail(uart, "AXKOTA:ERR-READ\r\n");
     }
     if (!axk_ota_img_hdr_ok(lead, sizeof(lead))) {
@@ -461,7 +462,7 @@ int axk_boot_ota_poll(void)
         (void)memcpy(&msg[16], "\r\n", 3U);
         axk_ota_send(uart, msg);
     }
-    bflb_mtimer_delay_ms(200U);
+    axk_board_delay_ms(200U);
     (void)GLB_SW_System_Reset();
     return 1;
 }
@@ -476,7 +477,7 @@ int axk_boot_ota_active_bank(void)
 {
     pt_table_id_type active;
 
-    pt_table_set_flash_operation(bflb_flash_erase, bflb_flash_write, bflb_flash_read);
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
     active = pt_table_get_active_partition_need_lock(s_axk_pt_stuff);
     if (active == PT_TABLE_ID_INVALID) {
         return -1;

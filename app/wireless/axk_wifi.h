@@ -194,19 +194,32 @@ bool axk_wifi_scan_results_try(axk_wifi_scan_ap_t *out, uint32_t max, uint32_t *
 int32_t axk_wifi_ssid_lock_get(const char *ssid);
 
 /**
- * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗用：无凭据时按钮显示「配置WiFi」）
+ * @brief 取并清「SoftAP 有客户端断开」事件（配网弹窗自动返回上一页用）
  *
- * @return bool true=有凭据；false=无凭据
- * @note 目前凭据来自 axk_wifi_start() 的入参（无掉电存储，main 传 NULL → false）。
+ * @return bool true=自上次调用以来有 AP 客户端断开（CODE_WIFI_ON_AP_STA_DEL）
  */
 bool axk_wifi_ap_client_gone_take(void);
+
+/**
+ * @brief SoftAP 当前是否有客户端连接（AP_STA_ADD/DEL 事件维护）
+ *
+ * @return bool true=有
+ */
 bool axk_wifi_ap_client_connected(void);
+
 /**
  * @brief 清「SoftAP 有客户端」标志（新一轮配网弹窗打开时清，避免上一轮陈留误跳 G2）
  *
  * @return void
  */
 void axk_wifi_ap_client_reset(void);
+
+/**
+ * @brief 是否存有 WiFi 凭据（WiFi 信息弹窗用：无凭据时按钮显示「配置WiFi」）
+ *
+ * @return bool true=有凭据；false=无凭据
+ * @note 读掉电保存（Flash 0x30F000，axk_wifi_cred_load）：成功配网拿到 IP 后写入。
+ */
 bool axk_wifi_has_credentials(void);
 
 /**
@@ -261,6 +274,24 @@ uint8_t axk_wifi_listen_get(void);
  * @note 重连由后台任务完成，约 2~5 s 恢复。
  */
 void axk_wifi_reconnect(void);
+
+/**
+ * @brief 生成配网 SoftAP 名：AiPi-MagicV1- + 设备 MAC 后两位（大写 hex）
+ *
+ * @param[out] buf 输出缓冲（≥24 字节）
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 成功；-1 参数错
+ */
+int32_t axk_wifi_softap_ssid_get(char *buf, uint32_t len);
+
+/**
+ * @brief 取 STA MAC 的冒号分隔字符串 "AA:BB:CC:DD:EE:FF"
+ *
+ * @param[out] buf 输出缓冲（≥18 字节）
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 成功；-1 失败
+ */
+int32_t axk_wifi_sta_mac_str(char *buf, uint32_t len);
 
 /**
  * @brief 控制中心 WiFi 磁贴：读取 WiFi 是否开启

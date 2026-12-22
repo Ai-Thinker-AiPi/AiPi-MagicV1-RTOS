@@ -98,15 +98,6 @@ void axk_touch_mark_activity(void);
  */
 bool axk_touch_last_release_was_tap(void);
 
-/**
- * @brief 调试：模拟触摸按下/抬起（无物理触摸时验证点击过滤）
- *
- * @param[in] down true=按下 false=抬起
- * @return void
- * @note 模拟的坐标用 axk_touch_debug_sim_point() 设置；仅在调试命令里调用。
- */
-void axk_touch_debug_sim(bool down);
-
 
 /**
  * @brief 调试：把空闲计时往前调（快速触发 DIM/OFF）

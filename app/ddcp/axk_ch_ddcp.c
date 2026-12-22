@@ -13,6 +13,7 @@
  *     axk_ch_ddcp_feed(port, ...) 喂入（只有当前活跃通道进 transport）。
  */
 #include "FreeRTOS.h"
+#include "aipi_os_io.h"
 #include "task.h"
 #include "semphr.h"
 #include "bflb_mtimer.h"
@@ -273,7 +274,7 @@ static void axk_ch_ddcp_task(void *arg)
                 slot->manifest.field_cnt = 0U;
                 AXK_LOGI("[chddcp] ch%u no manifest (ret=%d) -> generic", (unsigned)(ch + 1U), (int)ret);
             }
-            slot->updated_ms = bflb_mtimer_get_time_ms();
+            slot->updated_ms = axk_board_time_ms();
             slot->state = AXK_CH_DDCP_SLOT_READY;
             slot->seq++;
         }
@@ -386,14 +387,14 @@ static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
         }
         slot->value_valid = valid;
         if (ok_any != 0U) {
-            slot->updated_ms = bflb_mtimer_get_time_ms();
+            slot->updated_ms = axk_board_time_ms();
             slot->fail_cnt = 0U;
         } else {
             slot->fail_cnt++;
             if (manual != 0U) {
                 /* 手动刷新：即使本次 tools/call 失败（如雷达 -32005），也把“最近刷新时间”记为现在，
                  * 否则弹层里的 age 会继续停在旧值（点了刷新却不变） */
-                slot->updated_ms = bflb_mtimer_get_time_ms();
+                slot->updated_ms = axk_board_time_ms();
             }
         }
         /* 插拔判定只听 Power 的 notification/event；tools/call 失败不清 READY 状态
@@ -418,7 +419,7 @@ static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
  */
 static void axk_ch_ddcp_poll_task(void *arg)
 {
-    uint32_t last = bflb_mtimer_get_time_ms();
+    uint32_t last = axk_board_time_ms();
 
     (void)arg;
     for (;;) {
@@ -437,7 +438,7 @@ static void axk_ch_ddcp_poll_task(void *arg)
             uint8_t fmask = s_poll_force_mask;
             uint8_t manual = (fmask != 0U) ? 1U : 0U;
 
-            now = bflb_mtimer_get_time_ms();
+            now = axk_board_time_ms();
             if ((manual == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {
                 continue;
             }

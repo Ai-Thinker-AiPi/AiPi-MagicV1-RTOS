@@ -18,6 +18,7 @@
  */
 
 #include <string.h>
+#include "aipi_os_io.h"
 
 #include "bflb_mtimer.h"
 #include "board.h"
@@ -163,11 +164,11 @@ static void axk_display_init_task(void *arg)
 
     (void)arg;
 
-    uint32_t t_boot = bflb_mtimer_get_time_ms();
+    uint32_t t_boot = axk_board_time_ms();
     AXK_LOGI("[boot-t] display task start %u", (unsigned)t_boot);
 
     lcd_ret = axk_lcd_display_init();
-    AXK_LOGI("[boot-t] lcd done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] lcd done +%u", (unsigned)(axk_board_time_ms() - t_boot));
     AXK_LOGI("[lcd] display init %s (ret=%d)", (lcd_ret == 0) ? "ok" : "FAIL", (int)lcd_ret);
 
     if (lcd_ret != 0) {
@@ -184,7 +185,7 @@ static void axk_display_init_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    AXK_LOGI("[boot-t] lvgl init done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] lvgl init done +%u", (unsigned)(axk_board_time_ms() - t_boot));
 
     if (axk_ui_init() != 0) {
         AXK_LOGE("[ui] init failed");
@@ -192,11 +193,11 @@ static void axk_display_init_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    AXK_LOGI("[boot-t] ui init done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] ui init done +%u", (unsigned)(axk_board_time_ms() - t_boot));
 
     /* 亮度定时器要在 LVGL 初始化之后创建（依赖 lv_timer）；先点亮背光 */
     (void)axk_backlight_start();
-    AXK_LOGI("[boot-t] backlight done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] backlight done +%u", (unsigned)(axk_board_time_ms() - t_boot));
 
     /* LVGL 单线程（LV_USE_OS=LV_OS_NONE）：凡是会创建 LVGL timer/indev 的初始化都必须在
      * 渲染任务启动之前完成（否则 lv_timer_create / lv_indev_create 与渲染任务遍历链表并发）。
@@ -205,7 +206,7 @@ static void axk_display_init_task(void *arg)
      * 触摸的慢硬件 init（~510ms）仍放在任务启动之后，由 s_axk_touch_ready 门控采样。 */
     (void)axk_rtc_probe();
     (void)axk_imu_probe();
-    AXK_LOGI("[boot-t] rtc+imu done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] rtc+imu done +%u", (unsigned)(axk_board_time_ms() - t_boot));
 
     /* 屏幕方向自适应：SC7A20 重力方向 → 90° 步进旋转（rot 命令可启停/手动设置） */
     if (axk_orient_start() != 0) {
@@ -218,7 +219,7 @@ static void axk_display_init_task(void *arg)
     if (axk_lcd_lvgl_task_start() != 0) {
         AXK_LOGE("[lvgl] task start failed");
     }
-    AXK_LOGI("[boot-t] lvgl task start +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] lvgl task start +%u", (unsigned)(axk_board_time_ms() - t_boot));
 
     /* 触摸硬件：TP_VDD 由面板 FPC 供电，必须在上电之后初始化；成功后置 ready 开始采样 */
     {
@@ -226,7 +227,7 @@ static void axk_display_init_task(void *arg)
 
         AXK_LOGI("[touch] init %s (ret=%d)", (touch_ret == 0) ? "ok" : "FAIL", (int)touch_ret);
     }
-    AXK_LOGI("[boot-t] touch done +%u", (unsigned)(bflb_mtimer_get_time_ms() - t_boot));
+    AXK_LOGI("[boot-t] touch done +%u", (unsigned)(axk_board_time_ms() - t_boot));
 
     /* === UI 已开始渲染：其余运行时/外设初始化（不再阻塞首帧） === */
 

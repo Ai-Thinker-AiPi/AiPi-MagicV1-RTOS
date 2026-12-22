@@ -17,6 +17,7 @@
 #include "axk_ui.h"
 #include "axk_boot_logo.h"
 #include "axk_home_ui.h"
+#include "axk_wifi_page_blob.h"
 
 /** @brief 屏幕与布局常量 */
 #define AXK_UI_SCREEN_W 460
@@ -297,6 +298,15 @@ int32_t axk_ui_init(void)
 
     if (screen == NULL) {
         return -1;
+    }
+
+    /* 显示资源已从 Flash 迁到 .psram_data（boot2 在启动早期拷贝）。这里做一次装载自检：
+     * 配网页 blob 的前两字节应为 '<' '!'（0x3c 0x21）。失败说明 .psram_data 没装进来。 */
+    if ((axk_wifi_page_blob[0] != 0x3CU) || (axk_wifi_page_blob[1] != 0x21U)) {
+        AXK_LOGE("[ui] .psram_data resources NOT loaded: page[0]=0x%02x page[1]=0x%02x",
+                 (unsigned)axk_wifi_page_blob[0], (unsigned)axk_wifi_page_blob[1]);
+    } else {
+        AXK_LOGI("[ui] .psram_data resources loaded (page blob ok, %u bytes)", (unsigned)axk_wifi_page_blob_len);
     }
 
     lv_obj_clean(screen);
