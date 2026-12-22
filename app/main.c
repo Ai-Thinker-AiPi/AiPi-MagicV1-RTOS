@@ -54,6 +54,7 @@
 #include "axk_core_test.h"
 #include "axk_host_ctrl_app.h"
 #include "axk_prog_runtime.h"
+#include "axk_lan_ota.h"
 
 int32_t axk_backlight_start(void);
 int32_t axk_ch9438_cli_start(void);
@@ -478,6 +479,8 @@ static int32_t run_os_boot_task(void *arg)
     if (axk_prog_runtime_start() != AXK_OK) {
         AXK_LOGW("[prog] runtime start failed");
     }
+    /* 临时局域网 OTA：HTTP 10s 轮询（唯一配置点 = axk_lan_ota.h 的 AXK_LAN_OTA_BASE_URL） */
+    axk_lan_ota_init();
 
     /* 实时性台架：只依赖 g_axk_osal / g_axk_port。
      * 默认不在启动时跑：20000 x 10 ms 约 200 s，会把后面的每秒时钟打印顶到三分钟后。

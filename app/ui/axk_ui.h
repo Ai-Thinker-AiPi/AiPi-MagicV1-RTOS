@@ -14,6 +14,13 @@ extern "C" {
 #endif
 
 /**
+ * @brief 触发「提示栏-发现新版本」动作（=用户点击提示栏：展开设置→系统更新页）
+ *
+ * @return void
+ */
+void axk_ui_ota_alert_activate(void);
+
+/**
  * @brief 构建开机启动动画界面（纯黑底 + logo + 中文标语）并启动 lv_anim
  *
  * @return int32_t 0 成功；-1 界面创建失败

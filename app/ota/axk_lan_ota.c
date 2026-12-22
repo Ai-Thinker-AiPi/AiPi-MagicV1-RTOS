@@ -1,0 +1,816 @@
+/**
+ * @file    axk_lan_ota.c
+ * @brief   临时局域网 OTA：HTTP 定期轮询（10s）→ manifest 比对 → 下载写非活动 bank → mark_pending
+ *
+ * lwIP 只有 raw API（LWIP_SOCKET=0）：用 tcp_new/tcp_connect + 回调，回调里只做搬运/写 flash。
+ * 不引入 MQTT/TLS；HTTP 客户端只用静态缓冲。
+ */
+#include "axk_lan_ota.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+#include "axk_config.h"
+#include "axk/common/axk_log.h"
+#include "axk/common/axk_abi.h"
+#include "axk/kernel/axk_osal.h"
+#include "aipi_os_io.h"
+#include "axk_wifi.h"
+
+#include "lwip/tcp.h"
+#include "lwip/pbuf.h"
+#include "lwip/ip_addr.h"
+#include "lwip/tcpip.h"
+#include "lwip/dns.h"
+
+#include "shell.h"
+#include "partition.h"
+#include "axk_ui.h"
+#include "axk_boot_meta.h"
+
+#define AXK_LO_TASK_WORDS      1024U
+#define AXK_LO_RX_CAP          1024U
+#define AXK_LO_BLK_SIZE        2048U
+#define AXK_LO_HDR_MAX         400U
+
+typedef struct {
+    struct tcp_pcb *pcb;
+    volatile int8_t done;      /* 0=进行中 1=对端关闭(完成) <0=错误 */
+    const char *req;
+    uint32_t req_len;
+    /* 小响应模式 */
+    char *rx;
+    uint32_t rx_cap;
+    uint32_t rx_len;
+    uint8_t overflow;
+    /* 下载模式 */
+    uint8_t dl_mode;
+    uint8_t hdr_done;
+    char hdr[AXK_LO_HDR_MAX];
+    uint32_t hdr_len;
+    uint8_t blk[AXK_LO_BLK_SIZE];
+    uint32_t blk_len;
+    uint32_t dl_off;
+    uint32_t dl_total;
+    uint32_t dl_crc;
+    uint32_t flash_addr;
+    uint8_t dl_error;
+} axk_lo_http_t;
+
+static axk_lo_http_t s_lo_h;
+static char s_lo_req[240];
+static char s_lo_rx[AXK_LO_RX_CAP];
+
+static axk_lan_ota_manifest_t s_lo_manifest;
+static volatile axk_lan_ota_state_t s_lo_state;
+static volatile uint32_t s_lo_seq;
+static volatile uint8_t s_lo_check_now;
+static volatile uint8_t s_lo_dl_request;
+static volatile uint32_t s_lo_dl_pct;
+static uint8_t s_lo_started;
+static uint32_t s_lo_dl_addr;
+
+/* 分区表缓冲（下载时用；不共用 axk_boot_ota 的 union 缓冲） */
+static pt_table_stuff_config s_lo_pt[2];
+static pt_table_entry_config s_lo_fw;
+
+static uint32_t axk_lo_crc_update(uint32_t crc, const uint8_t *p, uint32_t n)
+{
+    uint32_t i;
+
+    while (n-- != 0U) {
+        crc ^= *p++;
+        for (i = 0U; i < 8U; i++) {
+            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
+        }
+    }
+    return crc;
+}
+
+static void axk_lo_set_state(axk_lan_ota_state_t st)
+{
+    if (s_lo_state != st) {
+        s_lo_state = st;
+        s_lo_seq++;
+    }
+}
+
+static void axk_lo_bump_seq(void)
+{
+    s_lo_seq++;
+}
+
+/* ---------------- URL 解析（http://<host>[:port]/path；host 可为 IPv4 或域名） ---------------- */
+
+static volatile int8_t s_lo_dns_done;
+static volatile ip_addr_t s_lo_dns_ip;
+
+static void axk_lo_dns_cb(const char *name, const ip_addr_t *ipaddr, void *arg)
+{
+    (void)name;
+    (void)arg;
+    if (ipaddr != NULL) {
+        s_lo_dns_ip = *ipaddr;
+        s_lo_dns_done = 1;
+    } else {
+        s_lo_dns_done = -1;
+    }
+}
+
+static int axk_lo_parse_url(const char *url, ip_addr_t *ip, uint16_t *port, char *path, uint32_t pathcap)
+{
+    const char *p;
+    const char *slash;
+    uint32_t hl;
+    char host[48];
+    char *colon;
+
+    if ((url == NULL) || (strncmp(url, "http://", 7) != 0)) {
+        return -1;
+    }
+    p = url + 7;
+    slash = strchr(p, '/');
+    hl = (slash != NULL) ? (uint32_t)(slash - p) : (uint32_t)strlen(p);
+    if ((hl == 0U) || (hl >= sizeof(host))) {
+        return -1;
+    }
+    (void)memcpy(host, p, hl);
+    host[hl] = '\0';
+    colon = strchr(host, ':');
+    *port = 80U;
+    if (colon != NULL) {
+        *colon = '\0';
+        *port = (uint16_t)atoi(colon + 1);
+        if (*port == 0U) {
+            *port = 80U;
+        }
+    }
+    if (ipaddr_aton(host, ip) == 0) {
+        err_t de;
+
+        s_lo_dns_done = 0;
+        de = dns_gethostbyname(host, ip, axk_lo_dns_cb, NULL);
+        if (de == ERR_INPROGRESS) {
+            uint32_t t0 = axk_board_time_ms();
+
+            while ((s_lo_dns_done == 0) &&
+                   ((uint32_t)(axk_board_time_ms() - t0) < 3000U)) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+            }
+            if (s_lo_dns_done != 1) {
+                return -3;
+            }
+            *ip = s_lo_dns_ip;
+        } else if (de != ERR_OK) {
+            return -2;
+        }
+    }
+    if (slash != NULL) {
+        (void)strncpy(path, slash, pathcap - 1U);
+        path[pathcap - 1U] = '\0';
+    } else {
+        (void)strncpy(path, "/", pathcap - 1U);
+        path[pathcap - 1U] = '\0';
+    }
+    return 0;
+}
+
+/* ---------------- HTTP raw 回调 ---------------- */
+
+static int axk_lo_dl_flush(axk_lo_http_t *c)
+{
+    uint32_t wlen;
+    uint32_t n = c->blk_len;
+
+    if (n == 0U) {
+        return 0;
+    }
+    if ((c->dl_off + n) > c->dl_total) {
+        c->dl_error = 1U;
+        return -1;
+    }
+    wlen = (n + 3U) & ~3U;
+    if (wlen > n) {
+        (void)memset(c->blk + n, 0xFF, wlen - n);
+    }
+    if (axk_board_flash_write(c->flash_addr + c->dl_off, c->blk, wlen) != 0) {
+        c->dl_error = 1U;
+        return -2;
+    }
+    if ((g_axk_osal != NULL) && (g_axk_osal->wdg_feed != NULL)) {
+        g_axk_osal->wdg_feed();    /* 长下载期间喂狗：diag 任务可能被 flash 操作饿住 */
+    }
+    c->dl_crc = axk_lo_crc_update(c->dl_crc, c->blk, n);
+    c->dl_off += n;
+    c->blk_len = 0U;
+    if (c->dl_total != 0U) {
+        s_lo_dl_pct = (c->dl_off * 100U) / c->dl_total;
+    }
+    return 0;
+}
+
+static void axk_lo_dl_consume(axk_lo_http_t *c, const uint8_t *data, uint32_t len)
+{
+    if (c->hdr_done == 0U) {
+        while ((len > 0U) && (c->hdr_done == 0U)) {
+            if (c->hdr_len >= (AXK_LO_HDR_MAX - 1U)) {
+                c->dl_error = 1U;
+                c->done = -3;
+                return;
+            }
+            c->hdr[c->hdr_len++] = (char)*data++;
+            len--;
+            if ((c->hdr_len >= 4U) &&
+                (memcmp(&c->hdr[c->hdr_len - 4U], "\r\n\r\n", 4U) == 0)) {
+                c->hdr_done = 1U;
+            }
+        }
+        if (c->hdr_done == 0U) {
+            return;
+        }
+        c->hdr[c->hdr_len] = '\0';
+        if ((strncmp(c->hdr, "HTTP/", 5) != 0) || (atoi(c->hdr + 9) != 200)) {
+            c->dl_error = 1U;
+            c->done = -4;
+            return;
+        }
+    }
+    while (len > 0U) {
+        uint32_t room = (uint32_t)sizeof(c->blk) - c->blk_len;
+        uint32_t n = (len < room) ? len : room;
+
+        (void)memcpy(c->blk + c->blk_len, data, n);
+        c->blk_len += n;
+        data += n;
+        len -= n;
+        if (c->blk_len == (uint32_t)sizeof(c->blk)) {
+            if (axk_lo_dl_flush(c) != 0) {
+                c->done = -5;
+                return;
+            }
+        }
+    }
+}
+
+static err_t axk_lo_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err)
+{
+    axk_lo_http_t *c = (axk_lo_http_t *)arg;
+
+    if (c == NULL) {
+        if (p != NULL) {
+            pbuf_free(p);
+        }
+        return ERR_OK;
+    }
+    if (err != ERR_OK) {
+        c->done = -6;
+        return ERR_OK;
+    }
+    if (p == NULL) {
+        c->done = 1;   /* 对端关闭（Connection: close） */
+        return ERR_OK;
+    }
+    if (c->dl_mode != 0U) {
+        struct pbuf *q;
+
+        for (q = p; q != NULL; q = q->next) {
+            axk_lo_dl_consume(c, (const uint8_t *)q->payload, (uint32_t)q->len);
+            if (c->done < 0) {
+                break;
+            }
+        }
+    } else {
+        uint32_t copy = p->tot_len;
+
+        if (c->rx_len + copy > c->rx_cap) {
+            c->overflow = 1U;
+            copy = (c->rx_len < c->rx_cap) ? (c->rx_cap - c->rx_len) : 0U;
+        }
+        if (copy > 0U) {
+            (void)pbuf_copy_partial(p, c->rx + c->rx_len, (uint16_t)copy, 0);
+            c->rx_len += copy;
+        }
+    }
+    tcp_recved(tpcb, p->tot_len);
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+static void axk_lo_err_cb(void *arg, err_t err)
+{
+    axk_lo_http_t *c = (axk_lo_http_t *)arg;
+
+    (void)err;
+    if (c != NULL) {
+        c->pcb = NULL;   /* lwIP 已释放 pcb */
+        c->done = -7;
+    }
+}
+
+static err_t axk_lo_connected_cb(void *arg, struct tcp_pcb *tpcb, err_t err)
+{
+    axk_lo_http_t *c = (axk_lo_http_t *)arg;
+
+    if ((c == NULL) || (err != ERR_OK)) {
+        if (c != NULL) {
+            c->done = -8;
+        }
+        return ERR_OK;
+    }
+    if (tcp_write(tpcb, c->req, (uint16_t)c->req_len, TCP_WRITE_FLAG_COPY) != ERR_OK) {
+        c->done = -9;
+        return ERR_OK;
+    }
+    (void)tcp_output(tpcb);
+    return ERR_OK;
+}
+
+static void axk_lo_close(void)
+{
+    LOCK_TCPIP_CORE();
+    if (s_lo_h.pcb != NULL) {
+        struct tcp_pcb *pcb = s_lo_h.pcb;
+
+        s_lo_h.pcb = NULL;
+        tcp_arg(pcb, NULL);
+        tcp_recv(pcb, NULL);
+        tcp_err(pcb, NULL);
+        if (tcp_close(pcb) != ERR_OK) {
+            tcp_abort(pcb);
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+}
+
+/* 发起一次 HTTP GET；返回 0=成功（done>0），<0=失败 */
+static int axk_lo_http_start(const char *url, uint8_t dl_mode, char *rx, uint32_t rx_cap, uint32_t timeout_ms)
+{
+    ip_addr_t ip;
+    uint16_t port = 80U;
+    char path[160];
+    char hosthdr[56];
+    const char *hp;
+    uint32_t hp_len;
+    const char *slash;
+    err_t e;
+    uint32_t t0;
+
+    if (axk_lo_parse_url(url, &ip, &port, path, sizeof(path)) != 0) {
+        AXK_LOGW("[lanota] bad url: %s", url);
+        return -1;
+    }
+    hp = url + 7;
+    slash = strchr(hp, '/');
+    hp_len = (slash != NULL) ? (uint32_t)(slash - hp) : (uint32_t)strlen(hp);
+    if (hp_len >= sizeof(hosthdr)) {
+        hp_len = sizeof(hosthdr) - 1U;
+    }
+    (void)memcpy(hosthdr, hp, hp_len);
+    hosthdr[hp_len] = '\0';
+
+    (void)snprintf(s_lo_req, sizeof(s_lo_req),
+                   "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, hosthdr);
+
+    (void)memset(&s_lo_h, 0, sizeof(s_lo_h));
+    s_lo_h.req = s_lo_req;
+    s_lo_h.req_len = (uint32_t)strlen(s_lo_req);
+    s_lo_h.rx = rx;
+    s_lo_h.rx_cap = rx_cap;
+    s_lo_h.dl_mode = dl_mode;
+    s_lo_h.dl_crc = 0xFFFFFFFFU;
+    s_lo_h.dl_total = s_lo_manifest.size;
+    s_lo_h.flash_addr = s_lo_dl_addr;
+
+    LOCK_TCPIP_CORE();
+    s_lo_h.pcb = tcp_new();
+    if (s_lo_h.pcb == NULL) {
+        UNLOCK_TCPIP_CORE();
+        return -2;
+    }
+    tcp_arg(s_lo_h.pcb, &s_lo_h);
+    tcp_recv(s_lo_h.pcb, axk_lo_recv_cb);
+    tcp_err(s_lo_h.pcb, axk_lo_err_cb);
+    e = tcp_connect(s_lo_h.pcb, &ip, port, axk_lo_connected_cb);
+    UNLOCK_TCPIP_CORE();
+    if (e != ERR_OK) {
+        axk_lo_close();
+        return -3;
+    }
+
+    t0 = axk_board_time_ms();
+    while ((s_lo_h.done == 0) && ((uint32_t)(axk_board_time_ms() - t0) < timeout_ms)) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (s_lo_h.done == 0) {
+        axk_lo_close();
+        AXK_LOGW("[lanota] http timeout");
+        return -4;
+    }
+    axk_lo_close();
+    if (s_lo_h.done < 0) {
+        return -5;
+    }
+    if (dl_mode == 0U) {
+        if (s_lo_h.overflow != 0U) {
+            return -6;
+        }
+        if (s_lo_h.rx_len < 12U) {
+            return -7;
+        }
+        if (strncmp(s_lo_h.rx, "HTTP/", 5) != 0) {
+            return -8;
+        }
+    } else if (s_lo_h.dl_error != 0U) {
+        return -9;
+    }
+    return 0;
+}
+
+/* ---------------- JSON 小解析 ---------------- */
+
+static const char *axk_lo_json_find(const char *json, const char *key)
+{
+    char pat[32];
+    const char *p;
+
+    (void)snprintf(pat, sizeof(pat), "\"%s\"", key);
+    p = strstr(json, pat);
+    if (p == NULL) {
+        return NULL;
+    }
+    p += strlen(pat);
+    while ((*p == ' ') || (*p == '\t') || (*p == '\n') || (*p == '\r')) {
+        p++;
+    }
+    if (*p != ':') {
+        return NULL;
+    }
+    p++;
+    while ((*p == ' ') || (*p == '\t') || (*p == '\n') || (*p == '\r')) {
+        p++;
+    }
+    return p;
+}
+
+static int axk_lo_json_str(const char *json, const char *key, char *out, uint32_t cap)
+{
+    const char *p = axk_lo_json_find(json, key);
+    uint32_t i = 0U;
+
+    if (p == NULL) {
+        return -1;
+    }
+    if (*p != '"') {
+        return -1;
+    }
+    p++;
+    while ((*p != '\0') && (*p != '"') && (i + 1U < cap)) {
+        if ((*p == '\\') && (p[1] != '\0')) {
+            p++;
+            if (*p == 'n') {
+                out[i++] = '\n';
+            } else if (*p == 't') {
+                out[i++] = '\t';
+            } else {
+                out[i++] = *p;
+            }
+            p++;
+        } else {
+            out[i++] = *p++;
+        }
+    }
+    out[i] = '\0';
+    return 0;
+}
+
+static int axk_lo_json_u32(const char *json, const char *key, uint32_t *out)
+{
+    const char *p = axk_lo_json_find(json, key);
+    char *end = NULL;
+    unsigned long v;
+
+    if (p == NULL) {
+        return -1;
+    }
+    v = strtoul(p, &end, 0);
+    if (end == p) {
+        return -1;
+    }
+    *out = (uint32_t)v;
+    return 0;
+}
+
+/* ---------------- 轮询 / manifest ---------------- */
+
+static int axk_lo_is_newer(const axk_lan_ota_manifest_t *m)
+{
+    if (m->valid == 0U) {
+        return 0;
+    }
+    if ((m->build[0] != '\0') && (strcmp(m->build, AXK_FW_COMMIT) != 0)) {
+        return 1;
+    }
+    if ((m->version[0] != '\0') && (strcmp(m->version, axk_sys_version()) != 0)) {
+        return 1;
+    }
+    return 0;
+}
+
+static void axk_lo_poll_once(void)
+{
+    bool conn = false;
+    char url[256];
+    char *body;
+    int rc;
+    int status;
+
+    axk_wifi_get_status(&conn, NULL, NULL);
+    if (!conn) {
+        return;
+    }
+    (void)snprintf(url, sizeof(url), "%s/ota/latest", AXK_LAN_OTA_BASE_URL);
+    rc = axk_lo_http_start(url, 0U, s_lo_rx, sizeof(s_lo_rx), 5000U);
+    if (rc != 0) {
+        AXK_LOGW("[lanota] poll failed rc=%d", rc);
+        return;
+    }
+    status = atoi(s_lo_rx + 9);
+    if ((status == 204) || (status == 304)) {
+        axk_lo_set_state(AXK_LAN_OTA_LATEST);
+        AXK_LOGI("[lanota] poll -> 204 no update");
+        return;
+    }
+    if (status != 200) {
+        AXK_LOGW("[lanota] poll status=%d", status);
+        return;
+    }
+    body = strstr(s_lo_rx, "\r\n\r\n");
+    if (body == NULL) {
+        AXK_LOGW("[lanota] no body");
+        return;
+    }
+    body += 4;
+    (void)memset(&s_lo_manifest, 0, sizeof(s_lo_manifest));
+    s_lo_manifest.valid = 1U;
+    (void)axk_lo_json_str(body, "version", s_lo_manifest.version, sizeof(s_lo_manifest.version));
+    (void)axk_lo_json_str(body, "build", s_lo_manifest.build, sizeof(s_lo_manifest.build));
+    (void)axk_lo_json_u32(body, "size", &s_lo_manifest.size);
+    (void)axk_lo_json_u32(body, "crc32", &s_lo_manifest.crc32);
+    (void)axk_lo_json_str(body, "url", s_lo_manifest.url, sizeof(s_lo_manifest.url));
+    (void)axk_lo_json_str(body, "notes", s_lo_manifest.notes, sizeof(s_lo_manifest.notes));
+    if (s_lo_manifest.size == 0U) {
+        s_lo_manifest.valid = 0U;
+        AXK_LOGW("[lanota] manifest has no size -> ignore");
+        return;
+    }
+    axk_lo_bump_seq();
+    if (axk_lo_is_newer(&s_lo_manifest) != 0) {
+        axk_lo_set_state(AXK_LAN_OTA_AVAILABLE);
+        AXK_LOGI("[lanota] update available: version=%s build=%s size=%u crc=%08x",
+                 s_lo_manifest.version, s_lo_manifest.build, (unsigned)s_lo_manifest.size,
+                 (unsigned)s_lo_manifest.crc32);
+    } else {
+        axk_lo_set_state(AXK_LAN_OTA_LATEST);
+        AXK_LOGI("[lanota] already latest (ver=%s build=%s)", s_lo_manifest.version,
+                 s_lo_manifest.build);
+    }
+}
+
+/* ---------------- 下载写非活动 bank ---------------- */
+
+static int axk_lo_download(void)
+{
+    pt_table_id_type active;
+    uint8_t inactive;
+    uint32_t addr;
+    uint32_t maxlen;
+    uint32_t prev_len;
+    char url[256];
+    int rc;
+
+    if (s_lo_manifest.valid == 0U) {
+        return -1;
+    }
+    if (s_lo_manifest.url[0] == '\0') {
+        AXK_LOGW("[lanota] manifest no url");
+        return -2;
+    }
+    if (strncmp(s_lo_manifest.url, "http://", 7) == 0) {
+        (void)snprintf(url, sizeof(url), "%s", s_lo_manifest.url);
+    } else {
+        (void)snprintf(url, sizeof(url), "%s%s", AXK_LAN_OTA_BASE_URL, s_lo_manifest.url);
+    }
+
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
+    active = pt_table_get_active_partition_need_lock(s_lo_pt);
+    if ((active == PT_TABLE_ID_INVALID) ||
+        (pt_table_get_active_entries_by_name(&s_lo_pt[active], (uint8_t *)"FW", &s_lo_fw) != 0)) {
+        AXK_LOGW("[lanota] partition table error");
+        return -3;
+    }
+    inactive = (uint8_t)(!(s_lo_fw.active_index & 0x01U));
+    addr = s_lo_fw.start_address[inactive];
+    maxlen = s_lo_fw.max_len[inactive];
+    if ((s_lo_manifest.size < 16U) || (s_lo_manifest.size > maxlen)) {
+        AXK_LOGW("[lanota] image size out of range: %u > %u", (unsigned)s_lo_manifest.size,
+                 (unsigned)maxlen);
+        return -4;
+    }
+    prev_len = s_lo_fw.len;
+
+    axk_lo_set_state(AXK_LAN_OTA_DOWNLOADING);
+    s_lo_dl_pct = 0U;
+    AXK_LOGI("[lanota] download start: bank=%u addr=0x%08x size=%u", (unsigned)inactive,
+             (unsigned)addr, (unsigned)s_lo_manifest.size);
+    {
+        uint32_t erase_len = (s_lo_manifest.size + 0xFFFU) & ~0xFFFU;
+        uint32_t eoff;
+
+        for (eoff = 0U; eoff < erase_len; eoff += 65536U) {
+            uint32_t n = erase_len - eoff;
+
+            if (n > 65536U) {
+                n = 65536U;
+            }
+            if (axk_board_flash_erase(addr + eoff, n) != 0) {
+                AXK_LOGW("[lanota] erase failed at 0x%08x", (unsigned)(addr + eoff));
+                axk_lo_set_state(AXK_LAN_OTA_FAILED);
+                return -5;
+            }
+            if ((g_axk_osal != NULL) && (g_axk_osal->wdg_feed != NULL)) {
+                g_axk_osal->wdg_feed();   /* 擦除 2.5MB 会超过 4s WDT：按 64KB 分块并喂狗 */
+            }
+        }
+    }
+    (void)axk_ota_meta_begin_transfer(s_lo_manifest.size, s_lo_manifest.crc32);
+
+    s_lo_dl_pct = 0U;
+    s_lo_dl_addr = addr;
+    rc = axk_lo_http_start(url, 1U, NULL, 0U, 120000U);
+    if (rc != 0) {
+        AXK_LOGW("[lanota] download http failed rc=%d", rc);
+        axk_lo_set_state(AXK_LAN_OTA_FAILED);
+        return -6;
+    }
+    if (s_lo_h.blk_len > 0U) {
+        (void)axk_lo_dl_flush(&s_lo_h);
+    }
+    if ((s_lo_h.dl_off != s_lo_manifest.size) ||
+        ((s_lo_h.dl_crc ^ 0xFFFFFFFFU) != s_lo_manifest.crc32)) {
+        AXK_LOGW("[lanota] verify failed off=%u/%u crc=%08x want=%08x", (unsigned)s_lo_h.dl_off,
+                 (unsigned)s_lo_manifest.size, (unsigned)(s_lo_h.dl_crc ^ 0xFFFFFFFFU),
+                 (unsigned)s_lo_manifest.crc32);
+        axk_lo_set_state(AXK_LAN_OTA_FAILED);
+        return -7;
+    }
+    {
+        uint8_t lead[16];
+
+        if ((axk_board_flash_read(addr, lead, sizeof(lead)) != 0) ||
+            (memcmp(lead, "BFNP", 4U) != 0) || (memcmp(lead + 8U, "FCFG", 4U) != 0)) {
+            AXK_LOGW("[lanota] image header check failed");
+            axk_lo_set_state(AXK_LAN_OTA_FAILED);
+            return -8;
+        }
+    }
+    /* 提交前重读分区表（镜像长度变了） */
+    pt_table_set_flash_operation(axk_board_flash_erase, axk_board_flash_write, axk_board_flash_read);
+    active = pt_table_get_active_partition_need_lock(s_lo_pt);
+    if ((active == PT_TABLE_ID_INVALID) ||
+        (pt_table_get_active_entries_by_name(&s_lo_pt[active], (uint8_t *)"FW", &s_lo_fw) != 0)) {
+        axk_lo_set_state(AXK_LAN_OTA_FAILED);
+        return -9;
+    }
+    s_lo_fw.len = s_lo_manifest.size;
+    s_lo_fw.active_index = inactive;
+    s_lo_fw.age++;
+    if (pt_table_update_entry((pt_table_id_type)!active, &s_lo_pt[active], &s_lo_fw) != 0) {
+        AXK_LOGW("[lanota] pt update failed");
+        axk_lo_set_state(AXK_LAN_OTA_FAILED);
+        return -10;
+    }
+    (void)axk_ota_meta_mark_pending(inactive, s_lo_manifest.size, s_lo_manifest.crc32, prev_len);
+    axk_lo_set_state(AXK_LAN_OTA_DONE);
+    AXK_LOGI("[lanota] download ok -> mark_pending bank=%u, reboot in 1s", (unsigned)inactive);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    axk_ota_meta_reboot();
+    return 0;
+}
+
+/* ---------------- 任务 ---------------- */
+
+static void axk_lo_task(void *arg)
+{
+    uint32_t waited = 0U;
+
+    (void)arg;
+    AXK_LOGI("[lanota] task start: base=%s poll=%ums", AXK_LAN_OTA_BASE_URL,
+             (unsigned)AXK_LAN_OTA_POLL_MS);
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        waited += 100U;
+        if (s_lo_check_now != 0U) {
+            s_lo_check_now = 0U;
+            waited = 0U;
+            if (s_lo_state != AXK_LAN_OTA_DOWNLOADING) {
+                axk_lo_poll_once();
+            }
+        } else if (waited >= AXK_LAN_OTA_POLL_MS) {
+            waited = 0U;
+            if (s_lo_state != AXK_LAN_OTA_DOWNLOADING) {
+                axk_lo_poll_once();
+            }
+        }
+        if ((s_lo_dl_request != 0U) && (s_lo_state == AXK_LAN_OTA_AVAILABLE)) {
+            s_lo_dl_request = 0U;
+            (void)axk_lo_download();
+        }
+    }
+}
+
+/* ---------------- 对外 API ---------------- */
+
+void axk_lan_ota_init(void)
+{
+    if (s_lo_started != 0U) {
+        return;
+    }
+    s_lo_started = 1U;
+    s_lo_state = AXK_LAN_OTA_IDLE;
+    if (xTaskCreate(axk_lo_task, "axk_lanota", (configSTACK_DEPTH_TYPE)AXK_LO_TASK_WORDS, NULL,
+                    tskIDLE_PRIORITY + 2U, NULL) != pdPASS) {
+        AXK_LOGE("[lanota] task create failed");
+        s_lo_started = 0U;
+    }
+}
+
+void axk_lan_ota_check_now(void)
+{
+    s_lo_check_now = 1U;
+}
+
+const axk_lan_ota_manifest_t *axk_lan_ota_manifest(void)
+{
+    return &s_lo_manifest;
+}
+
+axk_lan_ota_state_t axk_lan_ota_state(void)
+{
+    return s_lo_state;
+}
+
+int axk_lan_ota_update_available(void)
+{
+    return (s_lo_state == AXK_LAN_OTA_AVAILABLE) ? 1 : 0;
+}
+
+uint32_t axk_lan_ota_seq(void)
+{
+    return s_lo_seq;
+}
+
+int axk_lan_ota_start_download(void)
+{
+    if (s_lo_state != AXK_LAN_OTA_AVAILABLE) {
+        return -1;
+    }
+    s_lo_dl_request = 1U;
+    return 0;
+}
+
+uint32_t axk_lan_ota_progress_pct(void)
+{
+    return s_lo_dl_pct;
+}
+
+
+/* ---------------- 调试 CLI（可留：lanota status|check|download|click） ---------------- */
+
+static int cmd_lanota(int argc, char **argv)
+{
+    if ((argc >= 2) && (strcmp(argv[1], "check") == 0)) {
+        axk_lan_ota_check_now();
+        AXK_LOGI("[lanota] cli: check now");
+        return 0;
+    }
+    if ((argc >= 2) && (strcmp(argv[1], "download") == 0)) {
+        int r = axk_lan_ota_start_download();
+
+        AXK_LOGI("[lanota] cli: download rc=%d", r);
+        return 0;
+    }
+    if ((argc >= 2) && (strcmp(argv[1], "click") == 0)) {
+        axk_ui_ota_alert_activate();
+        return 0;
+    }
+    AXK_LOGI("[lanota] state=%d pct=%u ver=%s build=%s size=%u crc=%08x url=%s",
+             (int)s_lo_state, (unsigned)s_lo_dl_pct, s_lo_manifest.version, s_lo_manifest.build,
+             (unsigned)s_lo_manifest.size, (unsigned)s_lo_manifest.crc32, s_lo_manifest.url);
+    return 0;
+}
+
+SHELL_CMD_EXPORT_ALIAS(cmd_lanota, lanota, "LAN OTA: status | check | download | click");

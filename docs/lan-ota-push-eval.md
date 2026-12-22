@@ -114,3 +114,56 @@
 - 「检查更新」按钮 = 立即触发一次 poll（不等 10s）。
 - 流量/内存：请求 ~100B、响应 JSON < 300B，10s 一次 ≈ 8.6k 次/天，局域网无压力；HTTP 客户端只需一个 socket + 小静态缓冲。
 - 注：原文「不能轮询」由本次拍板覆盖为「HTTP 定期轮询 10s」。
+
+---
+
+## 9. 实现（2026-12-22）
+
+### 代码
+
+- `app/ota/axk_lan_ota.{h,c}`：HTTP(raw TCP) 轮询任务（10s）→ 解析 manifest → 状态机 →
+  下载写非活动 bank → CRC/头校验 → 分区表切换 → `axk_ota_meta_mark_pending` → 1s 后复位。
+  - **唯一配置点**：`app/ota/axk_lan_ota.h` 的 `AXK_LAN_OTA_BASE_URL`（默认 `http://192.168.16.8:8770`）。
+    切生产环境只改这一行 URL；请求 `{BASE}/ota/latest`。
+  - URL 支持 IPv4 或域名（lwIP `dns_gethostbyname`，3s 超时）；不支持 HTTPS（无 TLS，临时方案）。
+  - manifest：`{"version":"v0.2.0-lan","build":"lan-test-1","size":2573328,"crc32":53106a9e,
+    "url":"http://192.168.16.8:8770/ota/fw.bin","notes":"..."}`；`build` 与 `AXK_FW_COMMIT` 或
+    `version` 与 `axk_sys_version()` 不同 → 有更新；`204` → 无更新。
+  - 下载：HTTP GET → 2KB 块 → 擦除(64KB 分块，每块喂 WDT) → 写非活动 bank → 累计 CRC32 对照 manifest
+    → 读回首 16B 验 BFNP/FCFG → `pt_table_update_entry` → `axk_ota_meta_mark_pending` → 复位
+    → boot 的 PENDING/tries 回滚逻辑照旧（本次启动后 10s 内 `axk_ota_meta_confirm` 已 CONFIRMED）。
+  - 不轮询的语义已被拍板覆盖为每 10s 的 HTTP 轮询；WiFi 未连 / 超时跳过本轮。
+  - 调试 CLI：`lanota status|check|download|click`（UART shell）。
+- `app/ui/axk_home_ui.c`：
+  - 提示栏新增第 4 条（`s_alert_box[3]`）：「发现新版本 vX.Y.Z · 查看>」，优先级
+    `接入提示 > 异常 > 更新 > 警告`；不受「不再提示(muted)」影响。
+  - 点击 → `axk_ui_ota_alert_activate()` → 设置展开完成后 `axk_set_update_enter()` → U1 检查 →
+    真实状态：有更新 → U3；已最新 → U2；查不到/超时 → U5。
+  - U3 的版本/大小/更新内容来自 manifest（不再用演示常量）；U4 进度来自 `axk_lan_ota_progress_pct()`；
+    「立即更新」→ `axk_lan_ota_start_download()`；完成后显示「更新完成，即将重启」。
+  - 主页 1s 刷新里比较 `axk_lan_ota_seq()` 变化 → 调 `axk_home_alert_update()`（有新版本时打
+    `[ui] ota alert shown: 提示栏 -> 发现新版本 ...`）。
+- `app/main.c`: `axk_lan_ota_init()`（在 `axk_prog_runtime_start()` 之后）。
+- `CMakeLists.txt`: `app/ota` include + `axk_lan_ota.c`。
+- `tools/lan_ota_server.py`：临时 PC 测试服务器
+  `python tools/lan_ota_server.py --host 0.0.0.0 --port 8770 --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --version v0.2.0-lan --build lan-test-1 --base http://<PC_IP>:8770`
+  → `/ota/latest`(JSON) + `/ota/fw.bin`；`--no-update` 时 204。
+
+### 实机验证（`8645617` 之后，2026-12-22）
+
+- boot → `[lanota] task start: base=http://192.168.16.8:8770 poll=10000ms` →
+  `[lanota] update available: version=v0.2.0-lan build=lan-test-1 size=2573328 crc=53106a9e` ✓
+- `lanota click`（=点提示栏）：`[ui] ota alert click -> open update page` → `set open` → `set opened` →
+  `set update enter` → zoom → `[ui] set update: check -> new version v0.2.0-lan available` →
+  `[ui] set update page -> U3 found` ✓；`[ui] ota alert shown: 提示栏 -> 发现新版本 v0.2.0-lan` ✓
+- `lanota download`：`[lanota] download start: bank=1 addr=0x00310000 size=2573328` →
+  `[lanota] download ok -> mark_pending bank=1, reboot in 1s` → 约 23.8s 后 reboot →
+  `[boot] fw bank=1 ...` → `[ota] 启动尝试 1/3` → 10s 后 `ota info`: `state=2(CONFIRMED) bank=1`.
+- 之后再次 poll 仍正常（新 bank 上 same build）。
+
+### 注意
+
+- 下载擦 2.5MB 会超过 4s AON WDT：擦除按 64KB 分块并在每块/每 2KB 写后 `g_axk_osal->wdg_feed()`。
+- 重启后串口会打 `[wdt] previous reset was watchdog`（此前 `device.reboot` 也如此）——确认不是异常回滚：
+  `ota info` 为 `state=2`（CONFIRMED），bank=1 正常运行。
+- 未做断点续传（失败重下整包）；未做签名（临时 LAN）。

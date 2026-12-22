@@ -13,6 +13,8 @@
  * 1s 刷新：RTC 时间/日期/星期、WiFi 状态、DDCP Power 遥测快照（1.7 电流/位图）→ 正常(蓝)/待机(灰)/未知(黄)。
  * 6 路卡片显示 3 s 平均电流（整 mA），详情弹层显示瞬时/最大/最小电流与 DDCP tools/list 元数据。
  */
+#include "axk_lan_ota.h"
+#include "axk/common/axk_abi.h"
 #include "lvgl.h"
 #include "aipi_os_io.h"
 
@@ -156,9 +158,9 @@ static lv_obj_t *s_card_modal_age;
 static uint32_t s_card_modal_idx;
 static uint32_t s_card_modal_seq;
 static uint8_t s_card_modal_wait;
-static lv_obj_t *s_alert_box[3];
-static lv_obj_t *s_alert_text[3];
-static lv_obj_t *s_alert_more[3];
+static lv_obj_t *s_alert_box[4];
+static lv_obj_t *s_alert_text[4];
+static lv_obj_t *s_alert_more[4];
 static lv_timer_t *s_refresh_timer;
 /** @brief 异常汇总窗口「不再显示」：本次上电隐藏异常/警告提示栏（重启后恢复） */
 static uint8_t s_alert_muted;
@@ -424,6 +426,11 @@ static void axk_home_alert_row_click_cb(lv_event_t *e)
  * 每行：左侧色条、CHx·名称 + 状态 tag、原因/更新时间、右值 + 单位 + ›；点行进入卡片详情。
  * 底部两个按钮：「关闭」+「不再显示」（本次上电隐藏提示栏，重启恢复）。
  */
+static void axk_set_open_commit(void);
+static void axk_set_update_enter(void);
+/** @brief 提示栏点「发现新版本」→ 设置展开完成后自动进入系统更新页 */
+static uint8_t s_ota_jump_pending;
+
 static void axk_home_alert_click_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) {
@@ -620,6 +627,22 @@ static void axk_home_alert_click_cb(lv_event_t *e)
 /**
  * @brief 状态栏下方的异常/警告提示栏（红色=异常，黄色=警告；正常时不显示）
  */
+/* 提示栏「发现新版本」动作：展开设置并跳到系统更新页（点击 / CLI 测试共用） */
+void axk_ui_ota_alert_activate(void)
+{
+    AXK_LOGI("[ui] ota alert click -> open update page");
+    s_ota_jump_pending = 1U;
+    axk_set_open_commit();   /* 内部自带 s_set_open/closing 判断 */
+}
+
+static void axk_home_ota_alert_click_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    axk_ui_ota_alert_activate();
+}
+
 static void axk_home_alert_update(void)
 {
     uint32_t i;
@@ -628,11 +651,25 @@ static void axk_home_alert_update(void)
     uint32_t ia = 0U;
     uint32_t iw = 0U;
     char buf[96];
+    uint8_t ota = (axk_lan_ota_update_available() != 0) ? 1U : 0U;
+
+    if (ota != 0U) {
+        const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
+
+        (void)snprintf(buf, sizeof(buf), "发现新版本 %s",
+                       ((m != NULL) && (m->version[0] != '\0')) ? m->version : "");
+        lv_label_set_text(s_alert_text[3], buf);
+    }
+    lv_obj_add_flag(s_alert_box[3], LV_OBJ_FLAG_HIDDEN);
 
     if (s_alert_muted != 0U) {
         lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
+        /* 有更新时不受「不再提示」影响（要能点进更新页） */
+        if (ota != 0U) {
+            lv_obj_remove_flag(s_alert_box[3], LV_OBJ_FLAG_HIDDEN);
+        }
         return;
     }
 
@@ -642,6 +679,7 @@ static void axk_home_alert_update(void)
         lv_obj_remove_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[3], LV_OBJ_FLAG_HIDDEN);
         return;
     }
     lv_obj_add_flag(s_alert_box[2], LV_OBJ_FLAG_HIDDEN);
@@ -660,7 +698,7 @@ static void axk_home_alert_update(void)
         }
     }
 
-    /* 提示栏同一时间只显示一条：异常优先，无异常时才显示警告（避免堆叠遮挡下面的元素） */
+    /* 提示栏同一时间只显示一条：异常优先；无异常时有更新显示更新（压过警告），否则显示警告 */
     if (na > 0U) {
         (void)snprintf(buf, sizeof(buf), "%u 项异常· CH%u %s异常", (unsigned)na, (unsigned)(ia + 1U),
                        s_port_name[ia]);
@@ -671,6 +709,11 @@ static void axk_home_alert_update(void)
     }
 
     lv_obj_add_flag(s_alert_box[0], LV_OBJ_FLAG_HIDDEN);
+    if (ota != 0U) {
+        lv_obj_remove_flag(s_alert_box[3], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_alert_box[1], LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
     if (nw > 0U) {
         (void)snprintf(buf, sizeof(buf), "%u 项警告· CH%u %s警告", (unsigned)nw, (unsigned)(iw + 1U),
                        s_port_name[iw]);
@@ -722,6 +765,19 @@ static void axk_home_alert_create(lv_obj_t *s)
         }
         lv_obj_add_flag(s_alert_box[k], LV_OBJ_FLAG_HIDDEN);
     }
+
+    /* 第 4 条：发现新版本（可点 → 系统更新页） */
+    s_alert_box[3] = axk_home_box(s, AXK_HOME_STATUS_X, AXK_HOME_STATUS_Y,
+                                  AXK_HOME_STATUS_W, AXK_HOME_STATUS_H, AXK_HOME_STATUS_RADIUS,
+                                  0x0B0B0B, LV_OPA_COVER, 0x3F9BFFU, LV_OPA_COVER, 1);
+    lv_obj_add_flag(s_alert_box[3], LV_OBJ_FLAG_CLICKABLE);
+    axk_home_press_feedback(s_alert_box[3], 0x1D2530U, 0U);
+    lv_obj_add_event_cb(s_alert_box[3], axk_home_ota_alert_click_cb, LV_EVENT_CLICKED, NULL);
+    s_alert_text[3] = axk_home_label(s_alert_box[3], "", 0x6CB1FFU, &axk_home_font18, 0, 0);
+    lv_obj_align(s_alert_text[3], LV_ALIGN_LEFT_MID, 16, 0);
+    s_alert_more[3] = axk_home_label(s_alert_box[3], "查看>", 0x6CB1FFU, &axk_home_font18, 0, 0);
+    lv_obj_align(s_alert_more[3], LV_ALIGN_RIGHT_MID, -14, 0);
+    lv_obj_add_flag(s_alert_box[3], LV_OBJ_FLAG_HIDDEN);
 }
 
 /**
@@ -5166,9 +5222,13 @@ static void axk_set_upd_btn_cb(lv_event_t *e)
         AXK_LOGI("[ui] set update: leave (user)");
         axk_set_update_leave();
         break;
-    case 1U:    /* 立即更新 → U4 */
-        AXK_LOGI("[ui] set update: install now (demo progress)");
-        axk_set_upd_show(AXK_SET_U_DOWN);
+    case 1U:    /* 立即更新 → 开始真实 HTTP 下载 → U4 */
+        AXK_LOGI("[ui] set update: install now -> lan ota download");
+        if (axk_lan_ota_start_download() == 0) {
+            axk_set_upd_show(AXK_SET_U_DOWN);
+        } else {
+            axk_set_upd_show(AXK_SET_U_FAIL);
+        }
         break;
     case 2U:    /* 取消更新 → U3 */
         AXK_LOGI("[ui] set update: cancel -> U3");
@@ -5305,26 +5365,52 @@ static void axk_set_upd_page_build(uint8_t idx)
         lv_obj_align(chip, LV_ALIGN_TOP_MID, 0, 63);
         lv_obj_center(cl);
     }
-    (void)axk_set_center_label(u, AXK_SET_REL_VERSION, 0xFFFFFFU, &axk_set_font_num38, 94);
-    (void)axk_set_center_label(u, "更新包 12.4 MB · 2026-12-20 发布 · 当前 " AXK_SET_CUR_VER,
-                               AXK_SET_COL_DIM, &axk_set_font_small13, 142);
     {
-        lv_obj_t *notes = axk_home_box(u, 15, 176, 430, 126, 19, AXK_SET_COL_CARD, LV_OPA_COVER,
-                                       AXK_SET_COL_CARDBD, LV_OPA_COVER, 1);
-        static const char *const nt[3] = {
-            "新增 氛围灯 HSV 调色板与亮度竖条",
-            "优化 设置页字号与滑动体验",
-            "修复 WiFi 断开后状态不同步问题"
-        };
+        const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
+        char vbuf[32];
+        char sbuf[96];
+        char nbuf[3][48];
         uint8_t k;
+        lv_obj_t *notes;
+        const char *nn;
+        uint32_t total_kb = ((m != NULL) ? m->size : 0U) / 1024U;
 
+        (void)snprintf(vbuf, sizeof(vbuf), "%s",
+                       ((m != NULL) && (m->version[0] != '\0')) ? m->version : "新版本");
+        (void)axk_set_center_label(u, vbuf, 0xFFFFFFU, &axk_set_font_num38, 94);
+        (void)snprintf(sbuf, sizeof(sbuf), "更新包 %u KB · 当前 %s", (unsigned)total_kb,
+                       axk_sys_version());
+        (void)axk_set_center_label(u, sbuf, AXK_SET_COL_DIM, &axk_set_font_small13, 142);
+        notes = axk_home_box(u, 15, 176, 430, 126, 19, AXK_SET_COL_CARD, LV_OPA_COVER,
+                             AXK_SET_COL_CARDBD, LV_OPA_COVER, 1);
+        for (k = 0U; k < 3U; k++) {
+            nbuf[k][0] = '\0';
+        }
+        nn = ((m != NULL) && (m->notes[0] != '\0')) ? m->notes : "含新版本更新";
+        {
+            uint32_t i = 0U;
+            uint8_t row = 0U;
+
+            while ((nn[i] != '\0') && (row < 3U)) {
+                uint32_t j = 0U;
+
+                while ((nn[i] != '\0') && (nn[i] != '\n') && (j + 1U < sizeof(nbuf[0]))) {
+                    nbuf[row][j++] = nn[i++];
+                }
+                nbuf[row][j] = '\0';
+                while (nn[i] == '\n') {
+                    i++;
+                }
+                row++;
+            }
+        }
         (void)axk_home_label(notes, "更新内容", AXK_SET_COL_DIM, &axk_set_font_small13, 15, 13);
         for (k = 0U; k < 3U; k++) {
             int32_t yy = 37 + (int32_t)k * 28;
 
             (void)axk_home_box(notes, 15, yy + 7, 6, 6, 3, AXK_SET_COL_ACCENT, LV_OPA_COVER, 0,
                                LV_OPA_TRANSP, 0);
-            (void)axk_home_label(notes, nt[k], 0xE6EAF0U, &axk_set_font_body14, 30, yy);
+            (void)axk_home_label(notes, nbuf[k], 0xE6EAF0U, &axk_set_font_body14, 30, yy);
         }
     }
     (void)axk_set_center_label(u, "更新期间请保持通电与联网", 0x7D8590U, &axk_set_font_small13, 316);
@@ -5386,8 +5472,10 @@ static void axk_set_upd_page_build(uint8_t idx)
  */
 static void axk_set_upd_progress_set(uint32_t pct)
 {
-    char buf[48];
-    uint32_t dl;
+    char buf[64];
+    const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
+    uint32_t total_kb = (m != NULL) ? (m->size / 1024U) : 0U;
+    uint32_t cur_kb;
 
     if (pct > 100U) {
         pct = 100U;
@@ -5396,15 +5484,10 @@ static void axk_set_upd_progress_set(uint32_t pct)
     snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
     lv_label_set_text(s_upd_pct_lbl, buf);
     lv_obj_set_width(s_upd_fill, (398 * (int32_t)pct) / 100);
-    dl = (124U * pct + 50U) / 100U;                 /* 0.1 MB 单位 */
-    snprintf(buf, sizeof(buf), "%u.%u MB / 12.4 MB", (unsigned)(dl / 10U), (unsigned)(dl % 10U));
+    cur_kb = (total_kb * pct) / 100U;
+    snprintf(buf, sizeof(buf), "%u KB / %u KB", (unsigned)cur_kb, (unsigned)total_kb);
     lv_label_set_text(s_upd_bm_l, buf);
-    {
-        uint32_t left_s = ((AXK_SET_UP_DOWN_MS - (s_upd_t0 == 0U ? 0U : (uint32_t)(lv_tick_elaps(s_upd_t0) < AXK_SET_UP_DOWN_MS ? lv_tick_elaps(s_upd_t0) : AXK_SET_UP_DOWN_MS))) + 999U) / 1000U;
-
-        snprintf(buf, sizeof(buf), "剩余约 %u 秒", (unsigned)left_s);
-        lv_label_set_text(s_upd_bm_r, buf);
-    }
+    lv_label_set_text(s_upd_bm_r, "局域网 HTTP");
 }
 
 /**
@@ -5464,29 +5547,48 @@ static void axk_set_upd_timer_cb(lv_timer_t *t)
         return;
     }
     if (s_upd_page == AXK_SET_U_CHECK) {
-        if (lv_tick_elaps(s_upd_t0) >= AXK_SET_UP_CHECK_MS) {
+        uint32_t el = lv_tick_elaps(s_upd_t0);
+
+        if (el >= AXK_SET_UP_CHECK_MS) {
             bool conn = false;
+            axk_lan_ota_state_t st = axk_lan_ota_state();
 
             axk_wifi_get_status(&conn, NULL, NULL);
-            if (conn) {
-                AXK_LOGI("[ui] set update: check -> new version %s available", AXK_SET_REL_VERSION);
-                axk_set_upd_show(AXK_SET_U_FOUND);
-            } else {
+            if (!conn) {
                 AXK_LOGI("[ui] set update: check failed (no wifi)");
+                axk_set_upd_show(AXK_SET_U_FAIL);
+            } else if (st == AXK_LAN_OTA_AVAILABLE) {
+                const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
+
+                AXK_LOGI("[ui] set update: check -> new version %s available",
+                         (m != NULL) ? m->version : "");
+                axk_set_upd_show(AXK_SET_U_FOUND);
+            } else if (st == AXK_LAN_OTA_LATEST) {
+                AXK_LOGI("[ui] set update: check -> already latest");
+                axk_set_upd_show(AXK_SET_U_LATEST);
+            } else if (el >= 8000U) {
+                AXK_LOGI("[ui] set update: check timeout -> failed");
                 axk_set_upd_show(AXK_SET_U_FAIL);
             }
         }
     } else if ((s_upd_page == AXK_SET_U_DOWN) && (s_upd_done == 0U)) {
-        uint32_t el = lv_tick_elaps(s_upd_t0);
-        uint32_t pct = (el >= AXK_SET_UP_DOWN_MS) ? 100U : (el * 100U) / AXK_SET_UP_DOWN_MS;
+        axk_lan_ota_state_t st = axk_lan_ota_state();
 
-        if (pct != s_upd_pct) {
-            axk_set_upd_progress_set(pct);
-        }
-        if (pct >= 100U) {
+        if (st == AXK_LAN_OTA_DOWNLOADING) {
+            uint32_t pct = axk_lan_ota_progress_pct();
+
+            if (pct != s_upd_pct) {
+                axk_set_upd_progress_set(pct);
+            }
+            lv_label_set_text(s_upd_status, "正在下载更新包…");
+        } else if (st == AXK_LAN_OTA_DONE) {
+            axk_set_upd_progress_set(100U);
             s_upd_done = 1U;
-            lv_label_set_text(s_upd_status, "更新完成，请重启设备");
-            AXK_LOGI("[ui] set update: demo progress 100%%（无真实下载源，未刷机）");
+            lv_label_set_text(s_upd_status, "更新完成，即将重启");
+            AXK_LOGI("[ui] set update: lan ota done -> rebooting");
+        } else if (st == AXK_LAN_OTA_FAILED) {
+            AXK_LOGI("[ui] set update: lan ota failed -> U5");
+            axk_set_upd_show(AXK_SET_U_FAIL);
         }
     }
 }
@@ -5543,6 +5645,7 @@ static void axk_set_update_enter(void)
     }
     s_upd_active = 1U;
     s_upd_animating = 1U;
+    axk_lan_ota_check_now();          /* 进入更新页 = 立即 poll 一次（用户动作，非周期轮询） */
     for (i = 0U; i < AXK_SET_P_NUM; i++) {
         if (s_set_pg[i] != NULL) {
             s_set_pg_pending_release |= (uint8_t)(1U << i);   /* 挂起：等 zoom 完成再释放 */
@@ -6003,6 +6106,10 @@ static void axk_set_open_done(lv_anim_t *a)
     axk_set_slide_end(true);           /* 展开完成：恢复圆角 + 垫回 cover（此时已盖满全屏，不可见） */
     axk_set_release_finish_hold();     /* 展开完成：此时才释放 pending 的旧页 */
     AXK_LOGI("[ui] set opened");
+    if (s_ota_jump_pending != 0U) {
+        s_ota_jump_pending = 0U;
+        axk_set_update_enter();
+    }
 }
 
 /**
@@ -6841,6 +6948,22 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     uint32_t i;
 
     (void)t;
+    {
+        static uint32_t s_ota_seq_seen;
+
+        uint32_t sq = axk_lan_ota_seq();
+
+        if (sq != s_ota_seq_seen) {
+            s_ota_seq_seen = sq;
+            if (axk_lan_ota_update_available() != 0) {
+                const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
+
+                AXK_LOGI("[ui] ota alert shown: 提示栏 -> 发现新版本 %s",
+                         (m != NULL) ? m->version : "");
+            }
+            axk_home_alert_update();
+        }
+    }
     if ((s_rgb_open != 0U) || (s_rgb_closing != 0U) || (s_set_open != 0U) ||
         (s_set_closing != 0U) || (s_upd_active != 0U)) {
         /* 氛围灯页打开时主页被覆盖：暂停主页 1s 刷新，收起后下一拍自动恢复。

@@ -125,6 +125,7 @@ sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/link)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/service)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/core)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl)
+sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/ota)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/app/capability)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bsp/led)
 sdk_add_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/firmware/power)
@@ -149,6 +150,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/capability/axk_led_cap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl/axk_host_ctrl_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl/axk_prog_runtime.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ota/axk_lan_ota.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/uart/axk_ch9438.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/bus/axk_i2c1_bus.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/led/axk_ws2812.c
