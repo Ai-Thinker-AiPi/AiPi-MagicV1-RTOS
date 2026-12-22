@@ -95,3 +95,22 @@
 | 合计 | **3–5 天** |
 
 建议里程碑：P1 先只做「服务器 publish → 设备日志收到 `ota.available`」（无 UI）验证推送；P2 接提示栏+跳页；P3 接真实下载/写槽。
+
+---
+
+## 8. 决定（2026-12-22 用户拍板）—— 改用 HTTP 定期轮询，周期 10s
+
+放弃 MQTT / 长连接推送（协议栈 + 内存开销太大）。**只用 HTTP**：
+
+- 设备端每 **10s** 一次 `GET http://<server>:<port>/ota/latest`。单 TCP 连接、明文、小缓冲；不引 MQTT/TLS。
+- 响应：
+  - 有新版本 → `200` + JSON `{"version":"0.2.0","build":"<commit>","size":2552672,"crc32":"...","sha256":"...","url":"http://<server>:<port>/fw.bin","notes":"..."}`；
+  - 无更新 → `204 No Content`（或 `200` + 极小 `{"update":false}`）。
+  - 可选 `ETag` / `If-None-Match` → 无变化时 `304`，几乎零流量。
+- 比较：`axk_sys_version()` 恒 `0.1.0-dev`，比较用 `AXK_FW_COMMIT`（git 短 hash）或新增 semver；
+  不同 → `update_available=1` → 主页提示栏显示 `发现新版本 vX.Y.Z · 查看 >` → 点击 → 系统更新页 U3（真实数据填 `AXK_SET_REL_*`）。
+- 下载仍走 HTTP（`url` → 固件文件）→ 流式写非活动 bank → CRC → `mark_pending` → 复位 → boot 确认 / tries 回滚（既有机制）。
+- 轮询任务：独立低优先级任务（或主循环定时器），周期 10s；WiFi 未连或 timeout 时跳过这一次，不弹错；保留上次结果。
+- 「检查更新」按钮 = 立即触发一次 poll（不等 10s）。
+- 流量/内存：请求 ~100B、响应 JSON < 300B，10s 一次 ≈ 8.6k 次/天，局域网无压力；HTTP 客户端只需一个 socket + 小静态缓冲。
+- 注：原文「不能轮询」由本次拍板覆盖为「HTTP 定期轮询 10s」。
