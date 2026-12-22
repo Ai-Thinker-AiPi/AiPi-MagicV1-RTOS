@@ -104,8 +104,13 @@ static void axk_wifi_log_ip(void)
         if ((netif_is_up(n) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(n))) {
             continue;
         }
-        AXK_LOGI("[wifi] %s ip=%s gw=%s", n->name, ip4addr_ntoa(netif_ip4_addr(n)),
-                 ip4addr_ntoa(netif_ip4_gw(n)));
+        char ipbuf[16];
+        char gwbuf[16];
+
+        /* ip4addr_ntoa() 返回同一个 static 缓冲区：连续调两次会让 ip、gw 都指向第二个结果 */
+        (void)ip4addr_ntoa_r(netif_ip4_addr(n), ipbuf, (int)sizeof(ipbuf));
+        (void)ip4addr_ntoa_r(netif_ip4_gw(n), gwbuf, (int)sizeof(gwbuf));
+        AXK_LOGI("[wifi] %s ip=%s gw=%s", n->name, ipbuf, gwbuf);
     }
 }
 
@@ -815,8 +820,10 @@ int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len)
     if ((sta == NULL) || (netif_is_up(sta) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(sta))) {
         return -1;
     }
-    (void)strncpy(buf, ip4addr_ntoa(netif_ip4_addr(sta)), len - 1U);
-    buf[len - 1U] = '\0';
+    if (ip4addr_ntoa_r(netif_ip4_addr(sta), buf, (int)len) == NULL) {
+        buf[0] = '\0';
+        return -1;
+    }
     return 0;
 }
 
@@ -1093,9 +1100,7 @@ void axk_wifi_get_status(bool *connected, int *rssi, uint8_t *channel)
  */
 void axk_wifi_get_netinfo(char *ip, uint32_t ip_len, char *gw, uint32_t gw_len)
 {
-    struct netif *n;
-    const char *ips = "--";
-    const char *gws = "--";
+    struct netif *n = NULL;
 
     for (n = netif_list; n != NULL; n = n->next) {
         if ((n->name != NULL) && (strcmp(n->name, "lo") == 0)) {
@@ -1104,17 +1109,25 @@ void axk_wifi_get_netinfo(char *ip, uint32_t ip_len, char *gw, uint32_t gw_len)
         if ((netif_is_up(n) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(n))) {
             continue;
         }
-        ips = ip4addr_ntoa(netif_ip4_addr(n));
-        gws = ip4addr_ntoa(netif_ip4_gw(n));
         break;
     }
+    /* 注意：ip4addr_ntoa() 返回同一块 static 缓冲区——ip/gw 各转一次会把前者覆盖成后者
+     * （现象：IP 地址与网关显示成同一个值）。这里用 ip4addr_ntoa_r 各写各的缓冲区。 */
     if ((ip != NULL) && (ip_len != 0U)) {
-        (void)strncpy(ip, ips, ip_len - 1U);
-        ip[ip_len - 1U] = '\0';
+        if ((n != NULL) && (ip4addr_ntoa_r(netif_ip4_addr(n), ip, (int)ip_len) != NULL)) {
+            ip[ip_len - 1U] = '\0';
+        } else {
+            (void)strncpy(ip, "--", ip_len - 1U);
+            ip[ip_len - 1U] = '\0';
+        }
     }
     if ((gw != NULL) && (gw_len != 0U)) {
-        (void)strncpy(gw, gws, gw_len - 1U);
-        gw[gw_len - 1U] = '\0';
+        if ((n != NULL) && (ip4addr_ntoa_r(netif_ip4_gw(n), gw, (int)gw_len) != NULL)) {
+            gw[gw_len - 1U] = '\0';
+        } else {
+            (void)strncpy(gw, "--", gw_len - 1U);
+            gw[gw_len - 1U] = '\0';
+        }
     }
 }
 
