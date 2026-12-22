@@ -36,10 +36,10 @@
 
 ## P3 运行时验证补全
 
-- [ ] OSAL 真正中断上下文用例（当前 `*_isr` 只在任务上下文验证）
+- [x] OSAL 真正中断上下文用例（当前 `*_isr` 只在任务上下文验证）— 2026-12-22: `7e6bb4e` S7b 真 ISR（timer0 中断里 sem_give_isr/queue_send_isr）实机 PASS
 - [ ] `AXK_CHAN_HOST`（USB CDC）运行文件链路
-- [ ] 插件总线 UART2 / DDCP 联调
-- [ ] 看门狗 `wdg_feed` 接入
+- [x] 插件总线 UART2 / DDCP 联调 — 已由 DDCP v1.5.2/v1.6.0 联调实测覆盖（见 docs/power-board-ddcp.md：`[ddcp] ready: 8 caps`、pwr 读写/掩码/读数实测）
+- [x] 看门狗 `wdg_feed` 接入 — 2026-12-22: `61724f2` AON WDT 4s 超时，diag 1s 心跳喂；停喂→超时复位实测 PASS
 - [ ] OTA 掉电/跨版本/压缩镜像 soak
 
 ## P0 硬件待接入（暂不测试）
