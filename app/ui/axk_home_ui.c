@@ -2744,9 +2744,17 @@ static uint8_t s_cc_chstate[6];
 #define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
 #define AXK_CC_SWIPE_UP_START  24    /* CC 面板上滑折叠阈值(px)：与切页一致；防点击磁贴的抖动误折叠 */
 
-/** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度） */
+/** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度）
+ *
+ *  颜色模型统一为 V=100：s_rgb_color = axk_home_rgb_hsv_color(hue, sat)（等价于 RGB 最大通道=255），
+ *  亮度由 s_rgb_bright 百分比乘到 LED 上。
+ *  s_rgb_preset_col 必须与 hsv_color(hue,sat) 逐字节一致（下面数组由该公式生成），否则「色点显示」
+ *  与「选后真正写入 s_rgb_color/WS2812」两个口径会不一致。
+ *  旧表里的 #A17EE7(V≈90.6%)、#43DB9E(V≈85.9%) 是 V<100 的色，hsv_color(hue,sat) 算不出来
+ *  （260/45→#B28CFF、156/69→#4FFFB9）→ 点色点后一碰转盘颜色就变；#FF4D79/#1AB2FF 也差 1 LSB。
+ *  这里改成用 hsv_color(hue,sat) 的真值（V=100）。 */
 static const uint32_t s_rgb_preset_col[AXK_RGB_NUM_DOTS] = {
-    0xFFD8A8U, 0xFF8D29U, 0xFF4D79U, 0xA17EE7U, 0x1AB2FFU, 0x43DB9EU
+    0xFFD8A8U, 0xFF8D29U, 0xFF4C79U, 0xB28CFFU, 0x19B2FFU, 0x4FFFB9U
 };
 static const uint16_t s_rgb_preset_hue[AXK_RGB_NUM_DOTS] = {33U, 28U, 345U, 260U, 200U, 156U};
 static const uint8_t s_rgb_preset_sat[AXK_RGB_NUM_DOTS] = {34U, 84U, 70U, 45U, 90U, 69U};
@@ -2824,6 +2832,11 @@ static void axk_home_rgb_update_ui(void);
 static void axk_home_rgb_apply_now(void);
 static void axk_home_rgb_open(void);
 static void axk_home_rgb_close(int8_t dir);
+static void axk_home_rgb_ensure(void);
+static void axk_home_cc_ensure(void);
+static void axk_home_rgb_release(void);
+static void axk_home_cc_release(void);
+static void axk_home_gesture_bubble(lv_obj_t *o);
 static void axk_home_rgb_x_exec(void *var, int32_t v);
 static uint8_t axk_home_rgb_point_blocked(lv_point_t p);
 static void axk_home_cc_tile_long_cb(lv_event_t *e);
@@ -3134,6 +3147,53 @@ static void axk_home_cc_create(lv_obj_t *s)
     }
 
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    /* 懒创建的对象树不在 ui_create 的 gesture_bubble 遍历范围里 → 补上冒泡标志，
+     * 否则 CC 上的按压不会冒泡到 screen 的 press 状态机（收起手势失效）。 */
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    axk_home_gesture_bubble(s_cc);
+}
+
+
+/**
+ * @brief 确保控制中心已构建（懒创建：下拉跟手第一次显示时调用）
+ */
+static void axk_home_cc_ensure(void)
+{
+    if ((s_cc == NULL) && (s_home_screen != NULL)) {
+        axk_home_cc_create(s_home_screen);
+    }
+}
+
+/**
+ * @brief 释放控制中心整页（收起动画完成后）：delete 对象 + 清空全部内部指针
+ *
+ *  状态变量（s_cc_open/s_cc_time_on/s_cc_led_on/…）保留；create 时会重建并从状态回填
+ *  （s_cc_pwr_opt / s_cc_chstate 也是 create 里重置，再由 refresh 回填）。
+ */
+static void axk_home_cc_release(void)
+{
+    uint32_t i;
+
+    if (s_cc != NULL) {
+        lv_obj_delete(s_cc);
+    }
+    s_cc = NULL;
+    for (i = 0U; i < 3U; i++) {
+        s_cc_tile[i] = NULL;
+        s_cc_tile_circ[i] = NULL;
+        s_cc_tile_name[i] = NULL;
+        s_cc_icon_img[i] = NULL;
+    }
+    for (i = 0U; i < 6U; i++) {
+        s_cc_row[i] = NULL;
+        s_cc_bar[i] = NULL;
+        s_cc_chname[i] = NULL;
+        s_cc_chval[i] = NULL;
+        s_cc_chunit[i] = NULL;
+        s_cc_sw[i] = NULL;
+        s_cc_knob[i] = NULL;
+    }
 }
 
 /** @brief 控制中心状态刷新（1s，由主页刷新回调在展开时调用） */
@@ -3924,13 +3984,17 @@ static void axk_home_rgb_preset_cb(lv_event_t *e)
     }
     s_rgb_hue = s_rgb_preset_hue[i];
     s_rgb_sat = s_rgb_preset_sat[i];
-    s_rgb_color = s_rgb_preset_col[i];   /* 精确等于色点本身（含其 V<100% 的 #A17EE7/#43DB9E） */
+    /* 统一口径：用 hue/sat 走 hsv_color（V=100）→ 与转盘同一套数学；等于 s_rgb_preset_col[i] */
+    s_rgb_color = axk_home_rgb_hsv_color(s_rgb_hue, s_rgb_sat);
     axk_home_rgb_update_ui();
     if (s_cc_led_on != 0U) {
         axk_home_rgb_apply_now();
     }
-    AXK_LOGI("[ui] rgb preset %u h=%u s=%u color=#%06X", (unsigned)i, (unsigned)s_rgb_hue,
-             (unsigned)s_rgb_sat, (unsigned)s_rgb_color);
+    AXK_LOGI("[ui] rgb preset %u h=%u s=%u color=#%06X (dot=#%06X bright=%u -> led=%u,%u,%u)", (unsigned)i, (unsigned)s_rgb_hue,
+             (unsigned)s_rgb_sat, (unsigned)s_rgb_color, (unsigned)s_rgb_preset_col[i], (unsigned)s_rgb_bright,
+             (unsigned)(((s_rgb_color >> 16) & 0xFFU) * s_rgb_bright / 100U),
+             (unsigned)(((s_rgb_color >> 8) & 0xFFU) * s_rgb_bright / 100U),
+             (unsigned)((s_rgb_color & 0xFFU) * s_rgb_bright / 100U));
 }
 
 /** @brief 电源开关：与灯条磁贴共用 s_cc_led_on */
@@ -4010,6 +4074,8 @@ static void axk_home_rgb_close_done(lv_anim_t *a)
     s_rgb_animating = 0U;
     axk_home_rgb_cover_hide();
     axk_home_rgb_led_stop();           /* 离开 RGB 页 → 删掉 WS2812 worker */
+    axk_home_rgb_release();            /* 关闭动画完成 → 释放整页对象（懒建：下次横滑再建） */
+    AXK_LOGI("[ui] rgb closed + released");
 }
 
 /** @brief 打开动画完成：吸附 x=0、整页重绘、清 animating */
@@ -4052,7 +4118,11 @@ static void axk_home_rgb_open(void)
 {
     int32_t x;
 
-    if ((s_rgb == NULL) || (s_rgb_open != 0U)) {
+    if (s_rgb_open != 0U) {
+        return;
+    }
+    axk_home_rgb_ensure();             /* 懒创建（长按磁贴等非拖路径也要能建） */
+    if (s_rgb == NULL) {
         return;
     }
     if (s_cc != NULL) {
@@ -4065,6 +4135,7 @@ static void axk_home_rgb_open(void)
         (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
         lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_pos(s_cc, 0, 0);
+        axk_home_cc_release();         /* 直接切到 RGB 页：CC 已隐藏 → 懒建对象释放 */
     }
     s_rgb_open = 1U;
     s_rgb_closing = 0U;
@@ -4308,6 +4379,84 @@ static void axk_home_rgb_create(lv_obj_t *s)
     (void)axk_home_box(s_rgb, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
     axk_home_rgb_update_ui();
+    /* 懒创建对象树 → 补 EVENT_BUBBLE/GESTURE_BUBBLE（否则 RGB 页上的按压冒泡不到 screen 手势） */
+    lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    axk_home_gesture_bubble(s_rgb);
+}
+
+/**
+ * @brief 确保氛围灯页已构建（懒创建：横滑跟手第一次显示 / 长按磁贴进入前调用）
+ */
+static void axk_home_rgb_ensure(void)
+{
+    if ((s_rgb == NULL) && (s_home_screen != NULL)) {
+        axk_home_rgb_create(s_home_screen);
+    }
+}
+
+/**
+ * @brief 释放氛围灯页整页（关闭动画完成后）：delete 对象 + 清空全部内部指针 + 重置 UI 脏值缓存
+ *
+ *  s_rgb_hue/sat/bright/color/light、s_cc_led_on 等状态变量保留；
+ *  下次 create 后用 update_ui() 按状态回填（缓存置未知 → 全量刷新一遍）。
+ */
+static void axk_home_rgb_release(void)
+{
+    uint32_t i;
+
+    if (s_rgb_cover != NULL) {
+        lv_obj_delete(s_rgb_cover);
+        s_rgb_cover = NULL;
+    }
+    if (s_rgb != NULL) {
+        lv_obj_delete(s_rgb);
+    }
+    s_rgb = NULL;
+    s_rgb_wheel = NULL;
+    s_rgb_knob = NULL;
+    s_rgb_knob_dot = NULL;
+    s_rgb_chip = NULL;
+    s_rgb_chip_dot = NULL;
+    s_rgb_chip_txt = NULL;
+    s_rgb_sw = NULL;
+    s_rgb_sw_knob = NULL;
+    s_rgb_sun = NULL;
+    s_rgb_moon = NULL;
+    s_rgb_val = NULL;
+    s_rgb_pct = NULL;
+    s_rgb_vstage = NULL;
+    s_rgb_vhit = NULL;
+    s_rgb_card = NULL;
+    s_rgb_cardglow = NULL;
+    s_rgb_cardtop = NULL;
+    s_rgb_tray = NULL;
+    s_rgb_fill = NULL;
+    s_rgb_thumb = NULL;
+    s_rgb_thumb_dot = NULL;
+    for (i = 0U; i < 20U; i++) {
+        s_rgb_tick[i] = NULL;
+    }
+    for (i = 0U; i < 4U; i++) {
+        s_rgb_glow[i] = NULL;
+    }
+    for (i = 0U; i < 3U; i++) {
+        s_rgb_tglow[i] = NULL;
+    }
+    for (i = 0U; i < AXK_RGB_NUM_DOTS; i++) {
+        s_rgb_dot_ring_w[i] = NULL;
+        s_rgb_dot_ring_d[i] = NULL;
+        s_rgb_dot[i] = NULL;
+    }
+    /* UI 脏值缓存置「未知」→ 下次 create 的 update_ui 才会把当前状态全量回填到新控件 */
+    s_rgb_ui_color = 0xFFFFFFFFU;
+    s_rgb_ui_hue = 0xFFFFU;
+    s_rgb_ui_sat = 0xFFU;
+    s_rgb_ui_bright = 0xFFU;
+    s_rgb_ui_on = 0xFFU;
+    s_rgb_ui_sel = 0xFEU;
+    s_rgb_ui_tickmask = 0xFFFFU;
+    s_rgb_ui_chip_w = -1;
 }
 
 /* =====================================================================
@@ -6045,6 +6194,8 @@ static void axk_home_cc_close_done(lv_anim_t *a)
     lv_obj_set_pos(s_cc, 0, 0);
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
     s_cc_closing = 0U;
+    axk_home_cc_release();          /* 收起动画完成 → 释放整页对象（懒建：下次下拉再建） */
+    AXK_LOGI("[ui] cc closed + released");
 }
 
 /**
@@ -6362,6 +6513,10 @@ static void axk_home_cc_pressing(lv_point_t p)
                     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
                     lv_obj_set_pos(s_cc, 0, 0);
                 }
+                axk_home_rgb_ensure();      /* 懒创建：横滑跟手第一次显示时构建 RGB 整页 */
+                if (s_rgb == NULL) {
+                    return;
+                }
                 lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_move_foreground(s_rgb);
                 axk_home_rgb_cover_show();
@@ -6437,6 +6592,10 @@ static void axk_home_cc_pressing(lv_point_t p)
     }
     s_cc_drag_dy = dy;
     if (s_cc_drag_shown == 0U) {
+        axk_home_cc_ensure();          /* 懒创建：下拉跟手第一次显示时构建 CC 整页 */
+        if (s_cc == NULL) {
+            return;
+        }
         lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_pos(s_cc, 0, 0);
         axk_home_cc_refresh();
@@ -6620,8 +6779,8 @@ static void axk_home_cc_press_cb(lv_event_t *e)
     lv_indev_t *indev = lv_indev_active();
     lv_point_t p;
 
-    if ((indev == NULL) || (s_cc == NULL)) {
-        return;
+    if (indev == NULL) {
+        return;     /* 注意：s_cc/s_rgb 是懒创建的，不能因它们为 NULL 就拦掉手势 */
     }
     lv_indev_get_point(indev, &p);
     if (code == LV_EVENT_PRESSED) {
@@ -7121,8 +7280,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
         axk_home_card(s, i);
     }
     axk_home_alert_create(s);
-    axk_home_cc_create(s);
-    axk_home_rgb_create(s);
+    /* s_cc 控制中心 / s_rgb 氛围灯页：改为「按需构建、隐藏即释放」（见 axk_home_cc_ensure / axk_home_rgb_ensure） */
     axk_home_set_create(s);
 
     for (uint32_t i = 0; i < 6U; i++) {
