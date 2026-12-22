@@ -1020,6 +1020,12 @@ static int32_t axk_link_poll_task(void *arg)
     /* 有意用 HIGH（架构里"上位机/网=低"是常态建议）：本任务每 2 ms 只做有限次非阻塞搬环，
      * 用 LOW/NORM 会被显示刷新等长任务饿死，RX 环被填满后主机只能等 NAK，吞吐反而不稳。 */
     AXK_LOGI("[link] poll task running");
+    /* W2：默认走 USB-CDC 上位机后端（之前默认 loop；CLI 切换在 4KB shell 栈上易崩） */
+    if (axk_link_app_set_backend(1U) == AXK_OK) {
+        AXK_LOGI("[link] default backend -> host (USB-CDC)");
+    } else {
+        AXK_LOGW("[link] default backend host switch failed");
+    }
     for (;;) {
         axk_link_app_poll();
         if ((g_axk_osal != NULL) && (g_axk_osal->task_delay != NULL)) {
