@@ -22,6 +22,7 @@
 | V8c | 长度不符 | `BAD_REQUEST "length mismatch"`（旧槽不变）|
 | V8d | 重复 prepare（同 id/同参数 ×2） | 都 accepted:true（不双写；program.info 不变）|
 | V8e | activate 身份不符（crc 424242） | `BAD_REQUEST "not a pending program"` |
+| V8g | 掉电（写槽中）→ 回滚 | 临时 `w2kill` 命令（已删）：`axk_slot_write_begin(非活动槽)` 擦头 + `write_data` 64B 垃圾（不 commit）→ 复位。重启后 `program.info`: slot1 **EMPTY**，slot0 仍 **VALID** active=0，`run.status` running（runs 15）→ 旧槽程序照常跑 |
 | V8f | 3 次 boot 不确认 → 回滚 | 临时关 mark_good 的 build：tries 1→2→3，再 boot → slot1 **BAD**、active=0(slot0 VALID seq3)；之后恢复正式 build 并 OTA 回正常（slot0 VALID seq3，run.status running runs 12） |
 
 注：V8f 用临时 build（poll 里把 mark_good 调置 0），测完 `git checkout` 还原。过程中发现：**OTA 后
@@ -32,7 +33,7 @@
 1. device.reboot 响应：**已解决**（见 V5b）——`axk_host_ctrl_app_pump` 在 axk_link_end OK 后
    `vTaskDelay(5000)` 再 axk_ota_meta_reboot()；实测 response 0.06s 到 host，5.21s 复位。
    （1s/300ms 延迟时 host 收不到，原因未深究。注意 OTA 后 <10s 重启会让 OTA meta 计 try → 回滚旧 bank，测试要等 ≥20s。）
-2. 掉电（写槽中）→ 回滚：未做（slot 文档的写中断语义未实机注入）。
-3. activate/reboot 超时只重连查不重发：主机侧行为，未专门测。
+2. ~~掉电（写槽中）→ 回滚~~：已做（见 V8g）。
+3. activate/reboot 超时「只重连查、绝不重发」：主机侧行为（协议规定），非设备固件可测项。
 4. 偶发 vTaskGenericNotifyGiveFromISR(Tmr Svc) breakpoint assert（复位后早期）；本轮 100+ 次重启未再
    复现，待观察。
