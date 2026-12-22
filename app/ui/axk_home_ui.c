@@ -3818,8 +3818,8 @@ static void axk_home_rgb_apply_now(void)
 
     s_rgb_apply_pending = 0U;
     s_rgb_last_apply_ms = axk_board_time_ms();
-    if ((s_rgb == NULL) || (s_cc_led_on == 0U)) {
-        return;
+    if (s_cc_led_on == 0U) {
+        return;     /* 只读状态（s_rgb_color/bright）；s_rgb 懒建/已释放时也该能写灯（worker NULL→同步 fill） */
     }
     c = s_rgb_color;
     r = (uint8_t)((((c >> 16) & 0xFFU) * br) / 100U);
@@ -6512,6 +6512,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                     s_cc_drag_shown = 0U;
                     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
                     lv_obj_set_pos(s_cc, 0, 0);
+                    axk_home_cc_release();   /* CC 跟手一半被横滑抢占 → 隐藏即释放 */
                 }
                 axk_home_rgb_ensure();      /* 懒创建：横滑跟手第一次显示时构建 RGB 整页 */
                 if (s_rgb == NULL) {
@@ -6675,6 +6676,7 @@ static void axk_home_cc_released(void)
                 lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(s_rgb, -460, 0);
                 axk_home_rgb_cover_hide();
+                axk_home_rgb_release();      /* 取消（滑出又拉回）→ 隐藏即释放，下次 ensure 重建 */
             }
             return;
         }
@@ -6707,6 +6709,7 @@ static void axk_home_cc_released(void)
             } else {
                 lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);   /* 纯点击：不展开 */
                 lv_obj_set_pos(s_cc, 0, 0);
+                axk_home_cc_release();       /* 取消（拉下又回原位）→ 隐藏即释放 */
             }
         }
     }
@@ -6748,6 +6751,7 @@ static void axk_home_cc_lost(void)
             lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_pos(s_rgb, -460, 0);
             axk_home_rgb_cover_hide();
+            axk_home_rgb_release();          /* PRESS_LOST 取消 → 隐藏即释放 */
         }
         s_rgb_drag = 0U;
         s_rgb_drag_shown = 0U;
@@ -6764,6 +6768,7 @@ static void axk_home_cc_lost(void)
             lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_pos(s_cc, 0, 0);
             AXK_LOGI("[ui] cc drag lost dy=%d", (int)s_cc_drag_dy);
+            axk_home_cc_release();           /* PRESS_LOST 取消 → 隐藏即释放 */
         }
     }
 }

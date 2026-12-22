@@ -56,3 +56,24 @@
 - 状态机/手势阈值/速度时长/slide 可见主页/Batch B 冻结与刷新周期未改。
 - 懒建 create 一次性开销：开合动画正常（rgb anim x 156–184ms，速度自适应），无崩溃；本轮未单独打点 opening fps。
 - 临时 sim / lvmem 探针 / heap 日志 / AXK_LVSTAT 定义已全部清掉。
+
+---
+
+## 复审整改（rev2-spec 不通过 → 2026-12-22）
+
+### 回归：CC 灯条开关 / 休眠唤醒补发 LED 失效
+`axk_home_rgb_apply_now()` 仍 `if ((s_rgb == NULL) || (s_cc_led_on == 0U)) return;`。
+s_rgb 现在懒建（开机 NULL，关闭后 NULL）→ CC 灯条磁贴开灯、`axk_home_led_after_wake()` 都早退 → 有电无数据不亮。
+修：**去掉 s_rgb 门控**，只判 `s_cc_led_on`。apply_now 只读状态 `s_rgb_color`/`s_rgb_bright`；
+`axk_home_rgb_led_submit()` 在 worker NULL 时本来就会 `axk_ws2812_fill()` 同步 fill。
+实测（临时 rgbchk 日志，已删）：开机后 s_rgb 从未建过（NULL）→ 开 CC 点灯条磁贴 off→on →
+`apply rgb=0,33,0 bright=13 s_rgb=(nil)` ✔（LED 正常写值）。
+
+### 取消路径不释放（隐藏即释放不完整）
+补 `axk_home_rgb_release()` / `axk_home_cc_release()`：
+- `axk_home_cc_released()`：s_rgb_drag shown 但 forward==false（滑出又拉回）→ hide 后 release
+- `axk_home_cc_released()`：s_cc_drag shown 但 dy==0（拉下又回原位）→ hide 后 release
+- `axk_home_cc_lost()`：s_rgb_drag shown → hide 后 release；s_cc_drag shown → hide 后 release
+- pressing 中：s_cc_drag shown 后被横滑抢占（rgb 分支里 hide s_cc）→ release
+（这些都在无动画的手势取消分支里，立即 delete 安全；释放后 s_rgb/s_cc=NULL，下次 ensure 重建）
+实测：RGB 滑出→拉回→松手（取消）后，再正常横滑打开成功（anim x -110→0 dur=154ms），无崩溃。
