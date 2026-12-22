@@ -137,6 +137,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cred.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cli.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_sntp.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/link/axk_link_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_orient.c
     ${CMAKE_CURRENT_SOURCE_DIR}/bsp/lcd/axk_lcd_rotate.c

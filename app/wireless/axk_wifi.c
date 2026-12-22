@@ -20,6 +20,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_wifi.h"
 #include "axk_wifi_cred.h"
+#include "axk_sntp.h"
 
 static char s_axk_wifi_ssid_24g[MGMR_SSID_LEN + 1U];
 static char s_axk_wifi_ssid_5g[MGMR_SSID_LEN + 1U];
@@ -430,6 +431,9 @@ static void axk_wifi_mark_got_ip(const char *why)
     /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS */
     s_axk_wifi_ps_wanted = true;
 #endif
+    /* 每次上电/联网成功（GOT IP，含事件与 netif 轮询兜底）→ 触发一次 SNTP 对时。
+     * 只 give 信号量：真正的 DNS/UDP/RTC 写在 sntp 任务里，不阻塞本回调。 */
+    axk_sntp_on_got_ip();
 }
 
 /**

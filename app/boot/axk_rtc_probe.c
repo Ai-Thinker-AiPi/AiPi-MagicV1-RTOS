@@ -200,6 +200,66 @@ int axk_rtc_read(axk_rtc_time_t *tm)
 }
 
 /**
+ * @brief 写 BM8563 当前时间（秒/分/时/日/星期/月/年；清 VL 位；写完回读比对）
+ *
+ * @param[in] tm 要写入的时间（本地时间字段，十进制；wday 0..6）
+ * @return int 0 成功且回读一致；-1 参数非法 / I2C 失败 / 回读不一致
+ */
+int axk_rtc_write(const axk_rtc_time_t *tm)
+{
+    uint8_t buf[8];
+    struct bflb_i2c_msg_s msg;
+    axk_rtc_time_t chk;
+    int rc;
+
+    if (tm == NULL) {
+        return -1;
+    }
+    if ((tm->year < 2000) || (tm->year > 2099) || (tm->month < 1) || (tm->month > 12) ||
+        (tm->day < 1) || (tm->day > 31) || (tm->hour < 0) || (tm->hour > 23) ||
+        (tm->minute < 0) || (tm->minute > 59) || (tm->second < 0) || (tm->second > 59)) {
+        return -1;
+    }
+    if (axk_rtc_init() != 0) {
+        return -1;
+    }
+
+    buf[0] = 0x02U;                                            /* 起始寄存器 0x02..0x08 */
+    buf[1] = (uint8_t)(axk_rtc_to_bcd(tm->second) & 0x7FU);    /* bit7 VL=0：时间有效 */
+    buf[2] = axk_rtc_to_bcd(tm->minute);
+    buf[3] = axk_rtc_to_bcd(tm->hour);                         /* 24h 模式（bit6=0） */
+    buf[4] = axk_rtc_to_bcd(tm->day);
+    buf[5] = (uint8_t)(tm->wday & 0x07);
+    buf[6] = axk_rtc_to_bcd(tm->month);                        /* century=0 */
+    buf[7] = axk_rtc_to_bcd(tm->year % 100);
+
+    msg.addr = AXK_RTC_I2C_ADDR;
+    msg.flags = I2C_M_WRITE;
+    msg.buffer = buf;
+    msg.length = sizeof(buf);
+    if (axk_i2c1_bus_lock(AXK_I2C1_PRIO_LOW) != 0) {
+        AXK_LOGW("[rtc] bus busy (write)");
+        return -1;
+    }
+    rc = bflb_i2c_transfer(s_axk_rtc_i2c, &msg, 1);
+    axk_i2c1_bus_unlock();
+    if (rc != 0) {
+        AXK_LOGW("[rtc] write rc=%d", rc);
+        return -1;
+    }
+    if (axk_rtc_read(&chk) != 0) {
+        return -1;
+    }
+    if ((chk.year != tm->year) || (chk.month != tm->month) || (chk.day != tm->day) ||
+        (chk.hour != tm->hour) || (chk.minute != tm->minute) || (chk.second != tm->second)) {
+        AXK_LOGW("[rtc] write verify mismatch: %04d-%02d-%02d %02d:%02d:%02d", chk.year, chk.month,
+                 chk.day, chk.hour, chk.minute, chk.second);
+        return -1;
+    }
+    return 0;
+}
+
+/**
  * @brief 初始化并检查 BM8563，必要时用编译时间写入
  *
  * @return int 0 成功；-1 未找到或读写失败

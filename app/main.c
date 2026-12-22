@@ -46,6 +46,7 @@
 #include "axk_ch9438.h"
 #include "axk_ch_ddcp.h"
 #include "axk_wifi.h"
+#include "axk_sntp.h"
 #include "axk_power_test.h"
 #include "axk_power_cli.h"
 #include "axk_link_app.h"
@@ -438,6 +439,8 @@ static int32_t run_os_boot_task(void *arg)
     /* WiFi：不再内置默认 SSID/密码（配网 + SNTP 未做，等用户配置）。
      * 传 NULL → axk_wifi_task 走 "no credentials" 分支：只挂任务、不连任何 AP。 */
     (void)axk_wifi_start(NULL, NULL, NULL);
+    /* SNTP 网络对时服务：每次 GOT IP 触发（信号量通知），负责 DNS/UDP/RTC 写入/使用时长平移 */
+    axk_sntp_init();
 
     /* RTC/IMU 探测移到显示任务里：面板上电（IO32 开关 3V3）之后 I2C1 才可靠 */
 
