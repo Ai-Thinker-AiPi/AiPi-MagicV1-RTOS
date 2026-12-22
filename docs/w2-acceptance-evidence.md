@@ -13,7 +13,7 @@
 | V3 | program.prepare(transfer_id 20,file_len 42,crc 3425563334,v2,period 1000) | `{"accepted":true}` |
 | V4 | `0x01 + run_good.run` xfer 20 (43B) | event: `program.result ... ok:true ... slot:0 seq:1 state:PENDING needs_reboot:true` |
 | V5 | program.activate{slot0,seq1,crc32} | `{"accepted":true}` |
-| V5b | device.reboot | 设备日志 `[w2] device.reboot: response sent -> reset` → 复位（**host 未收到 rebooting 响应**，见"遗留"）|
+| V5b | device.reboot | host 收到 `0x02+{"axk_host":1,"id":5,"ok":true,"result":{"rebooting":true}}`（0.06s 到），设备日志 `[w2] device.reboot: response sent -> reset`，约 5.2s 后复位。**需复位前 `vTaskDelay(5000)`**（1s 实测 host 收不到，已写在代码注释）|
 | V6 | 复位后 program.info | active=0，slot0 **VALID** seq1 len42 crc 3425563334；`run.status` → state running uptime 5536 runs 1 faults 0 last_diag 0 |
 | V7 | 断开主机保持供电 | 停 10s：runs 14→19（period 2000 → 5 runs/10s ✓），state running faults 0 |
 | 持久化 | period_ms 复位后仍生效 | prepare period 2000 → run → activate → reboot → 串口 `[prog] running slot=1 len=42 period_ms=2000` |
@@ -29,9 +29,9 @@
 
 ## 遗留 / 未闭环
 
-1. **device.reboot 的 `{"rebooting":true}` 响应 host 收不到**：设备日志已打 "response sent -> reset"，
-   但 host read 抛 `ClearCommError (device 已消失)`、raw_rx 0。加了 vTaskDelay(300/1000) 仍如此 → 需查
-   响应是否真在 axk_link_end 前排队到 USB TX。
+1. device.reboot 响应：**已解决**（见 V5b）——`axk_host_ctrl_app_pump` 在 axk_link_end OK 后
+   `vTaskDelay(5000)` 再 axk_ota_meta_reboot()；实测 response 0.06s 到 host，5.21s 复位。
+   （1s/300ms 延迟时 host 收不到，原因未深究。注意 OTA 后 <10s 重启会让 OTA meta 计 try → 回滚旧 bank，测试要等 ≥20s。）
 2. 掉电（写槽中）→ 回滚：未做（slot 文档的写中断语义未实机注入）。
 3. activate/reboot 超时只重连查不重发：主机侧行为，未专门测。
 4. 偶发 vTaskGenericNotifyGiveFromISR(Tmr Svc) breakpoint assert（复位后早期）；本轮 100+ 次重启未再

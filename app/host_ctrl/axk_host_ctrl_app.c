@@ -166,7 +166,7 @@ void axk_host_ctrl_app_pump(void)
             axk_host_ctrl_clear_reboot_requested(&s_axk_hc);
             AXK_LOGI("[w2] device.reboot: response sent -> reset");
             /* 让 USB-CDC TX 有机会把响应真正送到主机（vTaskDelay 让出 CPU/USB 中断跑） */
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            vTaskDelay(pdMS_TO_TICKS(5000));  /* 实测 1s 不够，host 收不到 rebooting；5s 可收到（实测 0.05s 到） */
             axk_ota_meta_reboot();
         }
     }
