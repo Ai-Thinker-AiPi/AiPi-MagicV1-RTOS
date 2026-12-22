@@ -40,6 +40,7 @@
 #include "axk_lcd_lvgl.h"
 #include "axk_orient.h"
 #include "axk_ui.h"
+#include "axk_home_ui.h"
 #include "axk_touch_cst820.h"
 #include "axk_ch9438.h"
 #include "axk_ch_ddcp.h"
@@ -453,6 +454,8 @@ static int32_t run_os_boot_task(void *arg)
         /* 首次使用时间：开机即记录（掉电保存），系统信息页「使用时长」= 当前 RTC − 该时间 */
         (void)axk_app_service_usage_first_ensure();
     }
+    /* 系统设置（休眠档位 / 休眠关灯 / 自动旋转）掉电恢复：读 Flash→应用到背光与 orient */
+    axk_home_settings_restore();
 
     /* TC-CORE 真机测试胶水：core 命令 + T1 100 ms 任务 + axk_link 运行文件入口 */
     if (axk_core_test_init() != AXK_OK) {

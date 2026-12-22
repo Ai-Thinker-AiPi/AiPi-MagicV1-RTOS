@@ -29,6 +29,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_rtc.h"
 #include "axk_wifi.h"
+#include "axk_settings.h"
 #include "axk_wifi_portal.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
@@ -4287,6 +4288,7 @@ static void axk_home_gesture_bubble(lv_obj_t *o);
 static void axk_set_sw_rot_set(uint8_t on);
 static void axk_set_sleep_apply(uint8_t sel);
 static void axk_set_sled_set(uint8_t on);
+static void axk_settings_persist(void);
 static void axk_set_upd_show(uint8_t idx);
 static void axk_set_update_enter(void);
 static void axk_set_update_leave(void);
@@ -4358,6 +4360,8 @@ static lv_obj_t *axk_set_sw(lv_obj_t *parent, int32_t x, int32_t y, lv_obj_t **k
 /** @brief 从主页上滑呼出前/切到设置页时刷新数据 */
 static void axk_set_refresh_all(void)
 {
+    AXK_LOGI("[ui] settings view: sleep=%u sled=%u rot=%u", (unsigned)s_sl_sel,
+             (unsigned)s_set_sled_on, (unsigned)axk_orient_auto_enabled());
     /* 屏幕旋转开关 = 是否按 IMU 姿态自动旋转（axk_orient auto；默认开） */
     axk_set_sw_rot_set(axk_orient_auto_enabled());
     axk_set_sleep_apply(s_sl_sel);
@@ -4388,6 +4392,7 @@ static void axk_set_item_cb(lv_event_t *e)
         axk_set_sw_rot_set(on);
         AXK_LOGI("[ui] set rotate auto -> %s (hold %u deg)", (on != 0U) ? "on" : "off",
                  (unsigned)axk_orient_get_angle());
+        axk_settings_persist();
         break;
     }
     case 2U:
@@ -4568,6 +4573,7 @@ static void axk_set_sl_cb(lv_event_t *e)
 
         (void)axk_backlight_set_sleep_timeout((mn == 0xFFU) ? 0U : (uint32_t)mn * 60000U);
         AXK_LOGI("[ui] set sleep -> %s", s_set_sleep_txt[s_sl_sel]);
+        axk_settings_persist();
     }
 }
 
@@ -4584,6 +4590,7 @@ static void axk_set_sled_cb(lv_event_t *e)
         return;
     }
     axk_set_sled_set((s_set_sled_on != 0U) ? 0U : 1U);
+    axk_settings_persist();
 }
 
 static void axk_set_sled_set(uint8_t on)
@@ -4601,6 +4608,55 @@ static void axk_set_sleep_apply(uint8_t sel)
     }
     s_sl_sel = sel;
     axk_set_sl_refresh();
+}
+
+/**
+ * @brief 当前三项设置落盘（用户改动时立即调用；写失败只记 ret，不影响界面）
+ */
+static void axk_settings_persist(void)
+{
+    uint8_t rot = (axk_orient_auto_enabled() != 0U) ? 1U : 0U;
+    int32_t ret = axk_settings_save(s_sl_sel, s_set_sled_on, rot);
+
+    AXK_LOGI("[ui] settings save: sleep=%u sled=%u rot=%u ret=%d", (unsigned)s_sl_sel,
+             (unsigned)s_set_sled_on, (unsigned)rot, (int)ret);
+}
+
+/**
+ * @brief 上电恢复系统设置：读 Flash（无记录/CRC 坏 → 默认）并应用到背光/SLED/旋转/设置页状态
+ *
+ * 由 main 在 axk_app_service_init() 之后调用（此时已可访问 Flash；设置页控件一般还没建，
+ * 所以这里只改状态并刷新为空安全）。背景灯的自动休眠档位/休眠关灯开关立即生效。
+ */
+void axk_home_settings_restore(void)
+{
+    uint8_t sl = AXK_SETTINGS_SLEEP_SEL_DEFAULT;
+    uint8_t sled = AXK_SETTINGS_SLED_ON_DEFAULT;
+    uint8_t rot = AXK_SETTINGS_ROT_AUTO_DEFAULT;
+    bool valid = axk_settings_load(&sl, &sled, &rot);
+    uint16_t mn;
+
+    if (!valid) {
+        sl = AXK_SETTINGS_SLEEP_SEL_DEFAULT;
+        sled = AXK_SETTINGS_SLED_ON_DEFAULT;
+        rot = AXK_SETTINGS_ROT_AUTO_DEFAULT;
+    }
+    s_sl_sel = (sl <= 4U) ? sl : AXK_SETTINGS_SLEEP_SEL_DEFAULT;
+    s_set_sled_on = (sled <= 1U) ? sled : AXK_SETTINGS_SLED_ON_DEFAULT;
+    rot = (rot <= 1U) ? rot : AXK_SETTINGS_ROT_AUTO_DEFAULT;
+    s_set_rot_on = rot;
+
+    axk_orient_set_auto(rot);
+    AXK_LOGI("[orient] auto-rotate %s (restored)", (rot != 0U) ? "on" : "off");
+    mn = s_set_sleep_min[s_sl_sel];
+    (void)axk_backlight_set_sleep_timeout((mn == 0xFFU) ? 0U : (uint32_t)mn * 60000U);
+    axk_backlight_set_sleep_led(s_set_sled_on != 0U);
+    /* 设置页若已创建则同步显示（开机时一般为空，访问设置页时会按 s_sl_sel 等重建） */
+    axk_set_sw_rot_set(rot);
+    axk_set_sl_refresh();
+    axk_set_sled_refresh();
+    AXK_LOGI("[ui] settings %s: sleep=%u sled=%u rot=%u", valid ? "restored" : "default",
+             (unsigned)s_sl_sel, (unsigned)s_set_sled_on, (unsigned)rot);
 }
 
 static void axk_set_page_sleep_create(lv_obj_t *pg)
@@ -5645,8 +5701,9 @@ static void axk_home_set_create(lv_obj_t *s)
     s_upd_active = 0U;
     s_upd_animating = 0U;
     s_upd_page = AXK_SET_U_CHECK;
-    s_sl_sel = 1U;
-    s_set_sled_on = 1U;
+    /* 注意：不要在这里把 s_sl_sel / s_set_sled_on 重置成默认值。
+     * 本函数在开机动画结束后（axk_ui_show_home → axk_home_ui_create）才跑，
+     * 晚于 axk_home_settings_restore()，之前在这里重置会把已恢复的休眠档位/关灯开关冲掉。 */
     s_set_info_timer = lv_timer_create(axk_set_info_timer_cb, 1000U, NULL);
     s_set_upd_timer = lv_timer_create(axk_set_upd_timer_cb, 100U, NULL);
     AXK_LOGI("[ui] set ui ready (lazy pages ST1-ST4 + U1-U5)");

@@ -35,4 +35,12 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant);
  */
 void axk_home_led_after_wake(void);
 
+/**
+ * @brief 上电恢复系统设置（休眠档位/休眠关灯/自动旋转）：读 Flash→应用；无效回默认
+ *
+ * @return void
+ * @note 在 main 的 axk_app_service_init() 之后调用（Flash 可访问后）。
+ */
+void axk_home_settings_restore(void);
+
 #endif /* AXK_HOME_UI_H */
