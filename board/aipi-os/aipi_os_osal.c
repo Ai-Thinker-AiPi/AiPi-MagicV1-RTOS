@@ -18,6 +18,7 @@
 #include "timers.h"
 
 #include "bflb_mtimer.h"
+#include "bl618dg_aon.h"
 
 #include "axk_config.h" /* 必须在 axk_osal.h 之前：用 88/88/96/96 覆盖默认 80 */
 #include "axk/kernel/axk_osal.h"
@@ -599,10 +600,14 @@ static int32_t axk_osal_stack_check(const char *name)
 #endif
 }
 
-/** @brief 喂硬件看门狗（当前为空实现） */
+/** @brief 喂硬件看门狗（AON WDT，4s 超时；诊断任务 1s 心跳里调用） */
 static void axk_osal_wdg_feed(void)
 {
-    /* 看门狗在 V1b 与诊断任务一起接入；此处不喂，避免掩盖任务心跳缺失 */
+    AON_Wdg_Kick();
+    if ((BL_RD_REG(AON_BASE, AON_WDT) & 1U) == 0U) {
+        /* 实测 BL618DG：Kick 之后 EN 位会被清（不重新使能则 4s 超时不生效）→ 重新使能 */
+        AON_Wdg_Start();
+    }
 }
 
 /** @brief 全局 OSAL 表 */

@@ -133,6 +133,9 @@ static int32_t diag_task(void *arg)
 
         (void)axk_diag_beat(&s_diag, now);
         (void)axk_diag_tick(&s_diag, now);
+        if (g_axk_osal->wdg_feed != NULL) {
+            g_axk_osal->wdg_feed();     /* 看门狗：诊断任务 1s 心跳喂（AON WDT，4s 超时） */
+        }
 
         s_ticks++;
         if ((s_ticks % DIAG_LOG_SEC) == 0U) {

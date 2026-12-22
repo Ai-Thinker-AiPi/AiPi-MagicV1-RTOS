@@ -250,6 +250,8 @@ static void axk_display_init_task(void *arg)
     if (axk_diag_app_start() != AXK_OK) {
         AXK_LOGE("[diag] runtime start failed");
     }
+    /* 诊断心跳已就绪 → 启动看门狗（4s 超时，由 diag 任务 1s 心跳喂） */
+    axk_board_wdt_start();
     (void)axk_power_cli_start();  /* log 口指令：pwr / led / cpu / bl */
 
     /* WS2812 灯环：WS2812_EN(IO6) 供电 + DIN(IO7) 数据；先给一个暗绿表示上电。
@@ -572,6 +574,8 @@ extern int axk_boot_ota_active_bank(void);
 
 int main(void)
 {
+    /* AON 看门狗跨复位仍在倒计时：一进来先停（OTA 收包/长初始化可能几十秒） */
+    axk_board_wdt_hold();
     (void)axk_boot_ota_poll();
     /* 启动尝试计数 / 起不来自动回滚：必须在其它初始化之前，失败会直接复位 */
     (void)axk_ota_meta_boot_begin();

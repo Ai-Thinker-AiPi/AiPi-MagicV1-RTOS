@@ -32,4 +32,10 @@ void axk_board_delay_ms(uint32_t ms);
 /** @brief 忙等延时（微秒） */
 void axk_board_delay_us(uint32_t us);
 
+/** @brief 上电初期先停看门狗（AON WDT 跨复位仍在计数，OTA/长初始化必须先停） */
+void axk_board_wdt_hold(void);
+
+/** @brief 启动看门狗（约 4s 超时）；之后由 g_axk_osal->wdg_feed()（诊断任务 1s 心跳）喂 */
+void axk_board_wdt_start(void);
+
 #endif /* AIPI_OS_IO_H */
