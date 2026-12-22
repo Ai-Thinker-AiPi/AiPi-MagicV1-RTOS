@@ -68,15 +68,19 @@ static uint32_t s_flash_erases;
 
 /** @brief 「使用时长」基准（首次使用时间，自 2000-01-01 00:00:00 起的 RTC 秒）的参数键 id */
 #define AXK_SVC_KEY_USAGE_FIRST 3U
+/** @brief W2 host-control period_ms（0=无效） */
+#define AXK_SVC_KEY_W2_PERIOD 4U
 
 /** @brief 默认参数键表：k1=2 字节，k2=4 字节，k3=4 字节（首次使用时间） */
 static const uint8_t s_key1_def[2] = { 0x00U, 0x00U };
 static const uint8_t s_key2_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
 static const uint8_t s_key3_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
+static const uint8_t s_key4_def[4] = { 0U, 0U, 0U, 0U };
 static const axk_param_key_t s_param_keys[] = {
     { 1U, 2U, s_key1_def },
     { 2U, 4U, s_key2_def },
     { AXK_SVC_KEY_USAGE_FIRST, 4U, s_key3_def },
+    { AXK_SVC_KEY_W2_PERIOD, 4U, s_key4_def },
 };
 
 /** @brief 存储回调：off 相对区域起点，ctx 存区域基址 */
@@ -1261,4 +1265,43 @@ int32_t axk_app_service_usage_seconds(uint32_t *out_sec)
 axk_slot_t *axk_app_service_slot(void)
 {
     return &s_slot;
+}
+
+
+/**
+ * @brief 读 W2 host-control 持久化的 period_ms（0 = 无效/未保存）
+ *
+ * @param[out] ms 周期，毫秒，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数/读取失败
+ */
+int32_t axk_app_service_w2_period_get(uint32_t *ms)
+{
+    uint32_t val = 0U;
+    uint32_t len = 0U;
+
+    if (ms == NULL) {
+        return AXK_ERROR;
+    }
+    if (axk_param_get(&s_param, AXK_SVC_KEY_W2_PERIOD, &val, sizeof(val), &len) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    *ms = val;
+    return AXK_OK;
+}
+
+/**
+ * @brief 保存 W2 host-control 的 period_ms（掉电保存）
+ *
+ * @param[in] ms 周期，毫秒（>0）
+ * @return int32_t AXK_OK 成功；AXK_ERROR 设置或落盘失败
+ */
+int32_t axk_app_service_w2_period_set(uint32_t ms)
+{
+    if (ms == 0U) {
+        return AXK_ERROR;
+    }
+    if (axk_param_set(&s_param, AXK_SVC_KEY_W2_PERIOD, &ms, sizeof(ms)) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    return axk_param_commit(&s_param);
 }

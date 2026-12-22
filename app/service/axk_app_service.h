@@ -72,4 +72,20 @@ int32_t axk_app_service_usage_seconds(uint32_t *out_sec);
  */
 axk_slot_t *axk_app_service_slot(void);
 
+/**
+ * @brief 读 W2 host-control 持久化的 period_ms（0 = 无效）
+ *
+ * @param[out] ms 周期，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_app_service_w2_period_get(uint32_t *ms);
+
+/**
+ * @brief 保存 W2 host-control 的 period_ms（掉电保存）
+ *
+ * @param[in] ms 周期，毫秒（>0）
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_app_service_w2_period_set(uint32_t ms);
+
 #endif /* AXK_APP_SERVICE_H */

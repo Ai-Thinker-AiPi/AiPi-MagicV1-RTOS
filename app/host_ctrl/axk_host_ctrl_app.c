@@ -12,6 +12,7 @@
 
 #include "axk_link_app.h"
 #include "axk_app_service.h"
+#include "axk_boot_meta.h"
 
 /** @brief W2 响应发送的 xfer_id（与 console 0x6000 / bulk 0x7000 段区分） */
 #define AXK_HC_RESP_XFER_ID 0x6100U
@@ -33,6 +34,8 @@ static uint8_t s_axk_hc_resp[AXK_HOST_CTRL_JSON_MAX + 2U];
 static uint32_t s_axk_hc_resp_len;
 static uint32_t s_axk_hc_resp_off;
 static axk_hc_resp_state_t s_axk_hc_resp_state;
+/** @brief 已落盘的 period_ms（避免重复写 flash） */
+static uint32_t s_axk_hc_period_saved;
 
 /**
  * @brief 初始化 host-control 上下文（slot 来自 app_service 的现有槽实例）
@@ -84,6 +87,19 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
                                       &out_len);
     } else {
         return;
+    }
+    if ((rc == AXK_OK) && (payload[0] == 0x02U)) {
+        /* §1.5 period_ms 持久化：prepare 成功后把周期写 axk_param（掉电保存，复位后仍有效） */
+        uint32_t pm = axk_host_ctrl_period_ms(&s_axk_hc);
+
+        if ((pm != 0U) && (pm != s_axk_hc_period_saved)) {
+            if (axk_app_service_w2_period_set(pm) == AXK_OK) {
+                s_axk_hc_period_saved = pm;
+                AXK_LOGI("[w2] period_ms persisted: %u", (unsigned)pm);
+            } else {
+                AXK_LOGW("[w2] period_ms persist failed");
+            }
+        }
     }
     if ((rc != AXK_OK) || (out_len == 0U) || (out_len >= out_cap)) {
         AXK_LOGW("[w2] handle tag=0x%02x xfer=0x%04x len=%u -> rc=%d out_len=%u (not sent)",
@@ -142,6 +158,12 @@ void axk_host_ctrl_app_pump(void)
     ret = axk_link_end(link);
     if (ret != AXK_TIMEOUT) {
         s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
+        if (axk_host_ctrl_reboot_requested(&s_axk_hc) != 0U) {
+            /* §1.3：device.reboot 的响应已发完（end OK）→ 清标志 → 复位 */
+            axk_host_ctrl_clear_reboot_requested(&s_axk_hc);
+            AXK_LOGI("[w2] device.reboot: response sent -> reset");
+            axk_ota_meta_reboot();
+        }
     }
 }
 
