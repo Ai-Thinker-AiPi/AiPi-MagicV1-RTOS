@@ -817,6 +817,12 @@ static int cmd_lanota(int argc, char **argv)
         AXK_LOGI("[lanota] cli: download rc=%d", r);
         return 0;
     }
+    if ((argc >= 3) && (strcmp(argv[1], "setver") == 0)) {
+        int r = axk_app_service_fw_version_set(argv[2]);
+
+        AXK_LOGI("[lanota] setver '%s' rc=%d", argv[2], r);
+        return 0;
+    }
     if ((argc >= 2) && (strcmp(argv[1], "click") == 0)) {
         axk_ui_ota_alert_activate();
         return 0;
@@ -833,4 +839,4 @@ static int cmd_lanota(int argc, char **argv)
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_lanota, lanota, "LAN OTA: status | check | download | click");
+SHELL_CMD_EXPORT_ALIAS(cmd_lanota, lanota, "LAN OTA: status | check | download | click | setver <v>");
