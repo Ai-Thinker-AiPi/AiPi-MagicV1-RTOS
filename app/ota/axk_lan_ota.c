@@ -30,6 +30,7 @@
 #include "shell.h"
 #include "partition.h"
 #include "axk_ui.h"
+#include "axk_app_service.h"
 #include "axk_boot_meta.h"
 
 #define AXK_LO_TASK_WORDS      1024U
@@ -506,15 +507,25 @@ static int axk_lo_json_u32(const char *json, const char *key, uint32_t *out)
 
 /* ---------------- 轮询 / manifest ---------------- */
 
+static const char *axk_lo_cur_ver(void)
+{
+    static char s_ver[24];
+
+    if ((axk_app_service_fw_version_get(s_ver, (uint32_t)sizeof(s_ver)) == AXK_OK) &&
+        (s_ver[0] != '\0')) {
+        return s_ver;
+    }
+    return axk_sys_version();
+}
+
 static int axk_lo_is_newer(const axk_lan_ota_manifest_t *m)
 {
     if (m->valid == 0U) {
         return 0;
     }
-    if ((m->build[0] != '\0') && (strcmp(m->build, AXK_FW_COMMIT) != 0)) {
-        return 1;
-    }
-    if ((m->version[0] != '\0') && (strcmp(m->version, axk_sys_version()) != 0)) {
+    /* 以"已安装的 manifest.version"为准（OTA 成功后落盘 axk_param）；未 OTA 过回退 axk_sys_version()。
+     * 不再比 build：build 是开发机 git hash，和测试 manifest 的 build 永远对不上 → 每次重启都提示有更新。 */
+    if ((m->version[0] != '\0') && (strcmp(m->version, axk_lo_cur_ver()) != 0)) {
         return 1;
     }
     return 0;
@@ -645,12 +656,15 @@ static int axk_lo_download(void)
                 g_axk_osal->wdg_feed();   /* 擦除 2.5MB 会超过 4s WDT：按 64KB 分块并喂狗 */
             }
         }
+        AXK_LOGI("[lanota] erase done");
     }
     (void)axk_ota_meta_begin_transfer(s_lo_manifest.size, s_lo_manifest.crc32);
 
     s_lo_dl_pct = 0U;
     s_lo_dl_addr = addr;
+    AXK_LOGI("[lanota] http start (dl on, timeout 120s)");
     rc = axk_lo_http_start(url, 1U, NULL, 0U, 120000U);
+    AXK_LOGI("[lanota] http start returned rc=%d off=%u blen=%u", rc, (unsigned)s_lo_h.dl_off, (unsigned)s_lo_h.blk_len);
     if (rc != 0) {
         AXK_LOGW("[lanota] download http failed rc=%d", rc);
         axk_lo_set_state(AXK_LAN_OTA_FAILED);
@@ -694,11 +708,11 @@ static int axk_lo_download(void)
         return -10;
     }
     (void)axk_ota_meta_mark_pending(inactive, s_lo_manifest.size, s_lo_manifest.crc32, prev_len);
+    /* 记「已安装版本」：重启后 device info / 下次 is_newer 都以它为准 */
+    (void)axk_app_service_fw_version_set(s_lo_manifest.version);
     axk_lo_set_state(AXK_LAN_OTA_DONE);
-    AXK_LOGI("[lanota] download ok -> mark_pending bank=%u, reboot in 1s", (unsigned)inactive);
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    axk_ota_meta_reboot();
-    return 0;
+    AXK_LOGI("[lanota] download ok -> mark_pending bank=%u, waiting UI reboot countdown", (unsigned)inactive);
+    return 0;   /* 不再自动复位：由 UI 弹窗倒计时 → axk_ota_meta_reboot() */
 }
 
 /* ---------------- 任务 ---------------- */
@@ -716,12 +730,12 @@ static void axk_lo_task(void *arg)
         if (s_lo_check_now != 0U) {
             s_lo_check_now = 0U;
             waited = 0U;
-            if (s_lo_state != AXK_LAN_OTA_DOWNLOADING) {
+            if ((s_lo_state != AXK_LAN_OTA_DOWNLOADING) && (s_lo_state != AXK_LAN_OTA_DONE)) {
                 axk_lo_poll_once();
             }
         } else if (waited >= AXK_LAN_OTA_POLL_MS) {
             waited = 0U;
-            if (s_lo_state != AXK_LAN_OTA_DOWNLOADING) {
+            if ((s_lo_state != AXK_LAN_OTA_DOWNLOADING) && (s_lo_state != AXK_LAN_OTA_DONE)) {
                 axk_lo_poll_once();
             }
         }
@@ -807,9 +821,15 @@ static int cmd_lanota(int argc, char **argv)
         axk_ui_ota_alert_activate();
         return 0;
     }
-    AXK_LOGI("[lanota] state=%d pct=%u ver=%s build=%s size=%u crc=%08x url=%s",
-             (int)s_lo_state, (unsigned)s_lo_dl_pct, s_lo_manifest.version, s_lo_manifest.build,
-             (unsigned)s_lo_manifest.size, (unsigned)s_lo_manifest.crc32, s_lo_manifest.url);
+    {
+        char cv[24] = "";
+
+        (void)axk_app_service_fw_version_get(cv, (uint32_t)sizeof(cv));
+        AXK_LOGI("[lanota] cur=%s state=%d pct=%u ver=%s build=%s size=%u crc=%08x url=%s",
+                 (cv[0] != '\0') ? cv : axk_sys_version(), (int)s_lo_state,
+                 (unsigned)s_lo_dl_pct, s_lo_manifest.version, s_lo_manifest.build,
+                 (unsigned)s_lo_manifest.size, (unsigned)s_lo_manifest.crc32, s_lo_manifest.url);
+    }
     return 0;
 }
 

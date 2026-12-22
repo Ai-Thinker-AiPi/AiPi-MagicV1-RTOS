@@ -88,4 +88,21 @@ int32_t axk_app_service_w2_period_get(uint32_t *ms);
  */
 int32_t axk_app_service_w2_period_set(uint32_t ms);
 
+/**
+ * @brief 保存已安装固件版本串（OTA 成功后写 manifest.version）
+ *
+ * @param[in] ver 版本串
+ * @return int32_t AXK_OK 成功
+ */
+int32_t axk_app_service_fw_version_set(const char *ver);
+
+/**
+ * @brief 读已安装固件版本串（空 → 调用方回退 axk_sys_version()）
+ *
+ * @param[out] out 输出缓冲
+ * @param[in]  cap 容量
+ * @return int32_t AXK_OK 成功
+ */
+int32_t axk_app_service_fw_version_get(char *out, uint32_t cap);
+
 #endif /* AXK_APP_SERVICE_H */

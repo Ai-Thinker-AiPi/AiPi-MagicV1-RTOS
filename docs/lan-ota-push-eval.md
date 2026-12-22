@@ -171,3 +171,17 @@
 - 重启后串口会打 `[wdt] previous reset was watchdog`（此前 `device.reboot` 也如此）——确认不是异常回滚：
   `ota info` 为 `state=2`（CONFIRMED），bank=1 正常运行。
 - 未做断点续传（失败重下整包）；未做签名（临时 LAN）。
+
+## 10. 更新完成：重启倒计时弹窗 + 版本显示修正（2026-12-22）
+
+- **弹窗**：`axk_lan_ota` 成功后不再自动复位（只 mark_pending + 落盘版本 → state=DONE）；
+  UI 每 200ms 的 watcher 看到 DONE → 弹「更新完成 / 新固件已写入 / N 秒后自动重启」+「立即重启」按钮；
+  5s 倒计时到 0 → `axk_ota_meta_reboot()`。日志：`[ui] ota done popup: countdown 5 s` →
+  `[ui] ota done: countdown 0 -> reboot`。
+- **版本不更新的原因**：`axk_sys_version()` 是 aipi-os 固定常量 `0.1.0-dev`，UI 多处还用硬编码的
+  `AXK_SET_CUR_VER`(v0.1.0-dev)/`AXK_SET_REL_VERSION`(v1.5.0) 演示串；`is_newer` 还比 `AXK_FW_COMMIT`
+  与 manifest.build（开发 git hash vs 测试 build → 永远 available）。
+- **修正**：OTA 成功后把 manifest.version 写 `axk_param` key5（"已安装版本"）；`is_newer` 只比
+  manifest.version vs 已安装版本（无则回退 axk_sys_version()）；UI 版本显示统一走 `axk_ui_fw_ver()`
+  （设备信息/关于/U1/U2/U4 流程条）。实测 OTA→倒计时→重启后 `cur=v0.2.0-lan4`、`already latest`。
+- 弹窗文案字形补：title23 +完成、body14 +写、bold17 +秒、bold15 +启。

@@ -70,17 +70,21 @@ static uint32_t s_flash_erases;
 #define AXK_SVC_KEY_USAGE_FIRST 3U
 /** @brief W2 host-control period_ms（0=无效） */
 #define AXK_SVC_KEY_W2_PERIOD 4U
+/** @brief W2 OTA 已安装的固件版本串（manifest.version），24B NUL 结尾 */
+#define AXK_SVC_KEY_FW_VERSION 5U
 
 /** @brief 默认参数键表：k1=2 字节，k2=4 字节，k3=4 字节（首次使用时间） */
 static const uint8_t s_key1_def[2] = { 0x00U, 0x00U };
 static const uint8_t s_key2_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
 static const uint8_t s_key3_def[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
 static const uint8_t s_key4_def[4] = { 0U, 0U, 0U, 0U };
+static const uint8_t s_key5_def[24] = { 0U };
 static const axk_param_key_t s_param_keys[] = {
     { 1U, 2U, s_key1_def },
     { 2U, 4U, s_key2_def },
     { AXK_SVC_KEY_USAGE_FIRST, 4U, s_key3_def },
     { AXK_SVC_KEY_W2_PERIOD, 4U, s_key4_def },
+    { AXK_SVC_KEY_FW_VERSION, 24U, s_key5_def },
 };
 
 /** @brief 存储回调：off 相对区域起点，ctx 存区域基址 */
@@ -1304,4 +1308,51 @@ int32_t axk_app_service_w2_period_set(uint32_t ms)
         return AXK_ERROR;
     }
     return axk_param_commit(&s_param);
+}
+
+
+/**
+ * @brief 保存已安装固件版本串（OTA 成功后写 manifest.version）
+ *
+ * @param[in] ver 版本串（不可为空）
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_app_service_fw_version_set(const char *ver)
+{
+    uint8_t v[24];
+
+    if (ver == NULL) {
+        return AXK_ERROR;
+    }
+    (void)memset(v, 0, sizeof(v));
+    (void)strncpy((char *)v, ver, sizeof(v) - 1U);
+    if (axk_param_set(&s_param, AXK_SVC_KEY_FW_VERSION, v, (uint32_t)sizeof(v)) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    return axk_param_commit(&s_param);
+}
+
+/**
+ * @brief 读已安装固件版本串（未 OTA 过 → 读回为空 → 调用方回退 axk_sys_version()）
+ *
+ * @param[out] out 输出缓冲，不可为空
+ * @param[in]  cap 容量
+ * @return int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_app_service_fw_version_get(char *out, uint32_t cap)
+{
+    uint8_t v[24];
+    uint32_t len = 0U;
+
+    if ((out == NULL) || (cap == 0U)) {
+        return AXK_ERROR;
+    }
+    (void)memset(v, 0, sizeof(v));
+    if (axk_param_get(&s_param, AXK_SVC_KEY_FW_VERSION, v, (uint32_t)sizeof(v), &len) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    v[sizeof(v) - 1U] = '\0';
+    (void)strncpy(out, (const char *)v, cap - 1U);
+    out[cap - 1U] = '\0';
+    return AXK_OK;
 }

@@ -15,6 +15,7 @@
  */
 #include "axk_lan_ota.h"
 #include "axk/common/axk_abi.h"
+
 #include "lvgl.h"
 #include "aipi_os_io.h"
 
@@ -46,6 +47,7 @@
 #include "aipi_os_usb_cdc.h"
 #include "axk_ws2812.h"
 #include "axk_app_service.h"
+#include "axk_boot_meta.h"
 
 /* WiFi 连接中/连接错误查询（axk_wifi.c 提供 axk_wifi_is_connecting / axk_wifi_has_error） */
 bool axk_wifi_is_connecting(void);
@@ -149,6 +151,27 @@ static const uint8_t s_dot_h[6] = {16, 16, 16, 15, 16, 15};
 static const uint8_t s_status_rel_x[6] = {38, 38, 39, 38, 38, 38};
 static const uint8_t s_status_rel_y[6] = {79, 78, 75, 73, 77, 77};
 static lv_obj_t *s_home_screen;
+/** @brief 当前固件版本（优先已安装 manifest.version；未 OTA 过回退 axk_sys_version()） */
+static const char *axk_ui_fw_ver(void)
+{
+    static char s_ver[24];
+
+    if ((axk_app_service_fw_version_get(s_ver, (uint32_t)sizeof(s_ver)) == AXK_OK) &&
+        (s_ver[0] != '\0')) {
+        return s_ver;
+    }
+    return axk_sys_version();
+}
+
+/** @brief 关于页 chip 的「固件 <ver>」 */
+static const char *axk_ui_fw_chip(void)
+{
+    static char s_chip[48];
+
+    (void)snprintf(s_chip, sizeof(s_chip), "固件 %s", axk_ui_fw_ver());
+    return s_chip;
+}
+
 static lv_obj_t *s_decor;
 static lv_obj_t *s_wifi_modal;
 static lv_obj_t *s_alert_modal;
@@ -4847,7 +4870,7 @@ static void axk_set_page_main_create(lv_obj_t *pg)
                                                   &axk_set_font_body15, 0, 0);
                 lv_obj_align(s_set_sleep_val, LV_ALIGN_RIGHT_MID, -40, 0);
             } else if (i == 3) {
-                s_set_about_val = axk_home_label(it, AXK_SET_CUR_VER, AXK_SET_COL_DIM,
+                s_set_about_val = axk_home_label(it, axk_ui_fw_ver(), AXK_SET_COL_DIM,
                                                   &axk_set_font_body15, 0, 0);
                 lv_obj_align(s_set_about_val, LV_ALIGN_RIGHT_MID, -40, 0);
             }
@@ -5136,13 +5159,13 @@ static void axk_set_check_update_cb(lv_event_t *e)
 static void axk_set_refresh_about(void)
 {
     if (s_set_about_val != NULL) {
-        lv_label_set_text(s_set_about_val, AXK_SET_CUR_VER);
+        lv_label_set_text(s_set_about_val, axk_ui_fw_ver());
     }
     if (s_about_card_ver != NULL) {
-        lv_label_set_text(s_about_card_ver, AXK_SET_CUR_VER);
+        lv_label_set_text(s_about_card_ver, axk_ui_fw_ver());
     }
     if (s_about_chip_lbl != NULL) {
-        lv_label_set_text(s_about_chip_lbl, "固件 " AXK_SET_CUR_VER);
+        lv_label_set_text(s_about_chip_lbl, axk_ui_fw_chip());
     }
 }
 
@@ -5161,7 +5184,7 @@ static void axk_set_about_row(lv_obj_t *card, int32_t i, const char *key, const 
     }
     if (i == 0) {
         s_about_card_ver = v;
-        lv_label_set_text(v, AXK_SET_CUR_VER);
+        lv_label_set_text(v, axk_ui_fw_ver());
     }
 }
 
@@ -5184,12 +5207,12 @@ static void axk_set_page_about_create(lv_obj_t *pg)
     lv_obj_set_style_pad_left(chip, 13, 0);
     lv_obj_set_style_pad_right(chip, 13, 0);
     lv_obj_align(chip, LV_ALIGN_TOP_MID, 0, 194);
-    s_about_chip_lbl = axk_home_label(chip, "固件 " AXK_SET_CUR_VER, AXK_SET_COL_LTBLUE, &axk_set_font_small13, 0, 0);
+    s_about_chip_lbl = axk_home_label(chip, axk_ui_fw_chip(), AXK_SET_COL_LTBLUE, &axk_set_font_small13, 0, 0);
     lv_obj_center(s_about_chip_lbl);
 
     card = axk_home_box(pg, 15, 234, 430, ch, 19, AXK_SET_COL_CARD, LV_OPA_COVER, AXK_SET_COL_CARDBD,
                         LV_OPA_COVER, 1);
-    axk_set_about_row(card, 0, "固件版本", AXK_SET_CUR_VER, ch, 1U);
+    axk_set_about_row(card, 0, "固件版本", axk_ui_fw_ver(), ch, 1U);
     axk_set_about_row(card, 1, "开源协议", "MIT License", ch, 1U);
     axk_set_about_row(card, 2, "官方网站", "aipi.ai-thinker.com", ch, 0U);
 
@@ -5337,8 +5360,12 @@ static void axk_set_upd_page_build(uint8_t idx)
     lv_obj_set_style_arc_opa(s_upd_spinner, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_spinner_set_anim_params(s_upd_spinner, 900, 240);
     s_upd_big = axk_set_center_label(u, "正在检查更新…", 0xFFFFFFU, &axk_set_font_bold21, 222);
-    s_upd_small = axk_set_center_label(u, "当前版本 " AXK_SET_CUR_VER, AXK_SET_COL_DIM,
-                                       &axk_set_font_body14, 257);
+    {
+        char vb[64];
+
+        (void)snprintf(vb, sizeof(vb), "当前版本 %s", axk_ui_fw_ver());
+        s_upd_small = axk_set_center_label(u, vb, AXK_SET_COL_DIM, &axk_set_font_body14, 257);
+    }
     axk_set_edge(u);
 
     } else if (idx == AXK_SET_U_LATEST) {
@@ -5346,8 +5373,12 @@ static void axk_set_upd_page_build(uint8_t idx)
     (void)axk_set_back(u, "系统更新", axk_set_back_cb);
     axk_set_upd_big_icon(u, AXK_SET_COL_BLUE, 31, AXK_SET_COL_BLUE, 97, &axk_set_icon_check);
     (void)axk_set_center_label(u, "已是最新版本", 0xFFFFFFU, &axk_set_font_title23, 197);
-    s_upd_latest_sub = axk_set_center_label(u, "当前版本 " AXK_SET_CUR_VER " · 暂无可用更新",
-                                             AXK_SET_COL_DIM, &axk_set_font_body14, 234);
+    {
+        char vb[64];
+
+        (void)snprintf(vb, sizeof(vb), "当前版本 %s · 暂无可用更新", axk_ui_fw_ver());
+        s_upd_latest_sub = axk_set_center_label(u, vb, AXK_SET_COL_DIM, &axk_set_font_body14, 234);
+    }
     (void)axk_set_upd_btn(u, 134, 374, 192, "完成", 1U, 0U);
     axk_set_edge(u);
 
@@ -5421,8 +5452,14 @@ static void axk_set_upd_page_build(uint8_t idx)
     } else if (idx == AXK_SET_U_DOWN) {
     /* U4 更新中（无返回按钮） */
     (void)axk_home_label(u, "系统更新", 0xFFFFFFU, &axk_set_font_title23, 19, 12);
-    s_upd_flow = axk_set_center_label(u, AXK_SET_CUR_VER "  →  " AXK_SET_REL_VERSION, AXK_SET_COL_DIM,
-                                      &axk_set_font_body15, 82);
+    {
+        char vb[80];
+        const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
+
+        (void)snprintf(vb, sizeof(vb), "%s  →  %s", axk_ui_fw_ver(),
+                       ((m != NULL) && (m->version[0] != '\0')) ? m->version : "");
+        s_upd_flow = axk_set_center_label(u, vb, AXK_SET_COL_DIM, &axk_set_font_body15, 82);
+    }
     (void)s_upd_flow;
     s_upd_pct_lbl = axk_set_center_label(u, "0%", 0xFFFFFFU, &axk_set_font_num54, 106);
     s_upd_status = axk_set_center_label(u, "正在下载更新包…", 0xEEF1F5U, &axk_set_font_bold17, 178);
@@ -5540,6 +5577,85 @@ static void axk_set_upd_show(uint8_t idx)
 /**
  * @brief 系统更新页 100ms 定时器：推进假进度/状态机（纯演示，无后端）
  */
+/* ---------------- OTA 完成：重启倒计时弹窗 ---------------- */
+#define AXK_OTA_DONE_SECS 5U
+static lv_obj_t *s_ota_done_mask;
+static lv_obj_t *s_ota_done_sec;
+static lv_timer_t *s_ota_done_sec_timer;
+static lv_timer_t *s_ota_watch_timer;
+static uint8_t s_ota_done_left;
+
+static void axk_ui_ota_reboot_now_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    AXK_LOGI("[ui] ota done: reboot now (user)");
+    axk_ota_meta_reboot();
+}
+
+static void axk_ui_ota_done_sec_timer_cb(lv_timer_t *t)
+{
+    char buf[64];
+
+    if (s_ota_done_left > 0U) {
+        s_ota_done_left--;
+    }
+    if (s_ota_done_left == 0U) {
+        lv_timer_delete(t);
+        s_ota_done_sec_timer = NULL;
+        AXK_LOGI("[ui] ota done: countdown 0 -> reboot");
+        axk_ota_meta_reboot();
+        return;
+    }
+    (void)snprintf(buf, sizeof(buf), "%u 秒后自动重启", (unsigned)s_ota_done_left);
+    if (s_ota_done_sec != NULL) {
+        lv_label_set_text(s_ota_done_sec, buf);
+    }
+}
+
+static void axk_ui_ota_done_popup_create(void)
+{
+    lv_obj_t *mask;
+    lv_obj_t *panel;
+    lv_obj_t *btn;
+    lv_obj_t *bl;
+    char buf[64];
+
+    if ((s_home_screen == NULL) || (s_ota_done_mask != NULL)) {
+        return;
+    }
+    mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 150, 0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
+    s_ota_done_mask = mask;
+    lv_obj_move_foreground(mask);
+
+    panel = axk_home_box(mask, 30, 128, 400, 210, 16, 0x0B0A0B, LV_OPA_COVER, 0x3F9BFF, LV_OPA_COVER, 1);
+    (void)axk_set_center_label(panel, "更新完成", 0xFFFFFFU, &axk_set_font_title23, 20);
+    (void)axk_set_center_label(panel, "新固件已写入", AXK_SET_COL_DIM, &axk_set_font_body14, 62);
+    s_ota_done_left = AXK_OTA_DONE_SECS;
+    (void)snprintf(buf, sizeof(buf), "%u 秒后自动重启", (unsigned)s_ota_done_left);
+    s_ota_done_sec = axk_set_center_label(panel, buf, 0x6CB1FFU, &axk_set_font_bold17, 96);
+    btn = axk_home_box(panel, 100, 146, 200, 42, 12, AXK_SET_COL_BLUE, 46, AXK_SET_COL_BLUE, 140, 1);
+    bl = axk_home_label(btn, "立即重启", 0x5AA9FFU, &axk_set_font_bold15, 0, 0);
+    lv_obj_center(bl);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(btn, axk_ui_ota_reboot_now_cb, LV_EVENT_CLICKED, NULL);
+    s_ota_done_sec_timer = lv_timer_create(axk_ui_ota_done_sec_timer_cb, 1000U, NULL);
+    AXK_LOGI("[ui] ota done popup: countdown %u s", (unsigned)AXK_OTA_DONE_SECS);
+}
+
+static void axk_ui_ota_done_watch_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_ota_done_mask != NULL) {
+        return;
+    }
+    if (axk_lan_ota_state() == AXK_LAN_OTA_DONE) {
+        axk_ui_ota_done_popup_create();
+    }
+}
+
 static void axk_set_upd_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -5929,7 +6045,7 @@ static void axk_set_show_page(uint8_t p)
             lv_label_set_text(s_set_sleep_val, s_set_sleep_txt[s_sl_sel]);
         }
         if (s_set_about_val != NULL) {
-            lv_label_set_text(s_set_about_val, AXK_SET_CUR_VER);
+            lv_label_set_text(s_set_about_val, axk_ui_fw_ver());
         }
     }
     if (s_set_open != 0U) {
@@ -5975,7 +6091,7 @@ static void axk_set_info_refresh(void)
     }
     axk_set_info_set(0U, "小安派");
     axk_set_info_set(1U, "AiPi-MagicV1");
-    axk_set_info_set(2U, AXK_SET_CUR_VER);
+    axk_set_info_set(2U, axk_ui_fw_ver());
     axk_set_info_set(3U, "—");
 
     ssid[0] = '\0';
@@ -7288,6 +7404,9 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     if (s_set_upd_timer != NULL) {
         lv_timer_delete(s_set_upd_timer);
         s_set_upd_timer = NULL;
+    s_ota_done_mask = NULL;
+    s_ota_done_sec = NULL;
+    s_ota_done_sec_timer = NULL;
     }
     if (s == NULL) {
         s = lv_obj_create(NULL);
@@ -7444,6 +7563,10 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESS_LOST, NULL);
     s_refresh_timer = lv_timer_create(axk_home_refresh_cb, 1000U, NULL);
     s_wfg_poll_timer = lv_timer_create(axk_home_wfg_poll_cb, 100U, NULL);
+    if (s_ota_watch_timer != NULL) {
+        lv_timer_delete(s_ota_watch_timer);
+    }
+    s_ota_watch_timer = lv_timer_create(axk_ui_ota_done_watch_cb, 200U, NULL);
     axk_home_refresh_cb(NULL);
     AXK_LOGI("[ui] home built (V7 narrow clock / stretched cards, blue)");
     return s;
