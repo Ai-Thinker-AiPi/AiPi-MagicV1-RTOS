@@ -98,3 +98,38 @@
 - 是否需要「续传」还是失败就整包重传？（meta 已有 tx_off/img_crc，做续传成本不高）
 - 是否要求「设备屏幕确认才开始」/ 一次性 PIN？
 - U1–U5 的演示更新页是否本次就接真实 OTA（否则先用 `curl`/网页，UI 仍演示）。
+
+## 7. 附：用 GitHub Release 当固件源，在国内可靠吗？
+
+**结论：不可靠，不能作为国内量产 OTA 的唯一来源。** 可作为开发者/内测渠道 + 备选源之一。
+
+### 为什么
+- **可用性无 SLA**：GitHub 不在中国大陆提供稳定服务。`github.com` / `api.github.com` 的 DNS 污染、
+  SNI 干扰、丢包/重置随时段、运营商、地区差异很大（同一网络一天内都会变）。
+- **真正的下载域是另一个**：release 资产 URL 会 302 到 `objects.githubusercontent.com` /
+  `release-assets.githubusercontent.com`（Fastly 国际链路）→ 常见超时、TLS 重置、几十 KB/s。
+  `api.github.com` 未鉴权 60 次/小时（设备端轮询“最新版本”不可行）。
+- **资产是 CDN 缓存**：同名资产删了重传可能有缓存延迟；用固定 tag 的固定 URL 更稳。
+- **设备端还要 HTTPS**：SDK 有 mbedtls（CONFIG_MBEDTLS=1），但 app 没有 HTTP(S) client；
+  要写 TLS 客户端（证书校验要正确时间 → 我们已有 SNTP）、RAM 开销（TLS ~几十 KB + 缓冲）、
+  2.55MB 慢速下载要 **Range 续传**（GitHub release 资产支持 Range，但不保证）。
+- 断了→重试；重试→又断。没有“离线/内网”退路时，用户拿不到固件。
+
+### 若仍要用（缓解）
+- 多源 fallback：GitHub 直连 + 国内镜像/代理（ghproxy 类第三方，同样不稳）+ jsDelivr
+  （`cdn.jsdelivr.net/gh/<user>/<repo>@<tag>/file`，单文件 20MB 限额，国内也时好时坏）
+- 不用 `api.github.com`：固定 tag/URL，manifest（version/sha256/len）随 release 正文或同目录文件；
+- **强制校验**：下载完按 manifest 的 CRC32/SHA256 验 → 不对不 `mark_pending`；
+- 超时/重试退避 + `Range` 续传（用 meta 的 `tx_off`）；v1→v2 升级路径（跨版本）要测；
+- **不要把 GitHub Release 当唯一通道**：可先内测，量产要留局域网/对象存储通道。
+
+### 国内更稳的“不自己运维服务器”选项
+| 选项 | 可靠性 | 备注 |
+|---|---|---|
+| 局域网：设备 STA 网页上传 / SoftAP 上传（本文 §2 的 B/A） | ⭐⭐⭐⭐⭐ | 0 外网依赖，最推荐；同网段浏览器即可 |
+| 国内对象存储（阿里 OSS / 腾讯 COS / 七牛）HTTPS URL | ⭐⭐⭐⭐ | 要账号 + 少量费用，基本零运维；可配 CDN；URL 可固定 + Range |
+| Gitee / GitCode / AtomGit 等国内托管 Releases | ⭐⭐⭐ | 速度好，但平台审查/限流/资产可用性要实测，也可能变 |
+| PC 临时 HTTP（python -m http.server） | ⭐⭐⭐ | 临时/开发用，适合 "C 设备主动拉" |
+
+**建议**：主通道 = 局域网网页上传（§2 B，带 A 的 SoftAP fallback）；GitHub Release 只作开发者/备选，
+不做量产唯一来源。若产品一定要「公网下载」，用国内对象存储。
