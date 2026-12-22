@@ -6150,7 +6150,12 @@ static void axk_set_page_factory_create(lv_obj_t *pg)
     warn = axk_home_box(pg, 15, 60, 430, 96, 18, 0x1C1012, LV_OPA_COVER, 0x7A3033, LV_OPA_COVER, 1);
     ico = axk_home_box(warn, 14, 24, 44, 44, LV_RADIUS_CIRCLE, 0x2A1819, LV_OPA_COVER, 0x8F3B3D,
                        LV_OPA_COVER, 1);
-    (void)axk_home_pic(ico, &axk_set_icon_warn, (44 - 38) / 2, (44 - 38) / 2);   /* 38px 图标在 44 圆内居中 */
+    {
+        lv_obj_t *wicon = axk_home_pic(ico, &axk_set_icon_warn, 0, 0);
+
+        lv_obj_center(wicon);                        /* 水平 + 垂直都在 44 圆内居中 */
+        lv_obj_set_style_translate_y(wicon, -3, 0);  /* 三角图形视觉重心偏下 → 再上移 3px */
+    }
     (void)axk_home_label(warn, "警告：此操作不可撤销", 0xFF8A8BU, &axk_set_font_bold17, 70, 14);
     d = axk_home_label(warn, "恢复出厂设置将清除设备内全部数据与配置，且无法找回；请确认已备份重要信息。",
                        0xC8CCD4U, &axk_set_font_body14, 70, 42);
