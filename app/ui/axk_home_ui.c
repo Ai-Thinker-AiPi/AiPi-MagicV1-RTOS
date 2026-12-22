@@ -2770,7 +2770,7 @@ static uint8_t s_rgb_drag_shown;   /* 1 = 氛围灯页已随手指平移 */
 static int32_t s_rgb_drag_start_x;
 static int32_t s_rgb_drag_start_y;
 static int32_t s_rgb_drag_dx;
-static int8_t s_rgb_drag_dir;      /* +1=右滑（上一页，RGB从左进）；-1=左滑（下一页，从右进） */
+static int8_t s_rgb_drag_dir;      /* 只有左滑可切页：恒为 -1（下一页，从右进） */
 static uint8_t s_rgb_close_drag;   /* 1 = 氛围灯页内横向滑动候选（离开本页） */
 static int32_t s_rgb_close_start_x;
 static int32_t s_rgb_close_start_y;
@@ -3347,7 +3347,7 @@ static void axk_home_cc_tile_long_cb(lv_event_t *e)
  *   - 288×288 HSV 圆盘（角度=色相 H、半径=饱和度 S，中心白→边缘纯色，位图）+ 35×35 白滑块
  *   - 右侧 104×288 竖向亮度卡：太阳/月亮图标、亮度值 25px、163 高竖向滑轨 + 刻度 + 发光滑块
  *   - 底部 420×73 快捷色托盘：6 个 50×50 色点（只切 H/S，不改亮度）
- *   - 左边缘 5×46 蓝条提示可横滑；左滑=下一页、右滑=上一页（主页⇄氛围灯 循环）
+ *   - 左边缘 5×46 蓝条提示可横滑；只支持左滑=下一页（主页→氛围灯→主页 循环），右滑不切页
  * ===================================================================== */
 
 /** @brief 整数平方根（逐位法；避免引入 libm 的 sqrt） */
@@ -6386,7 +6386,7 @@ static void axk_home_cc_pressed(lv_point_t p)
     }
     if ((s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
         (axk_home_rgb_point_blocked(p) == 0U)) {
-        /* 氛围灯页：在非控件区起手横滑 → 左滑下一页 / 右滑上一页（阈值见 PRESSING） */
+        /* 氛围灯页：在非控件区起手横滑 → 只支持左滑下一页（右滑不切页；阈值见 PRESSING） */
         s_rgb_close_drag = 1U;
         s_rgb_close_start_x = p.x;
         s_rgb_close_start_y = p.y;
@@ -6480,22 +6480,22 @@ static void axk_home_cc_pressing(lv_point_t p)
         int32_t ady = (dyc >= 0) ? dyc : -dyc;
 
         if (s_rgb_close_shown == 0U) {
-            /* 起手阈值：|dx| ≥ AXK_RGB_SWIPE_START 且水平占优(|dx|>1.5|dy|) 才认定为切页；
+            /* 只支持左滑切页：右滑不切页。左滑 |dx| ≥ AXK_RGB_SWIPE_START 且水平占优才认定；
              * 未达阈值前页面完全不动，避免色盘边缘的轻微拖动误切页。 */
-            if ((adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+            if ((dxc < 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
                 s_rgb_close_shown = 1U;
             } else {
                 return;
             }
         }
-        if (dxc > 460) {
-            dxc = 460;
+        if (dxc > 0) {
+            dxc = 0;       /* 切页只认左滑：跟手中反向（右）不移动页面 */
         }
         if (dxc < -460) {
             dxc = -460;
         }
         s_rgb_close_dx = dxc;
-        axk_home_rgb_set_x(dxc);     /* 左滑→下一页（向左滑出）；右滑→上一页（向右滑出） */
+        axk_home_rgb_set_x(dxc);     /* 左滑 → 下一页（主页），向左滑出 */
         return;
     }
     if (s_rgb_drag != 0U) {
@@ -6505,8 +6505,12 @@ static void axk_home_cc_pressing(lv_point_t p)
         int32_t ady = (dyr >= 0) ? dyr : -dyr;
 
         if (s_rgb_drag_shown == 0U) {
-            if ((adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
-                /* 横滑 ≥24px 且水平占优 → 切页（左右都可）；优先于顶部下拉 */
+            if ((dxr > 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                s_rgb_drag = 0U;            /* 只支持左滑切页：主页右滑不进入 */
+                return;
+            }
+            if ((dxr < 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                /* 左滑 ≥24px 且水平占优 → 下一页（氛围灯）；优先于顶部下拉 */
                 s_cc_drag = 0U;
                 if (s_cc_drag_shown != 0U) {
                     s_cc_drag_shown = 0U;
@@ -6522,7 +6526,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                 lv_obj_move_foreground(s_rgb);
                 axk_home_rgb_cover_show();
                 axk_home_rgb_update_ui();
-                s_rgb_drag_dir = (dxr > 0) ? 1 : -1;
+                s_rgb_drag_dir = -1;    /* 只有左滑才进这里 */
                 s_rgb_drag_shown = 1U;
             } else if ((dyr > 0) && (ady * 2 > adx * 3)) {
                 /* 明确是向下拉 → 放弃横滑候选，交给下面的顶部下拉（CC）逻辑 */
@@ -6651,11 +6655,8 @@ static void axk_home_cc_released(void)
         if (dxc < 0) {
             axk_home_rgb_close(-1);      /* 左滑 → 下一页（主页） */
             AXK_LOGI("[ui] rgb drag next dx=%d", (int)dxc);
-        } else if (dxc > 0) {
-            axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
-            AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
         } else {
-            axk_home_rgb_set_x(0);
+            axk_home_rgb_set_x(0);       /* 右滑不切页（只支持左滑） */
         }
         return;
     }
