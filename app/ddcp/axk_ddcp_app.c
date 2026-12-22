@@ -196,14 +196,12 @@ static int32_t ddcp_event_task(void *arg)
 }
 
 /**
- * @brief 握手任务：initialize → initialized → tools/list → 注册能力 → 演示调用
+ * @brief 握手任务：initialize → initialized → tools/list → 注册能力
  *
  * @param[in] arg 未使用
  */
 static int32_t ddcp_boot_task(void *arg)
 {
-    int16_t out = 0;
-
     (void)arg;
     g_axk_osal->task_delay(300U);       /* 等 WiFi/外设初始化让出总线 */
 
@@ -239,12 +237,9 @@ static int32_t ddcp_boot_task(void *arg)
         while (g_axk_osal->sem_take(&s_handshake_wake, 0U) == AXK_OK) {
         }
 
-        /* 演示一次，验证整条链路 */
-        if ((s_cap_count > 0U) &&
-            (axk_ddcp_app_call(s_reg.desc[0].plugin_id, s_reg.desc[0].cap_id, 1, &out) == AXK_OK)) {
-            AXK_LOGI("[ddcp] demo call %u.%u -> %d", (unsigned)s_reg.desc[0].plugin_id,
-                     (unsigned)s_reg.desc[0].cap_id, (int)out);
-        }
+        /* 不再在握手成功后自动调用 Power 1.1=1 做演示：Power 首能力是 CH1 5V 输出，
+         * 旧 demo call 会在每次握手/复发时把 CH1 打开，覆盖规则对 CH1 的控制。
+         * 控制权完全交给规则或显式 cap.invoke。 */
 
         /* 监督：插件复位/掉线后需要重新握手（否则会话永久失效）。
          * 调用层判到链路失败会 sem_give → 立即醒；1 s 超时只作兜底检查。 */
