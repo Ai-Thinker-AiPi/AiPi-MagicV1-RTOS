@@ -145,9 +145,13 @@
     `[ui] ota alert shown: 提示栏 -> 发现新版本 ...`）。
 - `app/main.c`: `axk_lan_ota_init()`（在 `axk_prog_runtime_start()` 之后）。
 - `CMakeLists.txt`: `app/ota` include + `axk_lan_ota.c`。
-- `tools/lan_ota_server.py`：临时 PC 测试服务器
-  `python tools/lan_ota_server.py --host 0.0.0.0 --port 8770 --image build/build_out/AiPi-MagicV1_bl618dg_ap.bin --version v0.2.0-lan --build lan-test-1 --base http://<PC_IP>:8770`
+- `tools/lan-ota-server/`：临时 PC 测试服务器，**npm 管理**（Node，无第三方依赖）：
+  `cd tools/lan-ota-server && npm start -- --image ../../build/build_out/AiPi-MagicV1_bl618dg_ap.bin --version v0.2.0-lan --build lan-test-1 --base http://<PC_IP>:8770`
+  （PowerShell 若 npm.ps1 传参有问题用 `npm.cmd start -- ...` 或 `node server.js ...`）
   → `/ota/latest`(JSON) + `/ota/fw.bin`；`--no-update` 时 204。
+- 字体：新 UI 文案的字形已补进子集字体 —— `axk_home_font18`(+发本版)、`axk_set_font_num38`
+  (+全部数字/小写字母/.-_)、`axk_set_font_small13`(+域局)、`axk_set_font_body14`(+临域局干时测)；
+  manifest 的 notes 用字必须在 body14 子集内，否则会显示方框。
 
 ### 实机验证（`8645617` 之后，2026-12-22）
 

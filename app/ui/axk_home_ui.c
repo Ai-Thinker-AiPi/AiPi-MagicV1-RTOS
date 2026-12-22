@@ -5584,7 +5584,7 @@ static void axk_set_upd_timer_cb(lv_timer_t *t)
         } else if (st == AXK_LAN_OTA_DONE) {
             axk_set_upd_progress_set(100U);
             s_upd_done = 1U;
-            lv_label_set_text(s_upd_status, "更新完成，即将重启");
+            lv_label_set_text(s_upd_status, "更新完成，请重启设备");
             AXK_LOGI("[ui] set update: lan ota done -> rebooting");
         } else if (st == AXK_LAN_OTA_FAILED) {
             AXK_LOGI("[ui] set update: lan ota failed -> U5");

@@ -1,0 +1,17 @@
+{
+  "name": "aipi-lan-ota-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AiPi-MagicV1 临时局域网 HTTP OTA 服务器：/ota/latest (manifest) + /ota/fw.bin",
+  "main": "server.js",
+  "bin": {
+    "aipi-lan-ota": "server.js"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT"
+}
