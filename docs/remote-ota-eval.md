@@ -133,3 +133,29 @@
 
 **建议**：主通道 = 局域网网页上传（§2 B，带 A 的 SoftAP fallback）；GitHub Release 只作开发者/备选，
 不做量产唯一来源。若产品一定要「公网下载」，用国内对象存储。
+
+## 8. 开发阶段建议（先跑通最短路）
+
+**建议：开发期只做「PC 同网段 + curl 把 .bin POST 到设备 :8081」的骨架**——不做网页、不做 UI、
+不做软 AP、不做续传、不做 TLS、不碰 GitHub。等骨架实机跑通再接 UI。
+
+### 顺序
+| 步 | 内容 | 说明 |
+|---|---|---|
+| D1 | 设备侧 HTTP OTA 端点（lwIP raw TCP，端口 8081，避开 portal :80） | `POST /ota`：Content-Length → 2KB 流式写非活动 bank（先擦 4KB 扇区）→ CRC32 校验 → `axk_ota_meta_mark_pending` → 200 后复位；`GET /ota/status` 回 `{state,rx,total,bank}` |
+| D2 | PC 端一行命令 | `curl -X POST --data-binary @build/xxx.bin http://<设备IP>:8081/ota`（可 `--limit-rate` 控速），日志看 `[ota] rx=…` 进度 |
+| D3 | 回归 | 新旧 bank 互换（连续 OTA 2 次）→ 新固件确认 → PENDING/CONFIRMED 正常；故意断流/写一半 → 旧固件仍在、能回滚 |
+| D4 | 之后 | 浏览器上传页 → 设置→系统更新 接进度/确认 → 续传（meta tx_off）→ SoftAP 模式 → （可选）国内对象存储 |
+
+### 关键约定（照 make ota）
+- 只写非活动 bank（`0x10000` / `0x310000`），bank 大小 `0x2F0000`；不新增分区；
+- 镜像校验：头 BFNP/FCFG + 长度 ≤ 0x2F0000、整包 CRC32（与 make ota 的 8B 头同口径：u32 len + u32 crc32）；
+- 写完 `axk_ota_meta_mark_pending(bank,len,crc,prev_len)`；tries>3 自动回滚 **已存在**，新固件确认点沿用现有逻辑；
+- 设备 IP 怎么看：串口日志/设置→网络信息已有；开发期先打印 IP + 端口。
+- 开发期用 **PC**（和板子同路由器的电脑/WSL）→ 不走 GitHub；要出门就用手机热点 + 电脑/手机浏览器。
+
+### 开发期要注意的量
+- 运行期擦写 flash 会关中断/停 XIP → 每 2KB 写后让出；测一次上传时 UI 卡顿、WiFi 掉包；
+  必要时开 OTA 时暂停 LVGL 高频重绘/动画。
+- 单连接 2.55MB：lwIP `tcp_recved` 节奏要跟上；先测速（预期 3–15s）。
+- 出错别写 meta → 旧固件不受影响；只有校验全过才 `mark_pending`。
