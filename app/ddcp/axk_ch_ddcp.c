@@ -719,7 +719,9 @@ static void axk_ch_ddcp_poll_task(void *arg)
         s_poll_req_mask = 0U;
         amask = s_poll_all_mask;
         s_poll_all_mask = 0U;
-        if (smask == 0U && amask == 0U && s_act_cnt == 0U) {
+        /* 插入事件只置 probe 位，不代表有 poll/act 工作：若忽略 probe，空载时唯一的插入请求
+         * 会被 consume 后直接 continue 丢掉，负载接入因此永远不触发 DDCP 握手。 */
+        if ((smask == 0U) && (amask == 0U) && (s_act_cnt == 0U) && (probe == 0U)) {
             taskEXIT_CRITICAL();
             continue;
         }

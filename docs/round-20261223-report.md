@@ -248,3 +248,13 @@
   `refresh requested`（证明按钮树已重新生成）→ `tap 3` 成功 `->0` / act value0 out0 → `tap3` 成功 `->1`
   / act value1 out1，旧主页卡 value 历史 1→0→1；boots=1，无 panic/重启。
 - 当前 ACM0 仍接 CH3、模拟器 switch 状态=1，详情页打开（bc21b6a，bank0）。
+
+## 负载接入不触发 DDCP 握手修复
+
+- 根因：`axk_ch_ddcp_poll_task` 在临界区取出并清零 `probe=s_power_probe_mask` 后，早退条件
+  `smask==0 && amask==0 && s_act_cnt==0` 漏掉 `probe==0`。负载插入事件（Power notification →
+  `axk_ch_ddcp_power_event` → probe 位）在没有并发 poll/act 时被取出后直接 `continue` 丢弃，
+  因此不会调用 `axk_ch_ddcp_start()`，无 DDCP 握手；若同一拍恰有其它 poll，才偶发成功。
+- 修复：早退条件加 `&& (probe == 0U)`，让 probe 单独存在时也继续走到 `axk_ch_ddcp_start()`。
+  仅改 `app/ddcp/axk_ch_ddcp.c` 一行判断+根因注释。
+- 构建 rc=0。人工插拔硬件事件验证需物理负载变化；代码层确认 `probe!=0` 路径不再被早退吞掉。
