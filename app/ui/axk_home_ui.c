@@ -2485,6 +2485,26 @@ static void axk_home_card_apply(uint32_t idx, uint8_t state)
         namecolor = AXK_HOME_COLOR_UNKNOWN;
     }
 
+    /* 通用卡片状态配色（底色 / 边框 / 名称），按设计稿 */
+    {
+        uint32_t cbg = 0x07080AU, cbd = 0x262B33U, cname = 0x98A0ACU;
+
+        if (state == AXK_HOME_PORT_NORMAL) {
+            cbg = 0x08090BU; cbd = 0x262B33U; cname = 0xFFFFFFU; accent = 0x1F8BFFU;
+        } else if (state == AXK_HOME_PORT_WARNING) {
+            cbg = 0x0D0B05U; cbd = 0xFFB020U; cname = 0xFFD28AU;
+        } else if (state == AXK_HOME_PORT_ABNORMAL) {
+            cbg = 0x0F0708U; cbd = 0xFF5F61U; cname = 0xFFB7B8U;
+        } else if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
+            cbg = 0x030405U; cbd = 0x343A43U; cname = 0x6D7581U;
+        }
+        lv_obj_set_style_bg_color(s_card[idx], lv_color_hex(cbg), 0);
+        lv_obj_set_style_bg_opa(s_card[idx], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(s_card[idx], lv_color_hex(cbd), 0);
+        lv_obj_set_style_border_opa(s_card[idx], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(s_card[idx], 1, 0);
+        namecolor = cname;
+    }
     lv_obj_set_style_bg_color(s_card_accent[idx], lv_color_hex(accent), 0);
     if ((state == AXK_HOME_PORT_NORMAL) || (state == AXK_HOME_PORT_ABNORMAL) ||
         (state == AXK_HOME_PORT_WARNING)) {
@@ -2566,18 +2586,18 @@ static void axk_home_card(lv_obj_t *s, uint32_t idx)
     lv_obj_t *card;
     uint32_t b;
 
-    card = axk_home_box(s, x, y, 213, h, 10, AXK_HOME_COLOR_BG, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    card = axk_home_box(s, x, y, 213, h, 12, 0x08090BU, LV_OPA_COVER, 0x262B33U, LV_OPA_COVER, 1);   /* 通用卡片样式：底色+描边+圆角12 */
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(card, axk_home_card_click_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)(idx + 1U));
     axk_home_press_feedback(card, 0x101820U, 0U);
     s_card[idx] = card;
 
-    s_card_accent[idx] = axk_home_box(card, 0, 3, 8, h - 5, 3, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+    s_card_accent[idx] = axk_home_box(card, 0, 7, 5, h - 14, 4, 0x1F8BFFU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);   /* 左色条 5px */
 
     (void)snprintf(num, sizeof(num), "CH%u", (unsigned)(idx + 1U));
-    (void)axk_home_label(card, num, AXK_HOME_COLOR_DIM, &axk_home_font18, 15, 8);
+    (void)axk_home_label(card, num, 0x9AA2AEU, &axk_home_font16, 17, 7);
     s_card_name[idx] = axk_home_label(card, s_port_name[idx], AXK_HOME_COLOR_TEXT, &axk_home_font18, 0, 0);
-    lv_obj_align(s_card_name[idx], LV_ALIGN_TOP_RIGHT, -10, 9);
+    lv_obj_align(s_card_name[idx], LV_ALIGN_TOP_RIGHT, -11, 7);
 
     s_card_value[idx] = axk_home_label(card, "--", AXK_HOME_COLOR_TEXT, &axk_home_value50,
                                        s_value_rel_x[idx], s_value_rel_y[idx]);
