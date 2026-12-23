@@ -695,7 +695,7 @@ static void gc_live_page_show(void)
 }
 
 /**
- * @brief 详情弹层里的按钮：与通用详情稿一致（38px 高，10px 圆角，次按钮/主按钮两套配色）
+ * @brief 详情弹层里的按钮：与通用详情稿一致（50px 高，12px 圆角，次按钮/主按钮两套配色）
  *
  * @param[in] p       父面板
  * @param[in] x       横坐标
@@ -712,13 +712,13 @@ static lv_obj_t *gc_detail_button(lv_obj_t *p, int32_t x, int32_t y, int32_t w, 
     uint32_t bg = (primary != 0U) ? 0x0D1D2FU : 0x111419U;
     uint32_t bd = (primary != 0U) ? 0x265A93U : 0x2B313AU;
     uint32_t col = (primary != 0U) ? 0x5AA9FFU : 0xE9EDF2U;
-    lv_obj_t *b = gc_box(p, x, y, w, 38, 10, bg, LV_OPA_COVER, bd, LV_OPA_COVER, 1);
+    lv_obj_t *b = gc_box(p, x, y, w, 50, 12, bg, LV_OPA_COVER, bd, LV_OPA_COVER, 1);
     lv_obj_t *l;
 
     if (cb != NULL) {
         lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     }
-    l = gc_lab(b, text, col, &axk_home_font16, 0, 0);
+    l = gc_lab(b, text, col, &axk_set_font_bold15, 0, 0);
     lv_obj_center(l);
     return b;
 }
@@ -1001,13 +1001,6 @@ static void gc_detail_render(void)
         }
     }
     meta_cnt = (is_switch != 0U) ? 2U : ((is_state != 0U) ? 3U : 4U);
-    while ((uint32_t)(extra_cnt + meta_cnt) > 8U) {
-        if (meta_cnt > 1U) {
-            meta_cnt--;
-        } else {
-            extra_cnt--;
-        }
-    }
 
     y = 44;    /* p-head 底部（标题行高 30 + 顶部留白 14） */
     if (is_numeric != 0U) {
@@ -1031,14 +1024,34 @@ static void gc_detail_render(void)
         }
     }
     if (is_switch != 0U) {
-        ctrl_y = hero_end + 8;
-        hero_end = ctrl_y + 56;
+        ctrl_y = hero_end + 10;
+        hero_end = ctrl_y + 64;
     }
     div_y = hero_end + 11;
     sec_y = div_y + 11;
     rows_y = sec_y + 20;
-    act_y = rows_y + (int32_t)(extra_cnt + meta_cnt) * 24 + 5;
-    panel_h = act_y + 38 + 16;
+    {
+        /* 新底部按钮 50 高、上边距 14、面板底留白 16：按可用高度裁剪信息行，防止面板越出 460 屏 */
+        int32_t max_rows = (460 - 42 - 16 - 50 - 7 - rows_y) / 24;
+
+        if (max_rows < 1) {
+            max_rows = 1;
+        }
+        if (max_rows > 8) {
+            max_rows = 8;
+        }
+        while ((int32_t)(extra_cnt + meta_cnt) > max_rows) {
+            if (meta_cnt > 1U) {
+                meta_cnt--;
+            } else if (extra_cnt > 0U) {
+                extra_cnt--;
+            } else {
+                break;
+            }
+        }
+    }
+    act_y = rows_y + (int32_t)(extra_cnt + meta_cnt) * 24 + 7;
+    panel_h = act_y + 50 + 16;
 
     lv_obj_clean(s_gc_detail);
     panel = gc_box(s_gc_detail, 14, 42, 432, panel_h, 15,
@@ -1142,21 +1155,21 @@ static void gc_detail_render(void)
     }
 
     if (is_switch != 0U) {
-        /* DP2「电源开关」控制条：56px 高，60×34 开关；点击非阻塞写值，实际回读在 poll 任务 */
-        lv_obj_t *ctrl = gc_box(panel, 17, ctrl_y, 398, 56, 12, 0x0E1116U, LV_OPA_COVER,
+        /* DP2「电源开关」控制条：64px 高，64×38 开关（32px 旋钮）；点击非阻塞写值，实际回读在 poll 任务 */
+        lv_obj_t *ctrl = gc_box(panel, 17, ctrl_y, 398, 64, 12, 0x0E1116U, LV_OPA_COVER,
                                 0x232A33U, LV_OPA_COVER, 1);
         lv_obj_t *sw;
         lv_obj_t *dot;
         uint8_t on = 0U;
 
-        (void)gc_lab(ctrl, "电源开关", 0xEEF1F5U, &axk_set_font_body15, 14, 10);
-        (void)gc_lab(ctrl, "切换立即生效；断开后负载同步断电", 0x7D8590U, &axk_set_font_small13, 14, 31);
+        (void)gc_lab(ctrl, "电源开关", 0xEEF1F5U, &axk_set_font_body15, 14, 14);
+        (void)gc_lab(ctrl, "切换立即生效；断开后负载同步断电", 0x7D8590U, &axk_set_font_small13, 14, 35);
         if ((fv0.valid != 0U) && (fv0.stale == 0U) && (sl.value[disp[0]] != 0)) {
             on = 1U;
         }
-        sw = gc_box(ctrl, 398 - 14 - 60, 11, 60, 34, 17, on ? 0x1F8BFFU : 0x252B33U,
+        sw = gc_box(ctrl, 398 - 14 - 64, 13, 64, 38, 19, on ? 0x1F8BFFU : 0x252B33U,
                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-        dot = gc_box(sw, on ? 29 : 3, 3, 28, 28, 14, on ? 0xFFFFFFU : 0x9AA2AEU,
+        dot = gc_box(sw, on ? 29 : 3, 3, 32, 32, 16, on ? 0xFFFFFFU : 0x9AA2AEU,
                      LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(ctrl, gc_detail_toggle_cb, LV_EVENT_CLICKED, NULL);
@@ -1240,7 +1253,7 @@ static void gc_detail_render(void)
     }
 
     (void)gc_detail_button(panel, 17, act_y, 194, "关闭", gc_detail_close_cb, 0U);
-    (void)gc_detail_button(panel, 220, act_y, 194, "刷新", gc_detail_refresh_cb, 1U);
+    (void)gc_detail_button(panel, 221, act_y, 194, "刷新", gc_detail_refresh_cb, 1U);
 
     /* 详情自己消费输入：清除整棵子树的冒泡标志，避免穿透到主页手势 */
     gc_clear_bubble(s_gc_detail);

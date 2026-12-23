@@ -133,7 +133,7 @@ __attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_wfp_scan
 /** @brief 从 Flash 读出的配网页（HTTP 回包直接从这里分块发） */
 __attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_axk_wfp_page[AXK_WFP_PAGE_MAX];
 static uint32_t s_axk_wfp_page_len;
-/** @brief 从 Flash 读出的 gzip 页面（Accept-Encoding: gzip 的客户端发这份，9582B → 约 1/3 大小） */
+/** @brief 从 Flash 读出的 gzip 页面（Accept-Encoding: gzip 的客户端发这份，10892B → 约 1/3 大小） */
 __attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_axk_wfp_gz_page[AXK_WFP_GZ_MAX];
 static uint32_t s_axk_wfp_gz_len;
 
@@ -207,7 +207,7 @@ static int32_t axk_wfp_page_ensure(void)
 }
 
 /**
- * @brief 确保 gzip 配网页（9582B）已写入 Flash 0x30A000，并读入 s_axk_wfp_gz_page
+ * @brief 确保 gzip 配网页（10892B）已写入 Flash 0x30A000，并读入 s_axk_wfp_gz_page
  *
  * @return int32_t 0 成功；-1 失败（失败时仍可只用纯页）
  */
@@ -307,7 +307,7 @@ static const char *axk_wfp_req_host(const char *req, uint16_t n, uint16_t *len)
     return NULL;
 }
 
-/** @brief 请求头里 Accept-Encoding 是否含 gzip（决定发 9582B 的 gzip 页，还是 31044B 的原始页） */
+/** @brief 请求头里 Accept-Encoding 是否含 gzip（决定发 10892B 的 gzip 页，还是 35043B 的原始页） */
 static bool axk_wfp_req_accepts_gzip(const char *req, uint16_t n)
 {
     uint16_t i = 0U;

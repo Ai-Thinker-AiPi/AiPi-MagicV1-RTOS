@@ -63,6 +63,7 @@ extern const lv_font_t axk_home_clock;
 extern const lv_font_t axk_home_sec30;
 extern const lv_font_t axk_home_value50;
 extern const lv_font_t axk_home_unit24;
+extern const lv_font_t axk_set_font_bold15;
 extern const lv_image_dsc_t axk_home_icon_wifi;
 extern const lv_image_dsc_t axk_home_icon_usb;
 extern const lv_image_dsc_t axk_home_icon_logo;
@@ -495,7 +496,7 @@ static void axk_home_alert_click_cb(lv_event_t *e)
     }
 
     /* 面板按行数收缩并垂直居中：标题区 72 + 每行 57 + 关闭按钮区 */
-    panel_h = 147 + (int32_t)n * 57;  /* 底部按钮高 48，预留更长触摸区 */
+    panel_h = 147 + (int32_t)n * 57;  /* 底部按钮高 50，底留白 16，行与按钮间距 14 */
     panel_y = (460 - panel_h) / 2;
 
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
@@ -631,20 +632,20 @@ static void axk_home_alert_click_cb(lv_event_t *e)
         (void)axk_home_label(panel, "当前没有异常或警告", 0x888888U, &axk_home_font16, 18, 54);
     }
 
-    close_btn = axk_home_box(panel, 18, panel_h - 66, 193, 48, 10, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
+    close_btn = axk_home_box(panel, 18, panel_h - 66, 193, 50, 12, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
     lv_obj_add_flag(close_btn, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(close_btn, 0x232D3AU, 0x52637AU);
     lv_obj_add_event_cb(close_btn, axk_home_alert_modal_close, LV_EVENT_CLICKED, mask);
     {
-        lv_obj_t *cl = axk_home_label(close_btn, "关闭", 0xE9EDF2U, &axk_home_font16, 0, 0);
+        lv_obj_t *cl = axk_home_label(close_btn, "关闭", 0xE9EDF2U, &axk_set_font_bold15, 0, 0);
         lv_obj_center(cl);
     }
-    dont_btn = axk_home_box(panel, 220, panel_h - 66, 193, 48, 10, 0x0F1A26, LV_OPA_COVER, 0x2E5A88, LV_OPA_COVER, 1);
+    dont_btn = axk_home_box(panel, 221, panel_h - 66, 193, 50, 12, 0x0F1A26, LV_OPA_COVER, 0x2E5A88, LV_OPA_COVER, 1);
     lv_obj_add_flag(dont_btn, LV_OBJ_FLAG_CLICKABLE);
     axk_home_press_feedback(dont_btn, 0x18365AU, 0x5AA9FFU);
     lv_obj_add_event_cb(dont_btn, axk_home_alert_dont_show_cb, LV_EVENT_CLICKED, mask);
     {
-        lv_obj_t *dl = axk_home_label(dont_btn, "不再显示", 0x5AA9FFU, &axk_home_font16, 0, 0);
+        lv_obj_t *dl = axk_home_label(dont_btn, "不再显示", 0x5AA9FFU, &axk_set_font_bold15, 0, 0);
         lv_obj_center(dl);
     }
     AXK_LOGI("[ui] alert summary open n=%u", (unsigned)n);
@@ -812,7 +813,7 @@ static void axk_home_alert_create(lv_obj_t *s)
 static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t w,
                                  const char *text, bool primary, lv_event_cb_t cb, lv_obj_t *mask)
 {
-    lv_obj_t *btn = axk_home_box(panel, x, y, w, 48, 10,
+    lv_obj_t *btn = axk_home_box(panel, x, y, w, 50, 12,
                                  primary ? 0x0F1A26U : 0x111419U, LV_OPA_COVER,
                                  primary ? 0x2E5A88U : 0x2B313AU, LV_OPA_COVER, 1);
     lv_obj_t *label;
@@ -823,7 +824,7 @@ static void axk_home_wifi_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t 
     if (cb != NULL) {
         lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, mask);
     }
-    label = axk_home_label(btn, text, primary ? 0x5AA9FFU : 0xE9EDF2U, &axk_home_font16, 0, 0);
+    label = axk_home_label(btn, text, primary ? 0x5AA9FFU : 0xE9EDF2U, &axk_set_font_bold15, 0, 0);
     lv_obj_center(label);
 }
 
@@ -948,8 +949,8 @@ static void axk_home_wifi_modal_open(void)
     y = div_y + 1;
     row_y = y + 10;
     y = row_y + 28 * 2;
-    actions_y = y + 12;
-    y = actions_y + 48;
+    actions_y = y + 14;
+    y = actions_y + 50;
     panel_h = y + 16;
     panel_y = (460 - panel_h) / 2;
 
@@ -1036,7 +1037,7 @@ static void axk_home_wifi_modal_open(void)
     /* 底部只有两个按钮：「关闭」+「切换网络」；Flash/保存的 WiFi 凭据为空时后者显示「配置WiFi」。
      * 两者都关闭 WiFi 信息弹窗并进入配网引导弹窗（G1）。 */
     axk_home_wifi_button(panel, 18, actions_y, 193, "关闭", false, axk_home_modal_close, mask);
-    axk_home_wifi_button(panel, 220, actions_y, 194,
+    axk_home_wifi_button(panel, 221, actions_y, 193,
                          axk_wifi_has_credentials() ? "切换网络" : "配置WiFi", true,
                          axk_home_wifi_switch_cb, mask);
 
@@ -1287,7 +1288,7 @@ static void axk_home_wfg_header(lv_obj_t *panel, const char *step, bool warn)
 }
 
 /**
- * @brief 配网引导：底部按钮（44 高、圆角 11；次按钮/蓝色主按钮）
+ * @brief 配网引导：底部按钮（50 高、圆角 12；次按钮/蓝色主按钮）
  *
  * @param[in] panel   面板
  * @param[in] x       面板内 x
@@ -1301,7 +1302,7 @@ static void axk_home_wfg_header(lv_obj_t *panel, const char *step, bool warn)
 static void axk_home_wfg_button(lv_obj_t *panel, int32_t x, int32_t y, int32_t w, const char *text,
                                 bool primary, lv_event_cb_t cb)
 {
-    lv_obj_t *btn = axk_home_box(panel, x, y, w, 44, 11,
+    lv_obj_t *btn = axk_home_box(panel, x, y, w, 50, 12,
                                  primary ? 0x1F8BFFU : 0x111419U,
                                  primary ? (lv_opa_t)46 : (lv_opa_t)LV_OPA_COVER,
                                  primary ? 0x1F8BFFU : 0x2B313AU,
@@ -1550,7 +1551,7 @@ static void axk_home_wfg_build_g1(void)
     const int32_t list_y = 127;
     const int32_t hint_y = 184;
     const int32_t act_y = 206;
-    const int32_t ph = 265;
+    const int32_t ph = 271;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
     lv_obj_t *hot;
     lv_obj_t *ic;
@@ -1605,7 +1606,7 @@ static void axk_home_wfg_build_g2(void)
     const int32_t card_y = 106;
     const int32_t tip_y = 262;
     const int32_t act_y = 325;
-    const int32_t ph = 384;
+    const int32_t ph = 390;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
     lv_obj_t *card;
     lv_obj_t *tip;
@@ -1634,7 +1635,7 @@ static void axk_home_wfg_build_g3(void)
     const int32_t card_y = 106;
     const int32_t note_y = 264;
     const int32_t act_y = 292;
-    const int32_t ph = 351;
+    const int32_t ph = 357;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
     lv_obj_t *card;
     lv_obj_t *lbl;
@@ -1659,7 +1660,7 @@ static void axk_home_wfg_build_g4(void)
 {
     const int32_t card_y = 182;
     const int32_t act_y = 295;
-    const int32_t ph = 354;
+    const int32_t ph = 360;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, false);
     lv_obj_t *ic;
     lv_obj_t *lbl;
@@ -1700,7 +1701,7 @@ static void axk_home_wfg_build_g5(void)
 {
     const int32_t card_y = 182;
     const int32_t act_y = 341;
-    const int32_t ph = 400;
+    const int32_t ph = 406;
     lv_obj_t *panel = axk_home_wfg_new_panel(ph, true);
     lv_obj_t *ic;
     lv_obj_t *lbl;
@@ -1968,7 +1969,7 @@ static void axk_home_card_modal_close(lv_event_t *e)
 static void axk_home_card_modal_button(lv_obj_t *panel, int32_t x, int32_t w,
                                        const char *text, bool primary, lv_event_cb_t cb, void *user_data)
 {
-    lv_obj_t *btn = axk_home_box(panel, x, 280, w, 48, 10,
+    lv_obj_t *btn = axk_home_box(panel, x, 278, w, 50, 12,
                                  primary ? 0x0F1A26U : 0x111419U, LV_OPA_COVER,
                                  primary ? 0x2E5A88U : 0x2B313AU, LV_OPA_COVER, 1);
     lv_obj_t *label;
@@ -1979,7 +1980,7 @@ static void axk_home_card_modal_button(lv_obj_t *panel, int32_t x, int32_t w,
     if (cb != NULL) {
         lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
     }
-    label = axk_home_label(btn, text, primary ? 0x5AA9FFU : 0xE9EDF2U, &axk_home_font16, 0, 0);
+    label = axk_home_label(btn, text, primary ? 0x5AA9FFU : 0xE9EDF2U, &axk_set_font_bold15, 0, 0);
     lv_obj_center(label);
 }
 
@@ -2202,8 +2203,8 @@ static void axk_home_card_modal_open(uint32_t idx)
     (void)axk_home_label(panel, "当前电流", 0x8A929EU, &axk_home_font16, 18, 246);
     (void)axk_home_label(panel, cur, 0xE3E7ECU, &axk_home_font16, 104, 246);
 
-    axk_home_card_modal_button(panel, 18, 192, "关闭", false, axk_home_card_modal_close, mask);
-    axk_home_card_modal_button(panel, 220, 194, "刷新", true, axk_home_card_modal_refresh_cb,
+    axk_home_card_modal_button(panel, 18, 193, "关闭", false, axk_home_card_modal_close, mask);
+    axk_home_card_modal_button(panel, 221, 193, "刷新", true, axk_home_card_modal_refresh_cb,
                                (void *)(uintptr_t)(idx + 1U));
 
     AXK_LOGI("[ui] card modal CH%u title=%s v=%s%s sub=[%s] age=[%s] range=%d wc=%u/%u cur=%s",
@@ -5692,7 +5693,7 @@ static void axk_ui_ota_done_popup_create(void)
     s_ota_done_mask = mask;
     lv_obj_move_foreground(mask);
 
-    panel = axk_home_box(mask, 22, 92, 416, 276, 22, 0x0D1117, LV_OPA_COVER, 0x2A3340, LV_OPA_COVER, 1);
+    panel = axk_home_box(mask, 22, 84, 416, 292, 22, 0x0D1117, LV_OPA_COVER, 0x2A3340, LV_OPA_COVER, 1);
 
     ico = axk_home_box(panel, 180, 18, 56, 56, LV_RADIUS_CIRCLE, 0x102030, LV_OPA_COVER, 0x2A5A8F,
                        LV_OPA_COVER, 1);
@@ -5717,19 +5718,19 @@ static void axk_ui_ota_done_popup_create(void)
     s_ota_done_sec = axk_home_label(chip, buf, 0x6CB1FFU, &axk_set_font_small13, 0, 0);
     lv_obj_center(s_ota_done_sec);
 
-    b = axk_home_box(panel, 20, 198, 183, 46, 12, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
+    b = axk_home_box(panel, 20, 198, 183, 50, 12, 0x111419, LV_OPA_COVER, 0x2B313A, LV_OPA_COVER, 1);
     l = axk_home_label(b, "稍后重启", 0xE9EDF2U, &axk_set_font_bold15, 0, 0);
     lv_obj_center(l);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(b, axk_ui_ota_reboot_later_cb, LV_EVENT_CLICKED, NULL);
 
-    b = axk_home_box(panel, 213, 198, 183, 46, 12, 0x142A44, LV_OPA_COVER, 0x2E7AD0, LV_OPA_COVER, 1);
+    b = axk_home_box(panel, 213, 198, 183, 50, 12, 0x142A44, LV_OPA_COVER, 0x2E7AD0, LV_OPA_COVER, 1);
     l = axk_home_label(b, "立即重启", 0x6CB1FFU, &axk_set_font_bold15, 0, 0);
     lv_obj_center(l);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(b, axk_ui_ota_reboot_now_cb, LV_EVENT_CLICKED, NULL);
 
-    (void)axk_set_center_label(panel, "重启期间请勿断电", 0x6F7782U, &axk_set_font_small13, 250);
+    (void)axk_set_center_label(panel, "重启期间请勿断电", 0x6F7782U, &axk_set_font_small13, 258);
 
     s_ota_done_sec_timer = lv_timer_create(axk_ui_ota_done_sec_timer_cb, 1000U, NULL);
     AXK_LOGI("[ui] ota done popup: countdown %u s", (unsigned)AXK_OTA_DONE_SECS);
