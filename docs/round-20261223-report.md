@@ -258,3 +258,6 @@
 - 修复：早退条件加 `&& (probe == 0U)`，让 probe 单独存在时也继续走到 `axk_ch_ddcp_start()`。
   仅改 `app/ddcp/axk_ch_ddcp.c` 一行判断+根因注释。
 - 构建 rc=0。人工插拔硬件事件验证需物理负载变化；代码层确认 `probe!=0` 路径不再被早退吞掉。
+
+- preflight 通过；OTA `PASS ok bank=1`（第四次尝试成功）。OTA 后 ttyUSB0 读取窗口再次被其它 SeaHi/MCP 测试会话占用，
+  未能完整抓到新固件启动 banner/物理插拔事件日志；修复路径为纯 1 行早退条件，已通过编译与 preflight。
