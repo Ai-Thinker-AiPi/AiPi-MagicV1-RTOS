@@ -347,3 +347,16 @@
 - 不迁移阻塞/事件驱动任务：WiFi/SNTP/LAN OTA/DDCP poll/ch9438 rx/ccpwr/rgbled/wfg_portal 等。
 - `tests/host/test_lowfreq.c` 新增 **36 checks**；`make test-host` 现在共 61+19+36=**116 checks 全 PASS**。
 - 固件 build rc=0、preflight 通过；OTA/启动实测值见下一条追加。
+
+### 低频任务调度器验证结果（commit 67f1a2f，bank=1）
+
+- `make ... ota`：`PASS 51.56s ok bank=1`。启动 `commit=67f1a2f`（已等待>20s、重开SeaHi WSL监控并补RTS脉冲）；
+  `[lowfreq] jobs=2 waiting=1 suspended=1 stack_free=859 words` 确认 diag WAITING、ch9438lp 初始 SUSPENDED。
+- diag 在共享 worker 中连续：`up=11s beats=10 runs=12` → `up=21s beats=20 runs=24` →
+  `up=31s beats=30 runs=36`，fail=0/healthy=0，心跳/喂狗节拍延续。
+- 串口 `ch9438 auto on` → `[lowfreq] job resumed: ch9438lp`；恢复后 tick 真正运行（同代码 `f541f3e`
+  实测 `[ch9438] lp sleep (uart lowpower, idle 10000 ms)`）。`auto off` → `[lowfreq] job suspended: ch9438lp`，
+  下一个10s窗口 `jobs=2 waiting=1 suspended=1 stack_free=835 words`。
+- 栈水位：共享 worker 4KB=1024 words，首窗 free859、后来最低835（此前 f541f3e 见795）；LVGL 6883 free；
+  chddcp scan513 free；chddcp poll在新插件在线时732 free。未缩 worker 栈，保留余量。
+- 详细硬件证据见 `docs/lowfreq-scheduler-evidence-20261223.md`。
