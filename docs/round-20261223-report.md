@@ -207,3 +207,17 @@
   无 panic/重启。当前停在 switch 模式，详情页已打开。
 - 注：无 CST820 触摸注入，WiFi 信息/配网引导/异常汇总/U5 自动重启/手机 Web 顶栏圆钮的尺寸改动
   经过编译与静态校验（Web 源码与 plain/gzip blob 解压逐字节比对），未逐页触控复验。
+
+## 详情控件无响应 / 字体方框修复
+
+- 根因 1（无响应）：详情页 `gc_clear_bubble` 去掉了整棵子树冒泡，而 `gc_lab` 创建的 LVGL label 默认可点击；
+  点按钮文字/开关文字时事件目标落在 label 自身，没有父按钮回调。修复：`gc_lab` 移除
+  `LV_OBJ_FLAG_CLICKABLE`（与主页 `axk_home_label` 一致），按钮/开关条/开关显式加 CLICKABLE；
+  `gc_detail_button` 加 `LV_STATE_PRESSED` 变色+缩放反馈，DP2 控制条/开关加按下态；旋钮保持不可点击，
+  点击旋钮会命中父开关并触发 `gc_detail_toggle_cb`。
+- 根因 2（方框）：详情文字使用的字体是旧页面专用子集，缺少「模拟/温度/正常/设备信息/切换立即生效/
+  数据已过期/额定电流/电源」等大量字形。重新生成并扩充 6 个字体：`axk_home_font16/18`、
+  `axk_set_font_body14/15`、`axk_set_font_small13`、`axk_set_font_bold25`（原字体配置+详情/模拟器全部用字）。
+  逐字体核对 80 个详情+模拟器字符已全部覆盖（bold15 只用于按钮，所需 15px 字形上一提交已补齐）。
+- 新增 shell 调试入口 `gcard tap <1|2|3>`（1 关闭/2 刷新/3 开关）：在 LVGL 定时器上下文对真实按钮对象
+  `lv_obj_send_event(..., LV_EVENT_CLICKED, NULL)`，用于无触摸注入时验证回调链。

@@ -104,7 +104,31 @@ static lv_obj_t *gc_lab(lv_obj_t *p, const char *t, uint32_t col, const lv_font_
     lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
     lv_obj_set_style_text_font(l, f, 0);
     lv_obj_set_pos(l, x, y);
+    /* LVGL 的 lv_label 默认也可点击；详情页已关闭冒泡，若不关闭 label 的 CLICKABLE 会把
+     * 触摸转到 label 自身，父按钮的 CLICKED 永远不会触发（表现为关闭/刷新/开关无响应）。 */
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
     return l;
+}
+
+/**
+ * @brief 可点击控件按下反馈：底色/描边变亮并轻微缩小（与主页/弹窗按钮一致）
+ *
+ * @param[in] o          可点击对象
+ * @param[in] pressed_bg 按下时底色
+ * @param[in] pressed_bd 按下时描边色，0 表示保持原描边
+ * @return void
+ */
+static void gc_press_feedback(lv_obj_t *o, uint32_t pressed_bg, uint32_t pressed_bd)
+{
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(o, lv_color_hex(pressed_bg), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
+    if (pressed_bd != 0U) {
+        lv_obj_set_style_border_color(o, lv_color_hex(pressed_bd), LV_STATE_PRESSED);
+    }
+    lv_obj_set_style_transform_scale(o, 250, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_pivot_x(o, lv_pct(50), 0);
+    lv_obj_set_style_transform_pivot_y(o, lv_pct(50), 0);
 }
 
 /**
@@ -380,6 +404,10 @@ static lv_obj_t *s_gc_home;
 static lv_obj_t *s_gc_detail;
 static uint8_t s_gc_detail_ch = GC_NO_DETAIL;
 static volatile uint8_t s_gc_detail_req;   /* shell 调试入口：待 LVGL 定时器上下文消费的 CH 号(1..6) */
+static volatile uint8_t s_gc_detail_tap_req; /* shell 调试入口：1=关闭 2=刷新 3=开关（在 LVGL 上下文发 CLICKED） */
+static lv_obj_t *s_gc_detail_btn_close;
+static lv_obj_t *s_gc_detail_btn_refresh;
+static lv_obj_t *s_gc_detail_ctrl;
 
 static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
@@ -715,6 +743,9 @@ static lv_obj_t *gc_detail_button(lv_obj_t *p, int32_t x, int32_t y, int32_t w, 
     lv_obj_t *b = gc_box(p, x, y, w, 50, 12, bg, LV_OPA_COVER, bd, LV_OPA_COVER, 1);
     lv_obj_t *l;
 
+    /* 原先未加 CLICKABLE/按下态，且文字 label 会截走点击 → 按钮实际无响应；这里显式修复 */
+    gc_press_feedback(b, (primary != 0U) ? 0x18365AU : 0x232D3AU,
+                       (primary != 0U) ? 0x5AA9FFU : 0x52637AU);
     if (cb != NULL) {
         lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     }
@@ -733,6 +764,7 @@ static void gc_detail_close(void)
         s_gc_detail = NULL;
     }
     if (s_gc_detail_ch != GC_NO_DETAIL) {
+        AXK_LOGI("[ui] gcard detail CH%u closed", (unsigned)(s_gc_detail_ch + 1U));
         s_gc_detail_ch = GC_NO_DETAIL;
         if ((s_gc_root != NULL) && (s_gc_page == 0U)) {
             gc_live_page_show();
@@ -1053,6 +1085,9 @@ static void gc_detail_render(void)
     act_y = rows_y + (int32_t)(extra_cnt + meta_cnt) * 24 + 7;
     panel_h = act_y + 50 + 16;
 
+    s_gc_detail_btn_close = NULL;
+    s_gc_detail_btn_refresh = NULL;
+    s_gc_detail_ctrl = NULL;
     lv_obj_clean(s_gc_detail);
     panel = gc_box(s_gc_detail, 14, 42, 432, panel_h, 15,
                    (vstate == GC_S_WARN) ? 0x0B0A07U : ((vstate == GC_S_FAULT) ? 0x0B0708U : 0x0A0B0DU),
@@ -1162,6 +1197,10 @@ static void gc_detail_render(void)
         lv_obj_t *dot;
         uint8_t on = 0U;
 
+        s_gc_detail_ctrl = ctrl;
+        lv_obj_add_flag(ctrl, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(ctrl, lv_color_hex(0x141C26U), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(ctrl, lv_color_hex(0x2C3A4AU), LV_STATE_PRESSED);
         (void)gc_lab(ctrl, "电源开关", 0xEEF1F5U, &axk_set_font_body15, 14, 14);
         (void)gc_lab(ctrl, "切换立即生效；断开后负载同步断电", 0x7D8590U, &axk_set_font_small13, 14, 35);
         if ((fv0.valid != 0U) && (fv0.stale == 0U) && (sl.value[disp[0]] != 0)) {
@@ -1169,6 +1208,8 @@ static void gc_detail_render(void)
         }
         sw = gc_box(ctrl, 398 - 14 - 64, 13, 64, 38, 19, on ? 0x1F8BFFU : 0x252B33U,
                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(sw, lv_color_hex(on ? 0x1678E0U : 0x2E3742U), LV_STATE_PRESSED);
         dot = gc_box(sw, on ? 29 : 3, 3, 32, 32, 16, on ? 0xFFFFFFU : 0x9AA2AEU,
                      LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
@@ -1252,8 +1293,8 @@ static void gc_detail_render(void)
                       ((i < extra_cnt) ? row_muted[i] : 0U));
     }
 
-    (void)gc_detail_button(panel, 17, act_y, 194, "关闭", gc_detail_close_cb, 0U);
-    (void)gc_detail_button(panel, 221, act_y, 194, "刷新", gc_detail_refresh_cb, 1U);
+    s_gc_detail_btn_close = gc_detail_button(panel, 17, act_y, 194, "关闭", gc_detail_close_cb, 0U);
+    s_gc_detail_btn_refresh = gc_detail_button(panel, 221, act_y, 194, "刷新", gc_detail_refresh_cb, 1U);
 
     /* 详情自己消费输入：清除整棵子树的冒泡标志，避免穿透到主页手势 */
     gc_clear_bubble(s_gc_detail);
@@ -1332,6 +1373,20 @@ void axk_gcard_live_poll(uint8_t visible)
         s_gc_detail_req = 0U;
         if ((want >= 1U) && (want <= AXK_CH_DDCP_NUM)) {
             gc_detail_open((uint8_t)(want - 1U));
+        }
+    }
+    if (s_gc_detail_tap_req != 0U) {
+        uint8_t tap = s_gc_detail_tap_req;
+
+        s_gc_detail_tap_req = 0U;
+        if (s_gc_detail != NULL) {
+            if ((tap == 1U) && (s_gc_detail_btn_close != NULL)) {
+                (void)lv_obj_send_event(s_gc_detail_btn_close, LV_EVENT_CLICKED, NULL);
+            } else if ((tap == 2U) && (s_gc_detail_btn_refresh != NULL)) {
+                (void)lv_obj_send_event(s_gc_detail_btn_refresh, LV_EVENT_CLICKED, NULL);
+            } else if ((tap == 3U) && (s_gc_detail_ctrl != NULL)) {
+                (void)lv_obj_send_event(s_gc_detail_ctrl, LV_EVENT_CLICKED, NULL);
+            }
         }
     }
     if (visible == 0U) {
@@ -1454,8 +1509,14 @@ static int gc_cmd(int argc, char **argv)
         if ((ch >= 1) && (ch <= 6) && (s_gc_root != NULL)) {
             s_gc_detail_req = (uint8_t)ch;   /* 不在 shell 任务里碰 LVGL，交由 1s 定时器上下文消费 */
         }
+    } else if ((argc >= 3) && (strcmp(argv[1], "tap") == 0)) {
+        int tap = atoi(argv[2]);
+
+        if ((tap >= 1) && (tap <= 3)) {
+            s_gc_detail_tap_req = (uint8_t)tap;  /* 1=关闭 2=刷新 3=电源开关 */
+        }
     } else {
-        AXK_LOGI("gcard preview | next | prev | close | detail <1-6>");
+        AXK_LOGI("gcard preview | next | prev | close | detail <1-6> | tap <1|2|3>");
     }
     return 0;
 }
