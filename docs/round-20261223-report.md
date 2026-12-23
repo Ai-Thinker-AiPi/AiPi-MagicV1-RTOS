@@ -127,3 +127,6 @@
   `GC_K_MULTI/GC_K_VAR` 用 `axk_set_font_num38` 在 (17,27)，次值仍右下。状态/开关/静态样例/详情页布局不变；
   详情页仍按 manifest 显示字段名（详情必须显示 label）。
 - 设计稿无“主值上方参数名”，因此前一条“把 label/主值下移到 y27/y42”的方案作废。
+
+- 构建通过；OTA `PASS ok bank=0`；启动确认 `[boot] fw bank=0 ... commit=a80e77a`，CH2/AHT20 模拟器继续
+  READY 且 `[ui] ch2 card=模拟温湿度 value=25.2°C H 48.0 % → 25.4°C H 48.1 %` 更新；CH2 模拟器保持运行供目视确认。
