@@ -319,3 +319,19 @@
     sensor/未知 card 默认数值分类、summary 选择/回退、scale/precision/options、invalid、9000ms 边界
     （9000 不 stale、9001 stale 保留旧值和年龄）。
 - 固件 `make ... -j8` rc=0；`preflight` 通过；OTA/启动实测见下一条追加记录。
+
+### 评审修复的实机验证（commit 1047b1a，bank=1）
+
+- 刷前按用户要求先释放串口：MCP `serial_close(pane=wsl)` 后确认 `ttyUSB0` 无 holder，再执行 `make ... ota`；
+  **PASS 59.39s ok bank=1（第 2 次尝试成功）**。等待 >20s 后重开 SeaHi WSL pane，补发 RTS 脉冲
+  （`rts true` 250ms → `rts false`）启动；启动日志
+  `[boot] fw bank=1 ver=0.1.0-dev commit=1047b1a`、`[ota] meta: state=2 bank=1 active=1`。
+- **BSSID 持久化实测生效**：boot 加载 `[wifi] saved credentials loaded: "specter_5G" freq=5180
+  bssid=E2:F8:8A:A9:FC:53 -> bssid lock`，随后 `[wifi] connect locked bssid=... "specter_5G" freq=5180/0`
+  且 `[wifi] st=online rssi=-59 ch=36`，验证保存的 BSSID 能在重启后被读回并锁定连接。
+- **栈高水位（words，FreeRTOS `uxTaskGetStackHighWaterMark(NULL)`，开机主屏空闲/无详情状态）**：
+  `[ui] lvgl stack_free=6903`（配置 32KB=8192 字，余约 27.6KB）；`[chddcp] scan ... stack_free=513`
+  （4KB=1024 字，余约 2KB）；`[chddcp] poll stack_free=856`（最低观测；4KB=1024 字）。
+  这是开机阶段日志，不能替代详情打开/六路真实插件并发时的最小余量验收；本轮未新增该项硬件结论。
+- 现有实机仍没有真实新插件可插：CH1–CH6 本轮均为 EMPTY（`handshake FAIL rx=0`），FAULT 自动恢复只在 host
+  单测和代码路径验证；真实触摸、真实插件 S5 与六路真实串口并发仍未验收（不冒充通过）。
