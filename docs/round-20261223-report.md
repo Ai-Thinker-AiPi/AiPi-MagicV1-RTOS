@@ -221,3 +221,18 @@
   逐字体核对 80 个详情+模拟器字符已全部覆盖（bold15 只用于按钮，所需 15px 字形上一提交已补齐）。
 - 新增 shell 调试入口 `gcard tap <1|2|3>`（1 关闭/2 刷新/3 开关）：在 LVGL 定时器上下文对真实按钮对象
   `lv_obj_send_event(..., LV_EVENT_CLICKED, NULL)`，用于无触摸注入时验证回调链。
+
+### 点击/字体修复验证（5ab3fbb → 3433509）
+
+- `5ab3fbb` 构建 rc=0、preflight 通过、OTA `PASS ok bank=0`；`3433509`（1s 重绘遇按住态跳过）
+  构建 rc=0、OTA `PASS ok bank=1`；最终启动 `[boot] fw bank=1 ... commit=3433509`。
+- **当前 ACM0 实际挂到 CH3**（boot 日志 `ch3 READY` / `card=模拟开关`，CH2 为 `state=1 EMPTY`）。在 CH3
+  用 `gcard detail 3` 打开详情，再经 `gcard tap 3/3/3/2/1` 验证：toggle 日志 `->1`、`->0`、`->1`；
+  `chddcp ch3 act ... value=1/0/1`，`act ret=0 out=1/0/1`，随后 summary 回读使旧主页卡日志依次
+  `ch3 card=模拟开关 value=0→1→0→1`；refresh 日志 `gcard detail CH3 refresh requested`；close 日志
+  `gcard detail CH3 closed`；再次 `gcard detail 3` 成功重开且此后稳定。boots=1、无 panic/重启。所有操作
+  均未重烧，固件始终 `3433509`。
+- 模拟器 switch manifest 的 `arg` 改 9 作为“读状态”哨兵（写 0/1），修复原模拟器中读 0 与写 0 完全同参、
+  导致 UI 发送关(0) 后插件仍返回 1 的问题；同时验证了打开/关闭/再打开三种写入均被回读更新。
+- 用 `lv_obj_send_event(actual_button, LV_EVENT_CLICKED)` 验证的是真实按钮回调；物理触摸命中路径的
+  根因（label CLICKABLE 截获、1s 重建删除按下对象）已按 LVGL 机制修正，但仍建议人工手指点按复核手感。
