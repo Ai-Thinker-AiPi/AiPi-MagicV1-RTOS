@@ -2189,10 +2189,8 @@ static void axk_home_card_modal_open(uint32_t idx)
     }
     if ((ready != 0U) && (((tel.avg_valid >> idx) & 1U) != 0U)) {
         (void)snprintf(cur, sizeof(cur), "%d mA", (int)tel.avg_ma[idx]);
-    } else if ((ready != 0U) && (((tel.inst_valid >> idx) & 1U) != 0U)) {
-        (void)snprintf(cur, sizeof(cur), "%d mA", (int)tel.inst_ma[idx]);
     } else {
-        (void)snprintf(cur, sizeof(cur), "—");
+        (void)snprintf(cur, sizeof(cur), "—");   /* 只用平均电流；瞬时电流不参与显示 */
     }
 
     (void)axk_home_label(panel, "设备名称", 0x8A929EU, &axk_home_font16, 18, 190);
@@ -3372,10 +3370,8 @@ static void axk_home_cc_refresh(void)
             (void)snprintf(vt, sizeof(vt), "%s", "0");
         } else if ((ddcp_ok != 0U) && (((tel.avg_valid >> i) & 1U) != 0U)) {
             (void)snprintf(vt, sizeof(vt), "%d", (int)tel.avg_ma[i]);
-        } else if ((ddcp_ok != 0U) && (((tel.inst_valid >> i) & 1U) != 0U)) {
-            (void)snprintf(vt, sizeof(vt), "%d", (int)tel.inst_ma[i]);
         } else {
-            (void)snprintf(vt, sizeof(vt), "%s", "--");
+            (void)snprintf(vt, sizeof(vt), "%s", "--");   /* 只用平均电流；瞬时电流不参与显示 */
         }
 
         if (st == AXK_CC_ST_EMPTY) {
