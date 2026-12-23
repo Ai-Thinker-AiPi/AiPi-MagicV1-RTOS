@@ -408,6 +408,7 @@ static volatile uint8_t s_gc_detail_tap_req; /* shell 调试入口：1=关闭 2=
 static lv_obj_t *s_gc_detail_btn_close;
 static lv_obj_t *s_gc_detail_btn_refresh;
 static lv_obj_t *s_gc_detail_ctrl;
+static lv_obj_t *s_gc_detail_sw;
 
 static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
@@ -1085,9 +1086,18 @@ static void gc_detail_render(void)
     act_y = rows_y + (int32_t)(extra_cnt + meta_cnt) * 24 + 7;
     panel_h = act_y + 50 + 16;
 
+    /* 1s 数据刷新会整树重建：若此刻用户正按住按钮/控制条/开关，绝不能在按下态中删掉对象，
+     * 否则屏幕看起来有按下反馈，但抬手 CLICKED 永远丢失。等松手后的下一拍再重建。 */
+    if (((s_gc_detail_btn_close != NULL) && lv_obj_has_state(s_gc_detail_btn_close, LV_STATE_PRESSED)) ||
+        ((s_gc_detail_btn_refresh != NULL) && lv_obj_has_state(s_gc_detail_btn_refresh, LV_STATE_PRESSED)) ||
+        ((s_gc_detail_ctrl != NULL) && lv_obj_has_state(s_gc_detail_ctrl, LV_STATE_PRESSED)) ||
+        ((s_gc_detail_sw != NULL) && lv_obj_has_state(s_gc_detail_sw, LV_STATE_PRESSED))) {
+        return;
+    }
     s_gc_detail_btn_close = NULL;
     s_gc_detail_btn_refresh = NULL;
     s_gc_detail_ctrl = NULL;
+    s_gc_detail_sw = NULL;
     lv_obj_clean(s_gc_detail);
     panel = gc_box(s_gc_detail, 14, 42, 432, panel_h, 15,
                    (vstate == GC_S_WARN) ? 0x0B0A07U : ((vstate == GC_S_FAULT) ? 0x0B0708U : 0x0A0B0DU),
@@ -1208,8 +1218,12 @@ static void gc_detail_render(void)
         }
         sw = gc_box(ctrl, 398 - 14 - 64, 13, 64, 38, 19, on ? 0x1F8BFFU : 0x252B33U,
                     LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        s_gc_detail_sw = sw;
         lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_color(sw, lv_color_hex(on ? 0x1678E0U : 0x2E3742U), LV_STATE_PRESSED);
+        lv_obj_set_style_transform_scale(sw, 250, LV_STATE_PRESSED);
+        lv_obj_set_style_transform_pivot_x(sw, lv_pct(50), 0);
+        lv_obj_set_style_transform_pivot_y(sw, lv_pct(50), 0);
         dot = gc_box(sw, on ? 29 : 3, 3, 32, 32, 16, on ? 0xFFFFFFU : 0x9AA2AEU,
                      LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
