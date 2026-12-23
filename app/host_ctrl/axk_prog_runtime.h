@@ -31,4 +31,11 @@ void axk_prog_runtime_poll(void);
  */
 void axk_prog_runtime_set_selftest_ok(uint8_t ok);
 
+/**
+ * @brief 请求热重载（program.reload 被接受后调用；周期任务在 tick 边界重载 PENDING 槽）
+ *
+ * @return void
+ */
+void axk_prog_runtime_request_reload(void);
+
 #endif /* AXK_PROG_RUNTIME_H */

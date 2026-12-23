@@ -32,6 +32,11 @@ static uint8_t s_axk_pr_selftest_ok;
 static uint8_t s_axk_pr_marked;
 static uint32_t s_axk_pr_boot_ms;
 static uint32_t s_axk_pr_slot_idx;
+/** @brief 热重载请求：host program.reload 置 1；周期任务在下一次 tick 边界消费 */
+static volatile uint8_t s_axk_pr_reload_req;
+/** @brief 热重载解码暂存（失败不覆盖正在跑的 s_axk_pr_prog） */
+static axk_prog_t s_axk_pr_prog_next;
+static uint8_t s_axk_pr_task_started;
 
 /**
  * @brief 把调度器统计写入 host-control 的 run.status 运行态快照
@@ -58,6 +63,8 @@ static void axk_pr_update_runtime(void)
     axk_host_ctrl_set_runtime(hc, &rt);
 }
 
+static int32_t axk_pr_reload_do(void);
+
 /**
  * @brief 周期调度任务：按 axk_sched_next_deadline 睡眠，醒来 axk_sched_tick
  *
@@ -72,14 +79,29 @@ static void axk_pr_task(void *arg)
         uint32_t now;
         int32_t wait;
 
+        if (s_axk_pr_reload_req != 0U) {
+            s_axk_pr_reload_req = 0U;   /* tick 已返回 / 未在 tick 中 → 安全边界 */
+            (void)axk_pr_reload_do();
+            continue;
+        }
         if (axk_sched_next_deadline(&s_axk_pr_sched, &deadline) != AXK_OK) {
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
         now = g_axk_osal->now_ms();
         wait = (int32_t)(deadline - now);
-        if (wait > 0) {
-            vTaskDelay(pdMS_TO_TICKS((uint32_t)wait));
+        while (wait > 0) {
+            uint32_t slice = (wait > 20) ? 20U : (uint32_t)wait;
+
+            vTaskDelay(pdMS_TO_TICKS(slice));
+            if (s_axk_pr_reload_req != 0U) {
+                break;      /* 有热重载请求 → 不再 tick 旧程序，回顶部处理 */
+            }
+            now = g_axk_osal->now_ms();
+            wait = (int32_t)(deadline - now);
+        }
+        if (s_axk_pr_reload_req != 0U) {
+            continue;
         }
         now = g_axk_osal->now_ms();
         if ((int32_t)(now - deadline) < 0) {
@@ -87,6 +109,81 @@ static void axk_pr_task(void *arg)
         }
         (void)axk_sched_tick(&s_axk_pr_sched, now, axk_core_test_invoke_cap, NULL);
     }
+}
+
+/**
+ * @brief 热重载：把 PENDING（当前 active）槽重载为运行程序（在周期任务 tick 边界调用）
+ *
+ * @return int32_t AXK_OK 成功切换；AXK_ERROR 失败（旧程序继续跑）
+ * @note 复用启动链的 slot_boot → load → decode → sched_init → sched_add；成功后由 poll 按
+ *       既有「自检 + DDCP 握手」条件 axk_slot_mark_good() 确认（s_axk_pr_marked 清零）。
+ */
+static int32_t axk_pr_reload_do(void)
+{
+    axk_slot_t *slot = axk_app_service_slot();
+    axk_host_ctrl_t *hc = axk_host_ctrl_app_ctx();
+    axk_diag_t diag = AXK_DIAG_NONE;
+    axk_runfile_info_t info;
+    uint32_t len = 0U;
+    uint32_t period = 0U;
+    uint8_t idx = 0U;
+
+    if (slot == NULL) {
+        return AXK_ERROR;
+    }
+    if (axk_slot_boot(slot, &idx) != AXK_OK) {
+        AXK_LOGW("[prog] reload: no bootable slot");
+        return AXK_ERROR;
+    }
+    if (axk_slot_load(slot, idx, s_axk_pr_buf, (uint32_t)sizeof(s_axk_pr_buf), &len) != AXK_OK) {
+        AXK_LOGW("[prog] reload: slot %u load failed", (unsigned)idx);
+        return AXK_ERROR;
+    }
+    if (axk_runfile_decode_ex(s_axk_pr_buf, len, &s_axk_pr_prog_next, &diag, &info) != AXK_OK) {
+        AXK_LOGW("[prog] reload: decode failed diag=%d (old program keeps running)", (int)diag);
+        return AXK_ERROR;
+    }
+    if (hc != NULL) {
+        period = axk_host_ctrl_period_ms(hc);
+    }
+    if (period == 0U) {
+        uint32_t saved = 0U;
+
+        if ((axk_app_service_w2_period_get(&saved) == AXK_OK) && (saved != 0U)) {
+            period = saved;
+        }
+    }
+    if (period == 0U) {
+        period = 1000U;
+    }
+    if (axk_sched_init(&s_axk_pr_sched) != AXK_OK) {
+        AXK_LOGW("[prog] reload: sched_init failed");
+        return AXK_ERROR;
+    }
+    (void)memcpy(&s_axk_pr_prog, &s_axk_pr_prog_next, sizeof(s_axk_pr_prog));
+    if (axk_sched_add(&s_axk_pr_sched, &s_axk_pr_prog, period, g_axk_osal->now_ms()) != AXK_OK) {
+        AXK_LOGW("[prog] reload: sched_add failed");
+        s_axk_pr_running = 0U;
+        return AXK_ERROR;
+    }
+    s_axk_pr_running = 1U;
+    s_axk_pr_slot_idx = idx;
+    s_axk_pr_marked = 0U;    /* 走既有 poll：自检 + DDCP ready → mark_good */
+    AXK_LOGI("[prog] reload ok slot=%u len=%u period_ms=%u crc_ok=%u", (unsigned)idx,
+             (unsigned)len, (unsigned)period, (unsigned)info.crc_ok);
+    axk_pr_update_runtime();
+    return AXK_OK;
+}
+
+/**
+ * @brief 请求热重载（host program.reload 接受后调用；实际切换在周期任务 tick 边界）
+ *
+ * @return void
+ */
+void axk_prog_runtime_request_reload(void)
+{
+    s_axk_pr_reload_req = 1U;
+    AXK_LOGI("[prog] reload requested (queued for next tick boundary)");
 }
 
 /**
@@ -110,6 +207,12 @@ int32_t axk_prog_runtime_start(void)
     }
     if (axk_slot_boot(slot, &idx) != AXK_OK) {
         AXK_LOGI("[prog] no bootable slot (boot)");
+        if (s_axk_pr_task_started == 0U) {
+            if (xTaskCreate(axk_pr_task, "axk_prog", (configSTACK_DEPTH_TYPE)AXK_PR_TASK_WORDS, NULL,
+                            (UBaseType_t)(tskIDLE_PRIORITY + 3U), NULL) == pdPASS) {
+                s_axk_pr_task_started = 1U;   /* 任务常驻：等 program.reload 热加载 */
+            }
+        }
         return AXK_OK;
     }
     if (axk_slot_load(slot, idx, s_axk_pr_buf, (uint32_t)sizeof(s_axk_pr_buf), &len) != AXK_OK) {
@@ -141,10 +244,13 @@ int32_t axk_prog_runtime_start(void)
         AXK_LOGW("[prog] sched_add failed");
         return AXK_ERROR;
     }
-    if (xTaskCreate(axk_pr_task, "axk_prog", (configSTACK_DEPTH_TYPE)AXK_PR_TASK_WORDS, NULL,
-                    (UBaseType_t)(tskIDLE_PRIORITY + 3U), NULL) != pdPASS) {
-        AXK_LOGW("[prog] task create failed");
-        return AXK_ERROR;
+    if (s_axk_pr_task_started == 0U) {
+        if (xTaskCreate(axk_pr_task, "axk_prog", (configSTACK_DEPTH_TYPE)AXK_PR_TASK_WORDS, NULL,
+                        (UBaseType_t)(tskIDLE_PRIORITY + 3U), NULL) != pdPASS) {
+            AXK_LOGW("[prog] task create failed");
+            return AXK_ERROR;
+        }
+        s_axk_pr_task_started = 1U;
     }
     s_axk_pr_running = 1U;
     s_axk_pr_slot_idx = idx;

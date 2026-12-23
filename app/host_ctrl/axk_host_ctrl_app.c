@@ -16,6 +16,7 @@
 #include "axk_link_app.h"
 #include "axk_app_service.h"
 #include "axk_boot_meta.h"
+#include "axk_prog_runtime.h"
 #include "aipi_os_io.h"
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
@@ -271,6 +272,143 @@ int32_t axk_host_ctrl_app_init(void)
     return AXK_OK;
 }
 
+/** @brief 在 [json, json+len) 里找 needle 起点；找不到返回 -1 */
+static int32_t axk_hc_find_str(const char *json, uint32_t len, const char *needle)
+{
+    uint32_t nl = (uint32_t)strlen(needle);
+    uint32_t i;
+
+    if ((nl == 0U) || (len < nl)) {
+        return -1;
+    }
+    for (i = 0U; i + nl <= len; i++) {
+        if (memcmp(json + i, needle, nl) == 0) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * @brief 从 JSON 文本里取无符号整数字段（形如 "key":123）
+ *
+ * @param[in] json 文本
+ * @param[in] len  长度
+ * @param[in] key  字段名（不带引号）
+ * @param[out] out 取值
+ * @return uint8_t 1=找到并解析；0=不存在/非法
+ */
+static uint8_t axk_hc_json_uint(const char *json, uint32_t len, const char *key, uint32_t *out)
+{
+    char pat[32];
+    int32_t p;
+    uint32_t i;
+    uint32_t v = 0U;
+    uint8_t any = 0U;
+
+    (void)snprintf(pat, sizeof(pat), "\"%s\"", key);
+    p = axk_hc_find_str(json, len, pat);
+    if (p < 0) {
+        return 0U;
+    }
+    i = (uint32_t)p + (uint32_t)strlen(pat);
+    while ((i < len) && ((json[i] == ' ') || (json[i] == '\t'))) {
+        i++;
+    }
+    if ((i >= len) || (json[i] != ':')) {
+        return 0U;
+    }
+    i++;
+    while ((i < len) && ((json[i] == ' ') || (json[i] == '\t'))) {
+        i++;
+    }
+    while ((i < len) && (json[i] >= '0') && (json[i] <= '9')) {
+        v = (v * 10U) + (uint32_t)(json[i] - '0');
+        any = 1U;
+        i++;
+    }
+    if (any == 0U) {
+        return 0U;
+    }
+    *out = v;
+    return 1U;
+}
+
+/** @brief 组一个 host-control 错误响应（id 来自请求） */
+static void axk_hc_reload_reply_err(char *out, uint32_t cap, uint32_t *out_len, uint32_t id,
+                                    const char *code, const char *msg)
+{
+    int n = snprintf(out, cap,
+                     "{\"axk_host\":1,\"id\":%u,\"ok\":false,\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}",
+                     (unsigned)id, code, msg);
+
+    *out_len = (n > 0 && (uint32_t)n < cap) ? (uint32_t)n : 0U;
+}
+
+/**
+ * @brief 产品侧拦截 program.reload（当前 aipi-os 未定义此 op）：校验 active PENDING 身份后
+ *        把热重载请求交给 prog runtime，立即回 accepted（真正切换在周期任务 tick 边界）
+ *
+ * @param[in] json 0x02 载荷的 JSON 正文
+ * @param[in] len  JSON 字节数
+ * @param[out] out 响应缓冲
+ * @param[in] cap  容量
+ * @param[out] out_len 响应长度
+ * @return uint8_t 1=本请求是 program.reload（已生成响应）；0=不是，交回 host_ctrl 通用处理
+ */
+static uint8_t axk_hc_try_program_reload(const char *json, uint32_t len, char *out, uint32_t cap,
+                                         uint32_t *out_len)
+{
+    axk_host_ctrl_t *ctx = &s_axk_hc;
+    axk_slot_t *slot = ctx->slot;
+    uint32_t id = 0U;
+    uint32_t v = 0U;
+    int32_t active;
+    int n;
+
+    if (axk_hc_find_str(json, len, "\"program.reload\"") < 0) {
+        return 0U;
+    }
+    (void)axk_hc_json_uint(json, len, "id", &id);
+    if (slot == NULL) {
+        axk_hc_reload_reply_err(out, cap, out_len, id, "INTERNAL", "no slot");
+        return 1U;
+    }
+    active = (int32_t)slot->active;
+    if (active < 0) {
+        axk_hc_reload_reply_err(out, cap, out_len, id, "NO_ACTIVE_PROGRAM", "no active program");
+        return 1U;
+    }
+    if (slot->hdr[active].state != AXK_SLOT_STATE_PENDING) {
+        axk_hc_reload_reply_err(out, cap, out_len, id, "BAD_REQUEST", "not a pending program");
+        return 1U;
+    }
+    if (axk_hc_json_uint(json, len, "slot", &v) != 0U) {
+        if (v != (uint32_t)active) {
+            axk_hc_reload_reply_err(out, cap, out_len, id, "BAD_REQUEST", "program identity mismatch");
+            return 1U;
+        }
+    }
+    if (axk_hc_json_uint(json, len, "seq", &v) != 0U) {
+        if (v != (uint32_t)slot->hdr[active].seq) {
+            axk_hc_reload_reply_err(out, cap, out_len, id, "BAD_REQUEST", "program identity mismatch");
+            return 1U;
+        }
+    }
+    if (axk_hc_json_uint(json, len, "crc32", &v) != 0U) {
+        if (v != (uint32_t)slot->hdr[active].crc) {
+            axk_hc_reload_reply_err(out, cap, out_len, id, "BAD_REQUEST", "program identity mismatch");
+            return 1U;
+        }
+    }
+    axk_prog_runtime_request_reload();
+    n = snprintf(out, cap, "{\"axk_host\":1,\"id\":%u,\"ok\":true,\"result\":{\"accepted\":true}}",
+                 (unsigned)id);
+    *out_len = (n > 0 && (uint32_t)n < cap) ? (uint32_t)n : 0U;
+    AXK_LOGI("[w2] program.reload accepted id=%u", (unsigned)id);
+    return 1U;
+}
+
 /**
  * @brief 处理一次完整 transfer 载荷（0x02 JSON / 0x01 .run）
  *
@@ -290,8 +428,13 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
         return;
     }
     if (payload[0] == 0x02U) {
-        rc = axk_host_ctrl_handle_json(&s_axk_hc, (const char *)(payload + 1U), len - 1U, out,
-                                       out_cap, &out_len);
+        if (axk_hc_try_program_reload((const char *)(payload + 1U), len - 1U, out, out_cap,
+                                      &out_len) != 0U) {
+            rc = AXK_OK;
+        } else {
+            rc = axk_host_ctrl_handle_json(&s_axk_hc, (const char *)(payload + 1U), len - 1U, out,
+                                           out_cap, &out_len);
+        }
     } else if (payload[0] == 0x01U) {
         rc = axk_host_ctrl_handle_run(&s_axk_hc, xfer_id, payload + 1U, len - 1U, out, out_cap,
                                       &out_len);
