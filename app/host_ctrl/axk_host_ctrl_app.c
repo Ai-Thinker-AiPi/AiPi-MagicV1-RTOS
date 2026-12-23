@@ -20,6 +20,7 @@
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
 #include "axk/comm/axk_cap_report.h"
+#include "axk_prog_runtime.h"
 
 /** @brief W2 响应发送的 xfer_id（与 console 0x6000 / bulk 0x7000 段区分） */
 #define AXK_HC_RESP_XFER_ID 0x6100U
@@ -297,6 +298,12 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
                                       &out_len);
     } else {
         return;
+    }
+    if ((payload[0] == 0x02U) && (axk_host_ctrl_reload_requested(&s_axk_hc) != 0U)) {
+        /* program.reload：host_ctrl 校验/置位；这里交给运行态在 tick 边界免复位切换。 */
+        axk_host_ctrl_clear_reload_requested(&s_axk_hc);
+        axk_prog_runtime_request_reload();
+        AXK_LOGI("[w2] program.reload: requested (no reboot)");
     }
     if ((rc == AXK_OK) && (payload[0] == 0x02U)) {
         /* §1.5 period_ms 持久化：prepare 成功后把周期写 axk_param（掉电保存，复位后仍有效） */

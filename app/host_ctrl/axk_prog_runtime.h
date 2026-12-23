@@ -31,4 +31,14 @@ void axk_prog_runtime_poll(void);
  */
 void axk_prog_runtime_set_selftest_ok(uint8_t ok);
 
+/**
+ * @brief 请求免复位热加载当前 PENDING 槽（program.reload 的产物）
+ *
+ * 仅置位请求；真正的 load/decode/sched 切换由运行态任务在 tick 之后执行（无任务时由
+ * axk_prog_runtime_poll 在主循环执行）。失败时保留原程序继续运行，不 mark_good。
+ *
+ * @return void
+ */
+void axk_prog_runtime_request_reload(void);
+
 #endif /* AXK_PROG_RUNTIME_H */
