@@ -66,15 +66,6 @@ static void axk_pr_update_runtime(void)
 
 static int32_t axk_pr_reload_do(void);
 
-/** @brief 该 CH 槽位是否是可安全读缓存值的传感器（AHT20 温度 / RD03 雷达） */
-static uint8_t axk_pr_ch_is_cached_sensor(const axk_ch_slot_t *slot)
-{
-    if (slot == NULL) {
-        return 0U;
-    }
-    return (uint8_t)((strstr(slot->name, "aht20") != NULL) || (strstr(slot->name, "rd03") != NULL));
-}
-
 /**
  * @brief 从 CH 槽位缓存里取一个 READ 的 summary 值（cap + arg 对齐 manifest fields）
  *
@@ -88,8 +79,7 @@ static uint8_t axk_pr_ch_cache_read(const axk_ch_slot_t *slot, uint8_t cap_id, i
 {
     uint32_t i;
 
-    if ((slot == NULL) || (out == NULL) || (slot->state != AXK_CH_DDCP_SLOT_READY) ||
-        (axk_pr_ch_is_cached_sensor(slot) == 0U)) {
+    if ((slot == NULL) || (out == NULL) || (slot->state != AXK_CH_DDCP_SLOT_READY)) {
         return 0U;
     }
     for (i = 0U; i < slot->manifest.field_cnt; i++) {
@@ -107,7 +97,9 @@ static uint8_t axk_pr_ch_cache_read(const axk_ch_slot_t *slot, uint8_t cap_id, i
  * @brief 产品侧能力适配：READ/CALL 先覆盖 DDCP（Power + CH 外接插件），本地能力再走 core-test 胶水
  *
  * - Power 板（plugin 1）：走 axk_ddcp_app_call（与 host cap.invoke 同源）。
- * - CH1..CH6（plugin 2=AHT20、4=RD03 等）READ：只读 CH 轮询缓存（3s，值与 manifest summary 字段对齐）。
+ * - CH1..CH6（任意 DDCP 传感器）READ：只读 CH 轮询缓存（3s，值与 manifest summary 字段对齐）。
+ *   不再按 AHT20/RD03 名称白名单特判：任意 READY 槽的 manifest field(cap/arg) 与 value_valid 对齐即可，
+ *   新插入的传感器只要 capability.report 有 display/field 元数据就能被规则读取。
  *   **不在 VM 周期任务里调 axk_ch_ddcp_call**：它会在持总线的情况下重新握手（最多 500ms），
  *   会把 1s 周期拖慢并让主机侧回读/报告请求长期得不到响应；缓存未就绪就返回 CAP_FAIL，下个周期再读。
  * - 本地能力（led.power/led.fill、double 等）继续走 axk_core_test_invoke_cap。
@@ -117,6 +109,7 @@ static uint8_t axk_pr_ch_cache_read(const axk_ch_slot_t *slot, uint8_t cap_id, i
  */
 static int32_t axk_pr_cap_adapter(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out)
 {
+    uint8_t matched = 0U;
     uint8_t ch;
 
     if (plugin_id == 1U) {
@@ -129,9 +122,12 @@ static int32_t axk_pr_cap_adapter(void *ctx, uint8_t plugin_id, uint8_t cap_id, 
             (slot->plugin_id != plugin_id)) {
             continue;
         }
+        matched = 1U;
         if (axk_pr_ch_cache_read(slot, cap_id, in, out) != 0U) {
             return AXK_OK;
         }
+    }
+    if (matched != 0U) {
         return AXK_ERROR;
     }
     return axk_core_test_invoke_cap(ctx, plugin_id, cap_id, in, out);

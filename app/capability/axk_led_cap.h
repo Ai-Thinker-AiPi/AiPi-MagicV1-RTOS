@@ -34,4 +34,16 @@
  */
 int32_t axk_led_cap_register(axk_cap_reg_t *reg);
 
+/**
+ * @brief 当前板载 RGB 控制权模式（工作台模式 / 本地模式）
+ *
+ * 现阶段固定返回 1（工作台模式）：设备 RGB 页/CC 灯条开关置灰且不写灯，
+ * .run 的 led.fill/power 由工作台规则驱动。后续原作者的模式开关接进来时调用
+ * axk_led_cap_set_workbench_authority(0) → 设备本地轮盘恢复，VM LED 写入被抑制。
+ */
+uint8_t axk_led_cap_workbench_authority(void);
+
+/** @brief 预留：切换工作台/本地控制权（1=工作台，0=设备本地；默认 1） */
+void axk_led_cap_set_workbench_authority(uint8_t workbench);
+
 #endif /* AXK_LED_CAP_H */

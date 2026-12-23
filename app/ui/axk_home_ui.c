@@ -48,6 +48,7 @@
 #include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
 #include "axk_ws2812.h"
+#include "axk_led_cap.h"
 #include "axk_app_service.h"
 #include "axk_boot_meta.h"
 
@@ -2869,6 +2870,7 @@ static uint32_t s_rgb_led_last_rgb;     /* 最近一次提交的灯环颜色（�
 static volatile bool s_rgb_led_stop_req; /* 1 = 请 worker 退出（等它从 DMA fill 返回再删） */
 static volatile bool s_rgb_led_exited;   /* worker 已退出（置位后它自己 vTaskDelete(NULL)） */
 static SemaphoreHandle_t s_rgb_led_exit_sem; /* worker 退出时 give；停方阻塞 take（取代 vTaskDelay(1) 忙等） */
+static lv_obj_t *s_rgb_veil;        /* 工作台控制模式下的灰色不可用遮罩（无文字；本地模式隐藏） */
 static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控件与切页手势） */
 static uint32_t s_rgb_ui_color = 0xFFFFFFFFU;   /* 上次已同步到 UI 的脏值缓存 */
 static uint16_t s_rgb_ui_hue = 0xFFFFU;
@@ -2921,6 +2923,7 @@ static void axk_home_gesture_bubble(lv_obj_t *o);
 static void axk_home_rgb_x_exec(void *var, int32_t v);
 static uint8_t axk_home_rgb_point_blocked(lv_point_t p);
 static void axk_home_cc_tile_long_cb(lv_event_t *e);
+static void axk_home_rgb_veil_update(void);
 
 static void axk_home_cc_refresh(void);
 static void axk_home_cc_open(void);
@@ -3029,6 +3032,9 @@ static void axk_home_cc_tile_cb(lv_event_t *e)
         axk_home_cc_apply_time();
         AXK_LOGI("[ui] cc tile time -> %s", (s_cc_time_on != 0U) ? "on" : "off");
     } else if (k == 2U) {
+        if (axk_led_cap_workbench_authority() != 0U) {
+            return;   /* 工作台模式：设备灯条开关置灰、不写灯（无提示文案） */
+        }
         s_cc_led_on = (s_cc_led_on != 0U) ? 0U : 1U;
         axk_ws2812_power(s_cc_led_on != 0U);
         if (s_cc_led_on != 0U) {
@@ -3309,6 +3315,14 @@ static void axk_home_cc_refresh(void)
         bgc = (on != 0U) ? AXK_CC_COL_BLUE : AXK_CC_COL_IC_OFF;
         bd = (on != 0U) ? AXK_CC_COL_TILE_BD_ON : AXK_CC_COL_TILE_BD;
         tbg = (on != 0U) ? AXK_CC_COL_TILE_BG_ON : AXK_CC_COL_TILE_BG;
+        if ((i == 2U) && (axk_led_cap_workbench_authority() != 0U)) {
+            /* 工作台控制模式：只把灯条磁贴置灰，不改文案、不与本地状态同步。 */
+            col = 0x6E7681U;
+            namec = 0x6E7681U;
+            bgc = 0x2A3038U;
+            bd = 0x343B46U;
+            tbg = 0x1D2229U;
+        }
 
         lv_obj_set_style_bg_color(s_cc_tile_circ[i], lv_color_hex(bgc), 0);
         lv_obj_set_style_text_color(s_cc_tile_name[i], lv_color_hex(namec), 0);
@@ -3870,7 +3884,7 @@ static void axk_home_rgb_led_stop(void)
         vTaskDelete(s_rgb_led_task);
     }
     s_rgb_led_task = NULL;
-    if (last != 0U) {
+    if ((last != 0U) && (axk_led_cap_workbench_authority() == 0U)) {
         /* 停稳后再同步补写最后一色（worker 已不在 DMA fill 中，不会和它共用 DMA） */
         (void)axk_ws2812_fill((uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last);
     }
@@ -3899,6 +3913,9 @@ static void axk_home_rgb_apply_now(void)
 
     s_rgb_apply_pending = 0U;
     s_rgb_last_apply_ms = axk_board_time_ms();
+    if (axk_led_cap_workbench_authority() != 0U) {
+        return;   /* 工作台模式：UI 颜色/亮度不写灯；设备本地轮盘仅在未来本地模式生效 */
+    }
     if (s_cc_led_on == 0U) {
         return;     /* 只读状态（s_rgb_color/bright）；s_rgb 懒建/已释放时也该能写灯（worker NULL→同步 fill） */
     }
@@ -3931,6 +3948,9 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
     lv_area_t a;
     int32_t dx, dy, r2;
 
+    if (axk_led_cap_workbench_authority() != 0U) {
+        return;
+    }
     if ((indev == NULL) || (s_rgb_wheel == NULL)) {
         return;
     }
@@ -4009,6 +4029,9 @@ static void axk_home_rgb_slider_cb(lv_event_t *e)
     lv_area_t a;
     int32_t hh, v;
 
+    if (axk_led_cap_workbench_authority() != 0U) {
+        return;
+    }
     if ((indev == NULL) || (s_rgb_vhit == NULL)) {
         return;
     }
@@ -4083,6 +4106,9 @@ static void axk_home_rgb_sw_cb(lv_event_t *e)
 {
     if (s_rgb_animating != 0U) {
         return;
+    }
+    if (axk_led_cap_workbench_authority() != 0U) {
+        return;   /* 工作台模式：电源开关置灰不可用 */
     }
     if (!axk_home_click_is_tap(e)) {
         return;
@@ -4194,6 +4220,40 @@ static void axk_home_rgb_anim_x(int32_t to, lv_anim_completed_cb_t done)
     AXK_LOGI("[ui] rgb anim x %d->%d dur=%u ms (vx=%d px/s)", (int)from, (int)to, (unsigned)dur, (int)vx);
 }
 
+/**
+ * @brief 工作台模式：给 RGB 页盖一层半透明灰（只变灰、不写字）；本地模式隐藏。
+ *        遮罩不可点击，避免挡住左右滑关闭；真正的写灯回调另有 authority 门控。
+ */
+static void axk_home_rgb_veil_update(void)
+{
+    if (s_rgb == NULL) {
+        return;
+    }
+    if (axk_led_cap_workbench_authority() != 0U) {
+        if (s_rgb_veil == NULL) {
+            s_rgb_veil = lv_obj_create(s_rgb);
+            if (s_rgb_veil == NULL) {
+                return;
+            }
+            lv_obj_remove_flag(s_rgb_veil, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(s_rgb_veil, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_pos(s_rgb_veil, 0, 0);
+            lv_obj_set_size(s_rgb_veil, 460, 460);
+            lv_obj_set_style_bg_color(s_rgb_veil, lv_color_hex(0x4A505A), 0);
+            lv_obj_set_style_bg_opa(s_rgb_veil, 130, 0);
+            lv_obj_set_style_border_width(s_rgb_veil, 0, 0);
+            lv_obj_set_style_radius(s_rgb_veil, 0, 0);
+            lv_obj_set_style_pad_all(s_rgb_veil, 0, 0);
+            lv_obj_set_style_shadow_width(s_rgb_veil, 0, 0);
+            lv_obj_set_style_outline_width(s_rgb_veil, 0, 0);
+        }
+        lv_obj_remove_flag(s_rgb_veil, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_rgb_veil);
+    } else if (s_rgb_veil != NULL) {
+        lv_obj_add_flag(s_rgb_veil, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 /** @brief 显示氛围灯页：从当前 x 动画到 0（350ms），并收起控制中心 */
 static void axk_home_rgb_open(void)
 {
@@ -4229,14 +4289,17 @@ static void axk_home_rgb_open(void)
     lv_obj_move_foreground(s_rgb);
     axk_home_rgb_cover_show();
     axk_home_rgb_update_ui();
+    axk_home_rgb_veil_update();
 
     x = lv_obj_get_x(s_rgb);
     s_rgb_animating = (x != 0) ? 1U : 0U;
     if (x != 0) {
         axk_home_rgb_anim_x(0, axk_home_rgb_open_done);
     }
-    axk_home_rgb_led_start();          /* 只有打开 RGB 色盘页才启动 WS2812 worker */
-    axk_home_rgb_apply_now();
+    if (axk_led_cap_workbench_authority() == 0U) {
+        axk_home_rgb_led_start();      /* 只有本地模式打开 RGB 色盘页才启动 WS2812 worker */
+        axk_home_rgb_apply_now();
+    }
     AXK_LOGI("[ui] rgb open");
 }
 
@@ -4494,6 +4557,7 @@ static void axk_home_rgb_release(void)
         lv_obj_delete(s_rgb);
     }
     s_rgb = NULL;
+    s_rgb_veil = NULL;
     s_rgb_wheel = NULL;
     s_rgb_knob = NULL;
     s_rgb_knob_dot = NULL;
@@ -7599,6 +7663,9 @@ static void axk_home_refresh_cb(lv_timer_t *t)
  */
 void axk_home_led_after_wake(void)
 {
+    if (axk_led_cap_workbench_authority() != 0U) {
+        return;   /* 工作台模式：唤醒不恢复 UI 旧色，等规则程序下个周期补写；本地模式才恢复本地设置 */
+    }
     if (s_cc_led_on != 0U) {
         axk_home_rgb_apply_now();
     }

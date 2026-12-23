@@ -16,6 +16,19 @@ static uint8_t s_axk_led_g = 33U;   /* 与 boot 默认暗绿一致 */
 static uint8_t s_axk_led_b = 0U;
 /** @brief 当前上电态（1=开） */
 static uint8_t s_axk_led_on = 1U;
+/** @brief 控制权：1=工作台模式（默认，设备 UI 置灰、VM led 生效）；0=本地轮盘模式（未来开关） */
+static uint8_t s_axk_led_workbench_authority = 1U;
+
+uint8_t axk_led_cap_workbench_authority(void)
+{
+    return s_axk_led_workbench_authority;
+}
+
+void axk_led_cap_set_workbench_authority(uint8_t workbench)
+{
+    s_axk_led_workbench_authority = (workbench != 0U) ? 1U : 0U;
+    AXK_LOGI("[ledcap] authority -> %s", s_axk_led_workbench_authority ? "workbench" : "local");
+}
 
 /**
  * @brief 5 位分量扩成 8 位（v5 → v8：高位复制到低位）
@@ -37,6 +50,11 @@ static uint8_t axk_led_cap_expand5(uint8_t v)
  */
 static int32_t axk_led_cap_power(int16_t in, int16_t *out)
 {
+    /* 本地轮盘模式：工作台/VM 的 LED 写入被门控（返回成功、不写硬件，避免 VM 误报 CAP_FAIL）。 */
+    if (s_axk_led_workbench_authority == 0U) {
+        if (out != NULL) *out = (int16_t)s_axk_led_on;
+        return AXK_OK;
+    }
     if (in == 0) {
         axk_ws2812_power(false);
         s_axk_led_on = 0U;
@@ -71,6 +89,9 @@ static int32_t axk_led_cap_fill(int16_t in, int16_t *out)
     s_axk_led_b = b;
     if (out != NULL) {
         *out = 0;
+    }
+    if (s_axk_led_workbench_authority == 0U) {
+        return AXK_OK;
     }
     if (axk_ws2812_fill(r, g, b) != 0) {
         AXK_LOGW("[ledcap] fill #%04X failed (ws2812 not ready)", (unsigned)c);

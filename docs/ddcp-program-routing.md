@@ -1,4 +1,4 @@
-# `.run` 的 AHT20 温度读取 + CH state.report 修复（2026-12-23）
+# `.run` 的 CH 传感器读取 + CH state.report 修复（2026-12-23）
 
 ## 背景
 
@@ -56,3 +56,28 @@ CH2/CH3 state JSON 被截断。改为 `pos` 累计写入偏移，字段用 `snpr
 - 同一 `plugin_id` 若插在多路 CH，取第一个 READY 槽；cap_ref 目前不带通道号，后续需按通道精确绑定。
 - 若把该 `.run` 设为开机默认槽，开机前几秒 CH 扫描未完成会 `CAP_FAIL`；连接后重新下发即可（runs/faults 归零）。
 - `state.report` 的 provider 只修了长度累计；其他 CH 动态字段仍按 3s 轮询更新。
+
+## 2026-12-23 追加：通用化 + 设备 RGB UI 置灰 / 模式门控
+
+按与作者对齐后的方案，板载 RGB 从“插件/规则节点”提升为 Hub 默认内置能力，仍由 `.run` 的
+`led.fill/power` 驱动（任意传感器 → RGB，含 AND/OR/NOT/多规则）；工作台不提供手动灯控。
+
+- **通用 CH READ**：`axk_pr_cap_adapter` 去掉 `aht20`/`rd03` 名称白名单——任意 READY CH 槽，按
+  `plugin_id` + `manifest.fields(cap,arg)` + `value_valid` 读缓存；未命中返回 `CAP_FAIL`。arg>0 字段
+  （湿度、有人）由工作台编译为 `LOAD arg + COMPUTE`，VM 会把能力返回值压栈；arg=0（温度、距离）用 `READ`。
+  `state.report` / capability 的 plugin_id + display fields 是“任意传感器”的数据来源。
+- **设备 UI 当前只置灰（无文案）**：
+  - RGB 页：`s_rgb_veil` 半透明灰遮罩（不可点击、不挡滑出），轮盘/亮度/电源开关回调与 `axk_home_rgb_apply_now`、
+    `axk_home_rgb_led_stop` 尾帧、唤醒 `axk_home_led_after_wake` 全部按 authority 门控；
+  - 控制中心：灯条磁贴只改灰色样式、点击直接 return；WiFi/时间/接口电源等其它项不变。
+- **模式门控（供作者后续逻辑开关）**：`axk_led_cap_workbench_authority()` 默认 1（工作台模式）；
+  `axk_led_cap_set_workbench_authority(0)` 后：
+  - 设备 RGB 页/灯磁贴恢复本地轮盘（遮罩隐藏、回调放行、styles 正常）；
+  - VM 的 `led.fill/power` 返回 `AXK_OK` 但不写硬件（不产生 CAP_FAIL，工作台 LED 逻辑被禁用）；
+  - `axk_home_led_after_wake` 恢复本地 UI 颜色。
+  当前未接模式开关 UI；需要作者把开关接到这个 setter（或替换同上语义的查询）。
+- **证据**：外部 `rgb-rules-ui-real-20261223.log`（阈值 3300→3000，热加载 749/575ms，runs 正常、faults=0）、
+  `radar-rgb-real-20261223.log`（arg1 有人 + AND/OR/多规则，faults=0）、`rgb-rules-stability-20261223.log`
+  （30s：hello 17–21ms，runs 30，faults 0）。
+- **边界**：设备 UI 灰态观感需现场目视；多路同型号 CH 仍未按通道绑定；模式开关 UI 未实现；规则周期评估
+  （默认 1s，CH 缓存 3s），不是事件中断。
