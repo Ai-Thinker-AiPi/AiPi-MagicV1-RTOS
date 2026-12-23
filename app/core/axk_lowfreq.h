@@ -14,6 +14,8 @@
 
 #define AXK_LOWFREQ_MAX_JOBS 8U
 #define AXK_LOWFREQ_NO_DEADLINE UINT32_MAX
+/** @brief 允许注册的最大周期（ms；signed diff 比较上限） */
+#define AXK_LOWFREQ_MAX_PERIOD_MS 0x7FFFFFFFU
 
 /** @brief 低频率作业状态（状态机） */
 typedef enum {
@@ -31,7 +33,7 @@ typedef struct axk_lowfreq_job {
     const char *name;                /**< 名称（静态字符串，不复制） */
     axk_lowfreq_tick_fn tick;        /**< 周期 tick，非阻塞 */
     void *ctx;                       /**< tick 私有上下文 */
-    uint32_t period_ms;              /**< 周期，>0 */
+    uint32_t period_ms;              /**< 周期，1..AXK_LOWFREQ_MAX_PERIOD_MS */
     uint32_t due_ms;                 /**< 下一次到期 uptime ms */
     uint32_t run_count;              /**< 已执行次数（诊断用） */
     uint32_t late_count;             /**< 迟到 >= 一个周期的次数（诊断用） */
@@ -50,7 +52,7 @@ int32_t axk_lowfreq_start(void);
  * @brief 注册一个低频率周期作业（静态槽，不动态分配）
  *
  * @param[in] name      作业名称静态字符串
- * @param[in] period_ms 周期（ms，>0）
+ * @param[in] period_ms 周期（ms，1..AXK_LOWFREQ_MAX_PERIOD_MS）
  * @param[in] tick      非阻塞 tick 回调
  * @param[in] ctx       传给 tick 的上下文，可为空
  * @return axk_lowfreq_job_t* 作业句柄；失败（参数非法/槽满）返回 NULL

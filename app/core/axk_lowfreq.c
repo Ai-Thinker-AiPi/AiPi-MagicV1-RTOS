@@ -22,8 +22,6 @@
 #define AXK_LOWFREQ_PRIO (tskIDLE_PRIORITY + 2U)
 /** @brief worker 栈高水位日志节流（ms） */
 #define AXK_LOWFREQ_STACK_LOG_MS 10000U
-/** @brief 允许注册的最大周期；保证 signed diff 时间比较成立（约24.8天） */
-#define AXK_LOWFREQ_MAX_PERIOD_MS 0x7FFFFFFFU
 /** @brief 单次最长睡眠；长时间 due 分段睡，避免 pdMS_TO_TICKS 在1kHz下 uint32 溢出 */
 #define AXK_LOWFREQ_MAX_SLEEP_MS 60000U
 

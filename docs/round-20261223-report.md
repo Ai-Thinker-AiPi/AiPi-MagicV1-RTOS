@@ -380,7 +380,7 @@
   冲突）；已立即 `ch9438 alllp off` 恢复UART。实测也说明 auto off 仅暂停自动任务，不唤醒已低功耗UART，
   需显式 alllp off/复位——该原功能边界已记录。
 - diag 连续 `up=11s beats=10 runs=12` →…→`up=71s beats=70 runs=84`，miss=1无reset/panic。
-- 最终构建已采 worker stack_free：初期891→845，后至21:17:44已采最低 **779/1024 words**（~76.1%空闲，
-  已用245 words≈980B）；67f1a2f历史样本曾更低到751（73.3%）。两份样本都非满载最差，不排除最终构建
-  后续更深；仍保留4KB worker不缩栈。
+- 最终构建已采 worker stack_free：初期891→845→779，`21:18:04.212` 起最低 **767/1024 words**
+  （~74.9%空闲≈3.0KB；已用257 words≈1028B）；67f1a2f历史样本曾更低到751（73.3%）。两份样本都非
+  满载最差，不排除最终构建后续更深；仍保留4KB worker不缩栈。
 - 证据与更正见 `docs/lowfreq-scheduler-evidence-20261223.md`；所有120 host checks重新通过。
