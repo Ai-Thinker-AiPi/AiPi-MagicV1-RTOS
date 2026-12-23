@@ -236,3 +236,15 @@
   导致 UI 发送关(0) 后插件仍返回 1 的问题；同时验证了打开/关闭/再打开三种写入均被回读更新。
 - 用 `lv_obj_send_event(actual_button, LV_EVENT_CLICKED)` 验证的是真实按钮回调；物理触摸命中路径的
   根因（label CLICKABLE 截获、1s 重建删除按下对象）已按 LVGL 机制修正，但仍建议人工手指点按复核手感。
+
+### 修复“再开详情只有半暗遮罩无面板”（bc21b6a）
+
+- 根因：3433509 的按压守卫读取 `s_gc_detail_btn_*` 旧对象指针，但 `gc_detail_close()` 删除对象后未清这些缓存
+  指针；再次 `gc_detail_open()` 时 `lv_obj_has_state(悬空指针, PRESSED)` 可能为真，`gc_detail_render()` 提前
+  return，只留下已创建的半暗 mask。修复：新增 `gc_detail_reset_widgets()`，在 `gc_detail_close()` 删除 mask
+  后、`gc_detail_open()` 首次 render 前、render 清树前统一置 NULL；按压守卫只在当前有效对象上判断。
+- 构建 rc=0；OTA `PASS ok bank=0`；启动 `commit=bc21b6a`。同一固件（未再重烧）下 CH3/switch 实测
+  `gcard detail 3` → `tap 1` close → 再 `gcard detail 3` reopen → `tap 2` refresh 日志
+  `refresh requested`（证明按钮树已重新生成）→ `tap 3` 成功 `->0` / act value0 out0 → `tap3` 成功 `->1`
+  / act value1 out1，旧主页卡 value 历史 1→0→1；boots=1，无 panic/重启。
+- 当前 ACM0 仍接 CH3、模拟器 switch 状态=1，详情页打开（bc21b6a，bank0）。
