@@ -76,8 +76,20 @@ static void axk_lowfreq_task(void *arg)
         (void)axk_lowfreq_step(now);
         now = axk_board_time_ms();
         if ((uint32_t)(now - s_stack_log_ms) >= AXK_LOWFREQ_STACK_LOG_MS) {
+            uint8_t waiting = 0U;
+            uint8_t suspended = 0U;
+            uint32_t i;
+
             s_stack_log_ms = now;
-            AXK_LOGI("[lowfreq] jobs=%u stack_free=%u words", (unsigned)axk_lowfreq_job_count(),
+            for (i = 0U; i < AXK_LOWFREQ_MAX_JOBS; i++) {
+                if (s_jobs[i].state == AXK_LOWFREQ_STATE_WAITING) {
+                    waiting++;
+                } else if (s_jobs[i].state == AXK_LOWFREQ_STATE_SUSPENDED) {
+                    suspended++;
+                }
+            }
+            AXK_LOGI("[lowfreq] jobs=%u waiting=%u suspended=%u stack_free=%u words",
+                     (unsigned)axk_lowfreq_job_count(), (unsigned)waiting, (unsigned)suspended,
                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
         wait_ms = axk_lowfreq_wait_ms(now);
@@ -166,6 +178,7 @@ axk_lowfreq_job_t *axk_lowfreq_register(const char *name, uint32_t period_ms,
 int32_t axk_lowfreq_suspend(axk_lowfreq_job_t *job)
 {
     int32_t ret = AXK_ERROR;
+    bool changed = false;
 
     if (!axk_lowfreq_job_valid(job)) {
         return AXK_ERROR;
@@ -173,11 +186,15 @@ int32_t axk_lowfreq_suspend(axk_lowfreq_job_t *job)
     taskENTER_CRITICAL();
     if ((job->state == AXK_LOWFREQ_STATE_WAITING) || (job->state == AXK_LOWFREQ_STATE_RUNNING)) {
         job->state = AXK_LOWFREQ_STATE_SUSPENDED;
+        changed = true;
         ret = AXK_OK;
     } else if (job->state == AXK_LOWFREQ_STATE_SUSPENDED) {
         ret = AXK_OK;       /* 幂等 */
     }
     taskEXIT_CRITICAL();
+    if (changed) {
+        AXK_LOGI("[lowfreq] job suspended: %s", job->name);
+    }
     return ret;
 }
 
@@ -207,6 +224,7 @@ int32_t axk_lowfreq_resume(axk_lowfreq_job_t *job)
     }
     taskEXIT_CRITICAL();
     if (wake) {
+        AXK_LOGI("[lowfreq] job resumed: %s", job->name);
         axk_lowfreq_wake();
     }
     return AXK_OK;
