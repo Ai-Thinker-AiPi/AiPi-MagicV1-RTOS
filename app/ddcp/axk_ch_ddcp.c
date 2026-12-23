@@ -25,6 +25,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
 #include "axk_ch_ddcp.h"
+#include "axk_ddcp_app.h"
 
 /** @brief 握手任务栈（字节） */
 #define AXK_CH_DDCP_STACK       4096U
@@ -185,8 +186,16 @@ static void axk_ch_ddcp_task(void *arg)
                      (unsigned)(ch + 1U), (int)ret,
                      (int)axk_ddcp_transport_last_reason(&s_tp[ch]),
                      (int)axk_ddcp_transport_error_code(&s_tp[ch]), (unsigned)s_rx_bytes[port]);
-            s_slots[ch].state = AXK_CH_DDCP_SLOT_EMPTY;
-            s_slots[ch].seq++;
+            {
+                uint32_t old_seq = s_slots[ch].seq;
+                uint8_t inserted = (uint8_t)((axk_ddcp_app_power_insert_mask() >> ch) & 1U);
+
+                /* EMPTY/换插件：整槽清空（旧 title/manifest/value 不能残留） */
+                (void)memset(&s_slots[ch], 0, sizeof(s_slots[ch]));
+                s_slots[ch].state = (inserted != 0U) ? AXK_CH_DDCP_SLOT_FAULT
+                                                     : AXK_CH_DDCP_SLOT_EMPTY;
+                s_slots[ch].seq = old_seq + 1U;
+            }
         } else {
             axk_ch_slot_t *slot = &s_slots[ch];
             uint8_t plugin_id = (s_reg.cnt > 0U) ? s_reg.desc[0].plugin_id : 0U;
@@ -261,6 +270,7 @@ static void axk_ch_ddcp_task(void *arg)
                                                 AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
                         slot->value[fi] = out16;
                         slot->value_valid |= (uint8_t)(1U << fi);
+                        slot->value_ts_ms[fi] = axk_board_time_ms();
                     } else {
                         AXK_LOGW("[chddcp] ch%u f%u (%s) call fail ret=%d err=%d", (unsigned)(ch + 1U),
                                  (unsigned)fi, f->key,
@@ -352,7 +362,7 @@ static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
         if ((chmask & (uint8_t)(1U << ch)) == 0U) {
             continue;                        /* 手动刷新只处理被点的通道 */
         }
-        if ((slot->state != AXK_CH_DDCP_SLOT_READY) || (slot->manifest.field_cnt == 0U)) {
+        if (slot->state != AXK_CH_DDCP_SLOT_READY) {
             if (manual != 0U) {
                 AXK_LOGI("[chddcp] ch%u manual poll: skip state=%u fields=%u", (unsigned)(ch + 1U),
                          (unsigned)slot->state, (unsigned)slot->manifest.field_cnt);
@@ -363,6 +373,33 @@ static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
             continue;
         }
         s_active_port = port;
+        if (slot->manifest.field_cnt == 0U) {
+            /* generic 兜底：tools[] 前 2 个工具（arg=0） */
+            uint8_t gn = 0U;
+
+            for (uint32_t ti = 0U;
+                 (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX) && (gn < 2U); ti++) {
+                const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
+                int16_t ov = 0;
+
+                if (axk_ddcp_transport_call(&s_tp[ch], t->plugin_id, t->cap_id, 0, &ov,
+                                            AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
+                    slot->value[gn] = ov;
+                    valid |= (uint8_t)(1U << gn);
+                    slot->value_ts_ms[gn] = axk_board_time_ms();
+                    ok_any = 1U;
+                }
+                gn++;
+            }
+            slot->value_valid = valid;
+            if (ok_any != 0U) {
+                slot->updated_ms = axk_board_time_ms();
+                slot->fail_cnt = 0U;
+            }
+            slot->seq++;
+            s_active_port = AXK_CH_DDCP_NONE;
+            continue;
+        }
         for (uint32_t fi = 0U; fi < slot->manifest.field_cnt; fi++) {
             const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
             int16_t ov = 0;
@@ -374,6 +411,7 @@ static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
                                         AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
                 slot->value[fi] = ov;
                 valid |= (uint8_t)(1U << fi);
+                slot->value_ts_ms[fi] = axk_board_time_ms();
                 ok_any = 1U;
             }
             if (slot->state != AXK_CH_DDCP_SLOT_READY) {
@@ -436,19 +474,17 @@ static void axk_ch_ddcp_poll_task(void *arg)
         }
         {
             uint8_t fmask = s_poll_force_mask;
-            uint8_t manual = (fmask != 0U) ? 1U : 0U;
 
+            if (fmask == 0U) {
+                continue;   /* v1 按需轮询：只有显示/展开调用 request_poll_ch 时才读 */
+            }
+            s_poll_force_mask = 0U;
             now = axk_board_time_ms();
-            if ((manual == 0U) && ((now - last) < AXK_CH_DDCP_POLL_MS)) {
-                continue;
-            }
-            if (manual != 0U) {
-                s_poll_force_mask = 0U;
-                AXK_LOGI("[chddcp] manual poll: dispatch mask=0x%02x", (unsigned)fmask);
-            }
             last = now;
+            (void)last;
+            AXK_LOGI("[chddcp] manual poll: dispatch mask=0x%02x", (unsigned)fmask);
             axk_ch_ddcp_bus_take();
-            axk_ch_ddcp_poll_values(manual, (manual != 0U) ? fmask : (uint8_t)0x3FU);
+            axk_ch_ddcp_poll_values(1U, fmask);
             axk_ch_ddcp_bus_give();
         }
     }
@@ -600,4 +636,48 @@ const axk_ddcp_transport_t *axk_ch_ddcp_transport_get(uint8_t ch)
 const axk_cap_reg_t *axk_ch_ddcp_reg_get(void)
 {
     return &s_reg;
+}
+
+
+/**
+ * @brief generic 兜底：manifest.field_cnt==0 时用 tools[] 前 N 个工具合成展示字段
+ *
+ * @param[in]  ch      逻辑通道 0..5
+ * @param[out] out     输出字段
+ * @param[in]  max     最多输出几条
+ * @param[out] out_cnt 实际条数
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法
+ */
+int32_t axk_ch_ddcp_generic_fields(uint8_t ch, axk_ddcp_manifest_field_t *out, uint8_t max,
+                                   uint8_t *out_cnt)
+{
+    uint8_t n = 0U;
+
+    if ((ch >= AXK_CH_DDCP_NUM) || (out == NULL) || (out_cnt == NULL)) {
+        return AXK_ERROR;
+    }
+    for (uint32_t ti = 0U; (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX); ti++) {
+        const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
+        axk_ddcp_manifest_field_t *f;
+
+        if (n >= max) {
+            break;
+        }
+        f = &out[n];
+        (void)memset(f, 0, sizeof(*f));
+        f->cap = t->cap_id;
+        f->arg = 0;
+        (void)snprintf(f->key, sizeof(f->key), "t%u", (unsigned)t->cap_id);
+        (void)snprintf(f->name, sizeof(f->name), "%s",
+                       ((t->has_desc != 0U) && (t->desc[0] != '\0')) ? t->desc : t->name);
+        if (t->has_unit != 0U) {
+            (void)snprintf(f->unit_of_measurement, sizeof(f->unit_of_measurement), "%s", t->unit);
+        }
+        f->has_summary = 1U;
+        f->summary = 1U;
+        f->has_precision = 0U;
+        n++;
+    }
+    *out_cnt = n;
+    return AXK_OK;
 }

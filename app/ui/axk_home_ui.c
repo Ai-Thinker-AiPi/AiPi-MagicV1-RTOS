@@ -7425,12 +7425,14 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         for (i = 0; i < 6U; i++) {
             const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
             uint8_t ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+            uint8_t fault = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_FAULT)) ? 1U : 0U;
             /* cmd_mask=0 → 关闭（即使槽位仍 READY；主机控电无通知、不重握手） */
             uint8_t pwr_off = ((ddcp_ok != 0) && (tel.cmd_valid != 0U) &&
                                (((tel.cmd_mask >> i) & 1U) == 0U)) ? 1U : 0U;
             uint8_t state = (pwr_off != 0U) ? (uint8_t)AXK_HOME_PORT_OFF
                               : ((ready != 0U) ? (uint8_t)AXK_HOME_PORT_NORMAL
-                                               : (uint8_t)AXK_HOME_PORT_STANDBY);
+                                               : ((fault != 0U) ? (uint8_t)AXK_HOME_PORT_ABNORMAL
+                                                                : (uint8_t)AXK_HOME_PORT_STANDBY));
             const char *nm = "N/C";
 
             if ((slot != NULL) && ((ready != 0U) || (pwr_off != 0U))) {

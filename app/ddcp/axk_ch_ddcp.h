@@ -19,6 +19,7 @@
 /** @brief 通道槽位状态：0 = 未接入/未 READY，1 = 已 READY（有插件） */
 #define AXK_CH_DDCP_SLOT_EMPTY 0U
 #define AXK_CH_DDCP_SLOT_READY 1U
+#define AXK_CH_DDCP_SLOT_FAULT 2U   /* 在位但握手/通信失败（不当作未接入） */
 
 /**
  * @brief 每通道槽位快照：实际插入插件的信息（UI 只读这个，不直接打 DDCP）
@@ -36,6 +37,7 @@ typedef struct {
     int16_t value[AXK_DDCP_MANIFEST_FIELDS_MAX];     /**< 每个 field 的原始值 */
     uint8_t value_valid;                             /**< bit i = value[i] 有效 */
     uint32_t updated_ms;                             /**< 最近一次成功读到 value 的单调时间 (ms) */
+    uint32_t value_ts_ms[AXK_DDCP_MANIFEST_FIELDS_MAX]; /**< 每字段成功 tools/call 的时刻（uptime ms；失败不改） */
     uint8_t plugin_id;                               /**< 该通道插件编号 */
     uint16_t working_current;                        /**< tools/list working_current（mA） */
     uint8_t has_working_current;                     /**< 1 = working_current 已声明 */
@@ -113,6 +115,19 @@ void axk_ch_ddcp_request_poll_ch(uint8_t ch);
  *       插入：置待探测位，poll 任务随即触发该轮握手（不依赖 tools/call 超时）
  */
 void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
+
+/**
+ * @brief generic 兜底：manifest.field_cnt==0 时用 tools[] 前 N 个工具合成展示字段
+ *
+ * @param[in]  ch      逻辑通道 0..5
+ * @param[out] out     输出字段（axk_ddcp_manifest_field_t）
+ * @param[in]  max     最多输出几条（≤8）
+ * @param[out] out_cnt 实际输出条数
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法
+ * @note label=desc（无则 name）；unit=has_unit?unit:""；cap=tool.cap_id，arg=0，scale=1，summary=true。
+ */
+int32_t axk_ch_ddcp_generic_fields(uint8_t ch, axk_ddcp_manifest_field_t *out, uint8_t max,
+                                   uint8_t *out_cnt);
 
 #endif /* AXK_CH_DDCP_H */
 
