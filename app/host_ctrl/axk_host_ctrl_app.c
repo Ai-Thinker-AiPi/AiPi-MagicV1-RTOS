@@ -16,6 +16,7 @@
 #include "axk_link_app.h"
 #include "axk_app_service.h"
 #include "axk_boot_meta.h"
+#include "aipi_os_io.h"
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
 #include "axk/comm/axk_cap_report.h"
@@ -48,6 +49,8 @@ __attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_hc_repor
 /** @brief 连接后自动上报 capability.report（首个 0x02 请求成功后一次） */
 static uint8_t s_axk_hc_report_auto_done;
 static uint8_t s_axk_hc_report_auto_pending;
+/** @brief 本次启动的 boot_id（每次启动不同即可，host 用来丢弃旧 boot 的 state） */
+static uint32_t s_axk_hc_boot_id;
 
 /**
  * @brief cap.invoke 产品侧分派：power → axk_ddcp_app_call；CH1..CH6 → axk_ch_ddcp_call
@@ -120,6 +123,72 @@ static int32_t axk_hc_report_provider(void *user, uint16_t index, const char **s
 }
 
 /**
+ * @brief state.report 来源提供器：CH1..CH6 的动态值（只含动态字段，无静态描述）
+ *
+ * @param[in] user 未使用
+ * @param[in] index 0..5 → CH1..CH6
+ * @param[out] source 来源名
+ * @param[out] buf 输出 JSON 缓冲
+ * @param[in] cap 容量
+ * @param[out] len 字节数
+ * @return int32_t AXK_OK 成功；AXK_ERROR 枚举结束/失败
+ * @note fields[]：cap/arg 与 capability.report 的 display fields 对齐；raw/value_valid/updated_ms 来自 CH 槽快照。
+ */
+static int32_t axk_hc_state_provider(void *user, uint16_t index, const char **source,
+                                     char *buf, uint32_t cap, uint32_t *len)
+{
+    static const char *const ch_names[6] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6"};
+    const axk_ch_slot_t *slot;
+    uint32_t now;
+    int n;
+    uint32_t i;
+    uint8_t ready;
+
+    (void)user;
+    if (index >= 6U) {
+        return AXK_ERROR;
+    }
+    *source = ch_names[index];
+    slot = axk_ch_ddcp_slot((uint8_t)index);
+    now = axk_board_time_ms();
+    ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+    n = snprintf(buf, cap,
+                 "{\"ver\":1,\"plugin_id\":%u,\"seq\":%u,\"boot_id\":%u,\"ts_ms\":%u,\"fields\":[",
+                 (unsigned)(ready ? slot->plugin_id : 0U), (unsigned)(ready ? slot->seq : 0U),
+                 (unsigned)s_axk_hc_boot_id, (unsigned)now);
+    if ((n < 0) || ((uint32_t)n >= cap)) {
+        return AXK_ERROR;
+    }
+    i = 0U;
+    if (ready != 0U) {
+        for (i = 0U; i < slot->manifest.field_cnt; i++) {
+            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[i];
+            uint8_t valid = (uint8_t)((slot->value_valid >> i) & 1U);
+            uint32_t ts = slot->updated_ms;
+            uint8_t stale = 0U;
+
+            if ((valid != 0U) && (now > ts) && ((now - ts) > 9000U)) {
+                stale = 1U;
+            }
+            n = snprintf(buf + n, cap - (uint32_t)n, "%s{\"cap\":%u,\"arg\":%u,\"raw\":%d,\"valid\":%u,"
+                         "\"ts_ms\":%u,\"stale\":%u}",
+                         (i == 0U) ? "" : ",", (unsigned)f->cap, (unsigned)f->arg,
+                         (int)slot->value[i], (unsigned)valid,
+                         (unsigned)(valid ? ts : 0U), (unsigned)stale);
+            if ((n < 0) || ((uint32_t)n >= cap)) {
+                return AXK_ERROR;
+            }
+        }
+    }
+    n += snprintf(buf + n, cap - (uint32_t)n, "]}");
+    if ((n < 0) || ((uint32_t)n >= cap)) {
+        return AXK_ERROR;
+    }
+    *len = (uint32_t)n;
+    return AXK_OK;
+}
+
+/**
  * @brief capability.report 分片泵：响应发送空闲时，逐片取 next 并走同一 0x02 发送状态机
  *
  * @return void
@@ -146,13 +215,17 @@ static void axk_hc_report_pump(void)
     if (s_axk_hc.report_active == 0U) {
         return;
     }
-    rc = axk_host_ctrl_next_capability_report(&s_axk_hc, out, cap, &len);
+    if (s_axk_hc.report_kind == AXK_HOST_CTRL_REPORT_KIND_STATE) {
+        rc = axk_host_ctrl_next_state_report(&s_axk_hc, out, cap, &len);
+    } else {
+        rc = axk_host_ctrl_next_capability_report(&s_axk_hc, out, cap, &len);
+    }
     if (rc != AXK_OK) {
-        AXK_LOGW("[w2] capability.report next rc=%d", (int)rc);
+        AXK_LOGW("[w2] report next rc=%d (kind=%u)", (int)rc, (unsigned)s_axk_hc.report_kind);
         return;
     }
     if (len == 0U) {
-        AXK_LOGI("[w2] capability.report done");
+        AXK_LOGI("[w2] report done (kind=%u)", (unsigned)s_axk_hc.report_kind);
         return;
     }
     if ((len + 1U) > cap) {
@@ -163,7 +236,7 @@ static void axk_hc_report_pump(void)
     s_axk_hc_resp_len = len + 1U;
     s_axk_hc_resp_off = 0U;
     s_axk_hc_resp_state = AXK_HC_RESP_BEGIN;
-    AXK_LOGI("[w2] capability.report chunk %u B", (unsigned)len);
+    AXK_LOGI("[w2] report chunk %u B (kind=%u)", (unsigned)len, (unsigned)s_axk_hc.report_kind);
 }
 
 /**
@@ -187,6 +260,8 @@ int32_t axk_host_ctrl_app_init(void)
     s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
     axk_host_ctrl_set_cap_invoke(&s_axk_hc, axk_hc_cap_invoke_cb, NULL);
     axk_host_ctrl_set_cap_report(&s_axk_hc, axk_hc_report_provider, NULL);
+    axk_host_ctrl_set_state_report(&s_axk_hc, axk_hc_state_provider, NULL);
+    s_axk_hc_boot_id = (uint32_t)axk_board_time_ms() ^ 0xA5A50000U;   /* 每次启动不同（boot 内固定） */
     if (axk_host_ctrl_set_report_buffer(&s_axk_hc, s_axk_hc_report_buf,
                                         (uint32_t)sizeof(s_axk_hc_report_buf)) != AXK_OK) {
         AXK_LOGW("[w2] capability.report buffer set failed");

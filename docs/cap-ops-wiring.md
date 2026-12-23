@@ -27,3 +27,15 @@
 - 发 `cap.invoke`（source power / CH3，value 0）→ 均回 `{"ok":false,"error":{"code":"BUSY","message":"vm is running"}}`
   —— 当前程序槽在跑（prog runtime RUNNING），符合设计（BUSY 不回调）。
 - 未验证：空闲态 cap.invoke 成功值、CH 带 manifest 的 display（现无 CH 插件在线）、多片报告（>2048B 场景）。
+
+## v0.0.41 state.report 接线（2026-12-23）
+
+- `axk_host_ctrl_set_state_report(...)` 注册 provider：index 0..5 → CH1..CH6；
+  输出 `{"ver":1,"plugin_id":N,"seq":N,"boot_id":N,"ts_ms":N,"fields":[{"cap","arg","raw","valid","ts_ms","stale"}]}`。
+  值来自 `axk_ch_ddcp_slot(ch)`（value/value_valid/updated_ms/manifest.fields cap/arg）；
+  `stale` = 有效值且 `now-updated_ms > 9000`；`boot_id` 每次启动固定（init 时 now_ms ^ 0xA5A50000）。
+  无 CH 插件（非 READY）时 `plugin_id=0, fields:[]`。power 不进 state（内置专用 UI）。
+- pump 按 `ctx->report_kind` 选 `axk_host_ctrl_next_state_report()` / `next_capability_report()`。
+- 实测（COM9）：`state.request` → `{"accepted":true}` + 6 条 `event:"state.report"`（CH1..CH6，report_id 1..6，
+  total 1，total_len 78，raw=`{"ver":1,"plugin_id":0,"seq":0,"boot_id":2779061113,"ts_ms":19014,"fields":[]}`）
+  — 当前无 CH 插件在线 → plugin_id 0 / fields 空。
