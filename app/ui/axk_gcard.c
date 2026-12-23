@@ -192,8 +192,9 @@ static lv_obj_t *gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
 
     if ((v->kind == GC_K_NUM1) || (v->kind == GC_K_MULTI) || (v->kind == GC_K_VAR)) {
         if ((v->label != NULL) && (v->label[0] != '\0')) {
-            (void)gc_lab(c, v->label, subc, &axk_set_font_small13, 17, 22);
-            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, 34);
+            /* 主值 label 放 r2 行内：避开 r1 的 CH/插件名，主值下移不遮 label 与底部状态行 */
+            (void)gc_lab(c, v->label, subc, &axk_set_font_small13, 17, 27);
+            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, 42);
             {
                 lv_obj_t *u = gc_lab(c, v->unit, unitc, &axk_set_font_body14, 0, 0);
 
