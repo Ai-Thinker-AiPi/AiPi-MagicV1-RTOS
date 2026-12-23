@@ -1995,7 +1995,7 @@ static void axk_home_card_modal_refresh_cb(lv_event_t *e)
         return;
     }
     /* 真正重读：触发一轮 DDCP 扫描（握手 + manifest + tools/call）；
-     * 扫完 slot->seq 变化后由 1s 刷新回调重建弹层 */
+     * 扫完 slot.seq 变化后由 1s 刷新回调重建弹层 */
     {
         uintptr_t ridx = (uintptr_t)lv_event_get_user_data(e);
 
@@ -2016,7 +2016,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     lv_obj_t *mask;
     lv_obj_t *panel;
     lv_obj_t *chip;
-    const axk_ch_slot_t *slot;
+    axk_ch_slot_t slot;
     axk_ddcp_power_telemetry_t tel;
     uint8_t ready;
     uint32_t fi;
@@ -2041,14 +2041,16 @@ static void axk_home_card_modal_open(uint32_t idx)
         return;
     }
 
-    slot = axk_ch_ddcp_slot((uint8_t)idx);
-    ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+    if (axk_ch_ddcp_slot_copy((uint8_t)idx, &slot) != AXK_OK) {
+        return;
+    }
+    ready = (slot.state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
     (void)axk_ddcp_app_power_telemetry(&tel);
     pwr_off = ((tel.cmd_valid != 0U) && (((tel.cmd_mask >> idx) & 1U) == 0U)) ? 1U : 0U;
 
     if (ready != 0U) {
-        for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
-            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
+        for (fi = 0U; fi < slot.manifest.field_cnt; fi++) {
+            const axk_ddcp_manifest_field_t *f = &slot.manifest.fields[fi];
 
             if (((f->has_summary != 0U) ? f->summary : 1U) != 0U) {
                 if (sfc == 0U) {
@@ -2064,7 +2066,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     mask = axk_home_box(s_home_screen, 0, 0, 460, 460, 0, 0x000000, 170, 0, LV_OPA_TRANSP, 0);
     s_card_modal = mask;
     s_card_modal_idx = idx;
-    s_card_modal_seq = (slot != NULL) ? slot->seq : 0U;
+    s_card_modal_seq = slot.seq;
     s_card_modal_wait = 0U;
     s_card_modal_age = NULL;
     lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
@@ -2077,12 +2079,12 @@ static void axk_home_card_modal_open(uint32_t idx)
 
     /* 标题：CHn · manifest.title（无 title 用插件名 / N/C） */
     if (ready != 0U) {
-        title_text = (slot->manifest.title[0] != '\0') ? slot->manifest.title
-                     : ((slot->name[0] != '\0') ? slot->name : "plugin");
+        title_text = (slot.manifest.title[0] != '\0') ? slot.manifest.title
+                     : ((slot.name[0] != '\0') ? slot.name : "plugin");
     } else if (pwr_off != 0U) {
         /* 关闭的设备保留原名称（无名称才回退 “关闭”） */
-        title_text = (slot->manifest.title[0] != '\0') ? slot->manifest.title
-                     : ((slot->name[0] != '\0') ? slot->name : "关闭");
+        title_text = (slot.manifest.title[0] != '\0') ? slot.manifest.title
+                     : ((slot.name[0] != '\0') ? slot.name : "关闭");
     } else {
         title_text = "N/C";
     }
@@ -2093,8 +2095,8 @@ static void axk_home_card_modal_open(uint32_t idx)
     vbuf[0] = '\0';
     ubuf[0] = '\0';
     if ((ready != 0U) && (f0 != NULL) &&
-        (((slot->value_valid >> (uint32_t)(f0 - slot->manifest.fields)) & 1U) != 0U)) {
-        axk_home_plugin_fmt_value(slot, (uint32_t)(f0 - slot->manifest.fields), vbuf, sizeof(vbuf));
+        (((slot.value_valid >> (uint32_t)(f0 - slot.manifest.fields)) & 1U) != 0U)) {
+        axk_home_plugin_fmt_value(&slot, (uint32_t)(f0 - slot.manifest.fields), vbuf, sizeof(vbuf));
         (void)snprintf(ubuf, sizeof(ubuf), "%s", f0->unit_of_measurement);
         (void)axk_home_label(panel, vbuf, 0xFFFFFFU, &axk_home_value50, 18, 40);
         if (ubuf[0] != '\0') {
@@ -2120,16 +2122,16 @@ static void axk_home_card_modal_open(uint32_t idx)
         (void)snprintf(sub1, sizeof(sub1), "%s", "已关闭");
     } else if ((ready != 0U) && (f1 != NULL)) {
         /* 次参数无有效值 → 不显示（不写 “有人 --”） */
-        if (((slot->value_valid >> (uint32_t)(f1 - slot->manifest.fields)) & 1U) != 0U) {
+        if (((slot.value_valid >> (uint32_t)(f1 - slot.manifest.fields)) & 1U) != 0U) {
             char tv[24];
             const char *nm = (f1->name[0] != '\0') ? f1->name : f1->key;
 
-            axk_home_plugin_fmt_value(slot, (uint32_t)(f1 - slot->manifest.fields), tv, sizeof(tv));
+            axk_home_plugin_fmt_value(&slot, (uint32_t)(f1 - slot.manifest.fields), tv, sizeof(tv));
             (void)snprintf(sub1, sizeof(sub1), "%s %s%s%s", nm, tv,
                            (f1->unit_of_measurement[0] != '\0') ? " " : "", f1->unit_of_measurement);
         }
     } else if (ready != 0U) {
-        (void)snprintf(sub1, sizeof(sub1), "%s", slot->name);
+        (void)snprintf(sub1, sizeof(sub1), "%s", slot.name);
     } else {
         (void)snprintf(sub1, sizeof(sub1), "%s", "未接入插件");
     }
@@ -2140,7 +2142,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     agebuf[0] = '\0';
     if (ready != 0U) {
         uint32_t now = axk_board_time_ms();
-        uint32_t age = (now > slot->updated_ms) ? ((now - slot->updated_ms) / 1000U) : 0U;
+        uint32_t age = (now > slot.updated_ms) ? ((now - slot.updated_ms) / 1000U) : 0U;
 
         (void)snprintf(agebuf, sizeof(agebuf), "%u 秒前更新", (unsigned)age);
     }
@@ -2155,7 +2157,7 @@ static void axk_home_card_modal_open(uint32_t idx)
     note[0] = '\0';
     if (pwr_off != 0U) {
         (void)snprintf(note, sizeof(note), "该通道电源已关闭（Power 命令）");
-    } else if ((ready != 0U) && (slot->has_range != 0U) && (f0 != NULL)) {
+    } else if ((ready != 0U) && (slot.has_range != 0U) && (f0 != NULL)) {
         double sc = 1.0;
         int prec = (f0->has_precision != 0U) ? (int)f0->precision : 1;
 
@@ -2166,9 +2168,9 @@ static void axk_home_card_modal_open(uint32_t idx)
             }
         }
         (void)snprintf(note, sizeof(note), "正常范围 %.*f – %.*f %s", prec,
-                       (double)slot->range_min * sc, prec, (double)slot->range_max * sc, ubuf);
+                       (double)slot.range_min * sc, prec, (double)slot.range_max * sc, ubuf);
     } else if (ready != 0U) {
-        (void)snprintf(note, sizeof(note), "%s · %s", slot->name, slot->version);
+        (void)snprintf(note, sizeof(note), "%s · %s", slot.name, slot.version);
     } else {
         (void)snprintf(note, sizeof(note), "该通道未接入插件（N/C）");
     }
@@ -2177,12 +2179,12 @@ static void axk_home_card_modal_open(uint32_t idx)
     (void)axk_home_box(panel, 18, 154, 396, 1, 0, 0x1C2026U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     (void)axk_home_label(panel, "设备信息", 0x7D8590U, &axk_home_font16, 18, 166);
 
-    (void)snprintf(devname, sizeof(devname), "%s", (ready != 0U) ? slot->name : "—");
-    if ((ready != 0U) && (slot->has_working_current != 0U)) {
-        if (slot->working_current_nc != 0U) {
+    (void)snprintf(devname, sizeof(devname), "%s", (ready != 0U) ? slot.name : "—");
+    if ((ready != 0U) && (slot.has_working_current != 0U)) {
+        if (slot.working_current_nc != 0U) {
             (void)snprintf(rated, sizeof(rated), "NC（不检测）");
         } else {
-            (void)snprintf(rated, sizeof(rated), "%u mA", (unsigned)slot->working_current);
+            (void)snprintf(rated, sizeof(rated), "%u mA", (unsigned)slot.working_current);
         }
     } else {
         (void)snprintf(rated, sizeof(rated), "—");
@@ -2206,8 +2208,8 @@ static void axk_home_card_modal_open(uint32_t idx)
 
     AXK_LOGI("[ui] card modal CH%u title=%s v=%s%s sub=[%s] age=[%s] range=%d wc=%u/%u cur=%s",
              (unsigned)(idx + 1U), titlebuf, vbuf, ubuf, sub1, agebuf,
-             (int)slot->has_range, (unsigned)slot->has_working_current,
-             (unsigned)slot->working_current, cur);
+             (int)slot.has_range, (unsigned)slot.has_working_current,
+             (unsigned)slot.working_current, cur);
 }
 
 /**
@@ -3337,8 +3339,9 @@ static void axk_home_cc_refresh(void)
     }
 
     for (i = 0U; i < 6U; i++) {
-        const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
-        uint8_t has = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+        axk_ch_slot_t slot_snap;
+        uint8_t has = ((axk_ch_ddcp_slot_copy((uint8_t)i, &slot_snap) == AXK_OK) &&
+                       (slot_snap.state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
         uint8_t cmd_on = ((ddcp_ok != 0U) && (tel.cmd_valid != 0U) &&
                           (((tel.cmd_mask >> i) & 1U) != 0U)) ? 1U : 0U;
         uint8_t st;
@@ -7299,13 +7302,18 @@ static uint8_t s_gc_autoshow_done;
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
+    uint8_t gc_visible;
 
     if ((s_gc_autoshow_done == 0U) && (s_refresh_count >= 2U)) {
         s_gc_autoshow_done = 1U;
         axk_gcard_preview_request(1);   /* 开机后直接显示通用卡片预览（只覆盖卡片网格） */
     }
     axk_gcard_preview_poll(s_home_screen);
-    axk_gcard_live_poll();
+    gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
+                  (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
+                  (s_cc_open == 0U) && (s_cc_closing == 0U) &&
+                  (s_card_modal == NULL) && (s_wifi_modal == NULL) && (s_alert_modal == NULL)) ? 1U : 0U;
+    axk_gcard_live_poll(gc_visible);
     axk_ddcp_power_telemetry_t tel = {0};
     bool connected = false;
     bool usb_ready = false;
@@ -7420,9 +7428,10 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         }
 
         for (i = 0; i < 6U; i++) {
-            const axk_ch_slot_t *slot = axk_ch_ddcp_slot((uint8_t)i);
-            uint8_t ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
-            uint8_t fault = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_FAULT)) ? 1U : 0U;
+            axk_ch_slot_t slot;
+            uint8_t have_slot = (axk_ch_ddcp_slot_copy((uint8_t)i, &slot) == AXK_OK) ? 1U : 0U;
+            uint8_t ready = ((have_slot != 0U) && (slot.state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+            uint8_t fault = ((have_slot != 0U) && (slot.state == AXK_CH_DDCP_SLOT_FAULT)) ? 1U : 0U;
             /* cmd_mask=0 → 关闭（即使槽位仍 READY；主机控电无通知、不重握手） */
             uint8_t pwr_off = ((ddcp_ok != 0) && (tel.cmd_valid != 0U) &&
                                (((tel.cmd_mask >> i) & 1U) == 0U)) ? 1U : 0U;
@@ -7432,10 +7441,10 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                                                                 : (uint8_t)AXK_HOME_PORT_STANDBY));
             const char *nm = "N/C";
 
-            if ((slot != NULL) && ((ready != 0U) || (pwr_off != 0U))) {
+            if (((ready != 0U) || (pwr_off != 0U))) {
                 /* READY 或“关闭”（通道电源被关）：都保留原设备名，不显示 N/C */
-                nm = (slot->manifest.title[0] != '\0') ? slot->manifest.title
-                     : ((slot->name[0] != '\0') ? slot->name : nm);
+                nm = (slot.manifest.title[0] != '\0') ? slot.manifest.title
+                     : ((slot.name[0] != '\0') ? slot.name : nm);
             }
             const char *unit = "";
             char vb[16];
@@ -7448,8 +7457,8 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
             /* summary 字段（按 manifest 顺序，最多存 2 个用于卡面） */
             if (ready != 0U) {
-                for (j = 0U; j < slot->manifest.field_cnt; j++) {
-                    const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[j];
+                for (j = 0U; j < slot.manifest.field_cnt; j++) {
+                    const axk_ddcp_manifest_field_t *f = &slot.manifest.fields[j];
 
                     if (((f->has_summary != 0U) ? f->summary : 1U) != 0U) {
                         if (sfc < 2U) {
@@ -7479,11 +7488,11 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             {
                 int32_t fi = ((ready != 0U) && (sfc >= 1U)) ? (int32_t)sf[0] : -1;
                 uint8_t prim_ok = ((fi >= 0) &&
-                                   (((slot->value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 1U : 0U;
+                                   (((slot.value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 1U : 0U;
 
                 if (prim_ok != 0U) {
-                    axk_home_plugin_fmt_value(slot, (uint32_t)fi, vb, sizeof(vb));
-                    unit = slot->manifest.fields[fi].unit_of_measurement;
+                    axk_home_plugin_fmt_value(&slot, (uint32_t)fi, vb, sizeof(vb));
+                    unit = slot.manifest.fields[fi].unit_of_measurement;
                     lv_obj_remove_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
                     lv_obj_remove_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
                 } else {
@@ -7503,13 +7512,13 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
                 /* 次参数：卡片右下角（原三段横杆的位置），不占主读数位 */
                 if ((ready != 0U) && (sfc >= 2U) &&
-                    (((slot->value_valid >> (uint32_t)sf[1]) & 1U) != 0U)) {
-                    const axk_ddcp_manifest_field_t *f2 = &slot->manifest.fields[sf[1]];
+                    (((slot.value_valid >> (uint32_t)sf[1]) & 1U) != 0U)) {
+                    const axk_ddcp_manifest_field_t *f2 = &slot.manifest.fields[sf[1]];
                     char sv[16];
                     char stext[48];
                     const char *su = "";
 
-                    axk_home_plugin_fmt_value(slot, sf[1], sv, sizeof(sv));
+                    axk_home_plugin_fmt_value(&slot, sf[1], sv, sizeof(sv));
                     su = f2->unit_of_measurement;
                     (void)snprintf(stext, sizeof(stext), "%s %s%s%s", f2->key, sv,
                                    (su[0] != '\0') ? " " : "", su);
@@ -7538,18 +7547,18 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             uint32_t n;
 
             for (n = 0U; n < 6U; n++) {
-                const axk_ch_slot_t *ps = NULL;
+                axk_ch_slot_t ps;
                 const char *pt = NULL;
 
                 if (((s_ins_pending_mask >> n) & 1U) == 0U) {
                     continue;
                 }
-                ps = axk_ch_ddcp_slot((uint8_t)n);
-                if ((ps == NULL) || (ps->state != AXK_CH_DDCP_SLOT_READY)) {
+                if ((axk_ch_ddcp_slot_copy((uint8_t)n, &ps) != AXK_OK) ||
+                    (ps.state != AXK_CH_DDCP_SLOT_READY)) {
                     continue;
                 }
-                pt = (ps->manifest.title[0] != '\0') ? ps->manifest.title
-                        : ((ps->name[0] != '\0') ? ps->name : "插件");
+                pt = (ps.manifest.title[0] != '\0') ? ps.manifest.title
+                        : ((ps.name[0] != '\0') ? ps.name : "插件");
                 (void)snprintf(s_ins_hint_text, sizeof(s_ins_hint_text), "CH%u · %s已接入",
                                (unsigned)(n + 1U), pt);
                 s_ins_hint_until = s_refresh_count + AXK_HOME_INS_HINT_TICKS;
@@ -7575,9 +7584,12 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     }
 
     if ((s_card_modal != NULL) && (s_card_modal_wait != 0U)) {
-        const axk_ch_slot_t *ms = axk_ch_ddcp_slot((uint8_t)s_card_modal_idx);
-        uint32_t mseq = (ms != NULL) ? ms->seq : 0U;
+        axk_ch_slot_t ms;
+        uint32_t mseq = 0U;
 
+        if (axk_ch_ddcp_slot_copy((uint8_t)s_card_modal_idx, &ms) == AXK_OK) {
+            mseq = ms.seq;
+        }
         if (mseq != s_card_modal_seq) {
             s_card_modal_wait = 0U;
             s_card_modal_age = NULL;
@@ -7590,11 +7602,12 @@ static void axk_home_refresh_cb(lv_timer_t *t)
 
     /* 「N 秒前更新」每秒原地更新文本（只在变短/变长时 lv_label_set_text，由 LVGL 自己重绘） */
     if ((s_card_modal != NULL) && (s_card_modal_age != NULL)) {
-        const axk_ch_slot_t *as = axk_ch_ddcp_slot((uint8_t)s_card_modal_idx);
+        axk_ch_slot_t as;
 
-        if ((as != NULL) && (as->state == AXK_CH_DDCP_SLOT_READY)) {
+        if ((axk_ch_ddcp_slot_copy((uint8_t)s_card_modal_idx, &as) == AXK_OK) &&
+            (as.state == AXK_CH_DDCP_SLOT_READY)) {
             uint32_t now2 = axk_board_time_ms();
-            uint32_t age2 = (now2 > as->updated_ms) ? ((now2 - as->updated_ms) / 1000U) : 0U;
+            uint32_t age2 = (now2 > as.updated_ms) ? ((now2 - as.updated_ms) / 1000U) : 0U;
             char ab[32];
 
             (void)snprintf(ab, sizeof(ab), "%u 秒前更新", (unsigned)age2);

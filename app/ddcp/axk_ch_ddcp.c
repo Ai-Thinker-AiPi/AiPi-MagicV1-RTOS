@@ -74,16 +74,52 @@ static volatile uint8_t s_active_port = AXK_CH_DDCP_NONE;
 static volatile uint32_t s_rx_bytes[AXK_CH9438_PORTS];
 /** @brief 每通道槽位快照（UI 的唯一数据源）：插件名 + manifest + 字段值 */
 static axk_ch_slot_t s_slots[AXK_CH_DDCP_NUM];
+/** @brief 槽位快照互斥：所有发布/拷贝都是整槽 memcpy，不跨阻塞调用持锁 */
+static SemaphoreHandle_t s_slot_lock;
+/** @brief 每通道 Power 事件代号：扫描/轮询跨阻塞调用期间有插拔则丢弃本次发布 */
+static uint8_t s_power_evt_gen[AXK_CH_DDCP_NUM];
+/** @brief 握手任务的本地工作槽（4096B 栈上不放 1328B 大对象） */
+static axk_ch_slot_t s_scan_slot;
+/** @brief 轮询任务的本地工作槽（同上，避免撑爆轮询任务栈） */
+static axk_ch_slot_t s_poll_slot;
 
 /**
- * @brief 取某通道的槽位快照（只读）
- *
- * @param[in] ch 逻辑通道 0..5（0=CH1）
- * @return const axk_ch_slot_t * 槽位指针；ch 越界返回 NULL
+ * @brief 取槽位互斥锁（锁尚未创建时直接放行，仅启动早期无线程竞争）
  */
-const axk_ch_slot_t *axk_ch_ddcp_slot(uint8_t ch)
+static void axk_ch_ddcp_slot_lock(void)
 {
-    return (ch < AXK_CH_DDCP_NUM) ? &s_slots[ch] : NULL;
+    if (s_slot_lock != NULL) {
+        (void)xSemaphoreTake(s_slot_lock, portMAX_DELAY);
+    }
+}
+
+/**
+ * @brief 释放槽位互斥锁
+ */
+static void axk_ch_ddcp_slot_unlock(void)
+{
+    if (s_slot_lock != NULL) {
+        (void)xSemaphoreGive(s_slot_lock);
+    }
+}
+
+/**
+ * @brief 拷贝某通道的槽位快照（在短互斥区内整槽复制，调用方独占 out）
+ *
+ * @param[in]  ch  逻辑通道 0..5（0=CH1）
+ * @param[out] out 槽位快照缓冲，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法
+ * @note 所有 UI / host_ctrl 读者都必须用本接口，不能直接持有 s_slots 指针。
+ */
+int32_t axk_ch_ddcp_slot_copy(uint8_t ch, axk_ch_slot_t *out)
+{
+    if ((ch >= AXK_CH_DDCP_NUM) || (out == NULL)) {
+        return AXK_ERROR;
+    }
+    axk_ch_ddcp_slot_lock();
+    *out = s_slots[ch];
+    axk_ch_ddcp_slot_unlock();
+    return AXK_OK;
 }
 
 /**
@@ -148,10 +184,48 @@ void axk_ch_ddcp_feed(uint8_t port, const uint8_t *data, uint32_t len)
 }
 
 /**
+ * @brief 用 tools[] 元数据给无 manifest 的插件合成通用字段（只增两摘要，其余进详情）
+ *
+ * @param[in,out] *slot 槽位工作副本
+ * @param[in]     ch    逻辑通道 0..5
+ * @return void
+ * @note desc 优先于 name；unit 仅在 has_unit 时填；cap=tool.cap_id、arg=0、scale 默认 1。
+ */
+static void axk_ch_ddcp_fill_generic(axk_ch_slot_t *slot, uint8_t ch)
+{
+    uint32_t n = 0U;
+    uint32_t ti;
+
+    for (ti = 0U; (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX) &&
+                 (n < AXK_DDCP_MANIFEST_FIELDS_MAX); ti++) {
+        const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
+        axk_ddcp_manifest_field_t *f = &slot->manifest.fields[n];
+
+        (void)memset(f, 0, sizeof(*f));
+        f->cap = t->cap_id;
+        f->arg = 0;
+        (void)snprintf(f->key, sizeof(f->key), "t%u", (unsigned)t->cap_id);
+        (void)snprintf(f->name, sizeof(f->name), "%s",
+                       ((t->has_desc != 0U) && (t->desc[0] != '\0')) ? t->desc : t->name);
+        if (t->has_unit != 0U) {
+            (void)snprintf(f->unit_of_measurement, sizeof(f->unit_of_measurement), "%s", t->unit);
+        }
+        f->has_summary = 1U;
+        f->summary = (n < 2U) ? 1U : 0U;      /* 最小通用模板：前 2 个上卡面，其余进详情 */
+        f->has_precision = 0U;
+        n++;
+    }
+    (void)snprintf(slot->manifest.card, sizeof(slot->manifest.card), "generic");
+    slot->manifest.field_cnt = n;
+}
+
+/**
  * @brief 六路 DDCP 握手任务：CH1=UART3, CH2=UART6, CH3=UART7, CH4=UART4, CH5=UART0, CH6=UART1
  *
  * @param[in] arg 未使用
  * @return void
+ * @note 每路在本地 s_scan_slot 构建完整快照后，于短锁内整槽发布；扫描期间该路若有
+ *       Power 插拔事件（代次变化）则丢弃本次结果，避免覆盖拔出后的 EMPTY。
  */
 static void axk_ch_ddcp_task(void *arg)
 {
@@ -166,17 +240,28 @@ static void axk_ch_ddcp_task(void *arg)
         uint8_t port = axk_ch9438_channel_port(ch);
         uint32_t cap_count = 0U;
         uint32_t dropped = 0U;
+        uint32_t old_seq;
+        uint8_t old_state;
+        uint8_t gen0;
         const char *sname = NULL;
         const char *sver = NULL;
         int16_t out16 = 0;
         int32_t ret;
+        axk_ch_slot_t *work = &s_scan_slot;
 
         if (port >= AXK_CH9438_PORTS) {
             continue;
         }
+        axk_ch_ddcp_slot_lock();
+        old_seq = s_slots[ch].seq;
+        old_state = s_slots[ch].state;
+        gen0 = s_power_evt_gen[ch];
+        axk_ch_ddcp_slot_unlock();
+
         s_active_port = port;
         (void)axk_ddcp_transport_reset(&s_tp[ch]);
         (void)memset(&s_reg, 0, sizeof(s_reg));
+        (void)memset(work, 0, sizeof(*work));
 
         AXK_LOGI("[chddcp] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
         ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
@@ -186,20 +271,10 @@ static void axk_ch_ddcp_task(void *arg)
                      (unsigned)(ch + 1U), (int)ret,
                      (int)axk_ddcp_transport_last_reason(&s_tp[ch]),
                      (int)axk_ddcp_transport_error_code(&s_tp[ch]), (unsigned)s_rx_bytes[port]);
-            {
-                uint32_t old_seq = s_slots[ch].seq;
-                uint8_t had_link = (s_slots[ch].state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
-
-                /* EMPTY/换插件：整槽清空（旧 title/manifest/value 不能残留）。
-                 * Power 的在位位图只是电流推断（>7mA 的负载也算在位），不能证明对面是
-                 * DDCP 插件；只有曾经握手成功的通道再次握手失败，才判为通信故障。 */
-                (void)memset(&s_slots[ch], 0, sizeof(s_slots[ch]));
-                s_slots[ch].state = (had_link != 0U) ? AXK_CH_DDCP_SLOT_FAULT
-                                                      : AXK_CH_DDCP_SLOT_EMPTY;
-                s_slots[ch].seq = old_seq + 1U;
-            }
+            /* 只有曾经握手成功的 DDCP 会话再次失败才判故障；电流推断的在位不证明是 DDCP 插件 */
+            work->state = (old_state == AXK_CH_DDCP_SLOT_READY) ? AXK_CH_DDCP_SLOT_FAULT
+                                                               : AXK_CH_DDCP_SLOT_EMPTY;
         } else {
-            axk_ch_slot_t *slot = &s_slots[ch];
             uint8_t plugin_id = (s_reg.cnt > 0U) ? s_reg.desc[0].plugin_id : 0U;
             uint32_t fi;
 
@@ -214,12 +289,9 @@ static void axk_ch_ddcp_task(void *arg)
                          s_reg.desc[i].name);
             }
 
-            /* 槽位快照：插件名 + manifest + summary 字段值（UI 卡片的唯一数据源） */
-            (void)memset(slot, 0, sizeof(*slot));
-            slot->plugin_id = plugin_id;
-            (void)snprintf(slot->name, sizeof(slot->name), "%s", (sname != NULL) ? sname : "");
-            (void)snprintf(slot->version, sizeof(slot->version), "%s", (sver != NULL) ? sver : "");
-            /* tools/list 的元数据（working_current / min-max），供详情页「额定电流/正常范围」用 */
+            work->plugin_id = plugin_id;
+            (void)snprintf(work->name, sizeof(work->name), "%s", (sname != NULL) ? sname : "");
+            (void)snprintf(work->version, sizeof(work->version), "%s", (sver != NULL) ? sver : "");
             for (uint32_t ti = 0U; (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX); ti++) {
                 const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
 
@@ -227,68 +299,98 @@ static void axk_ch_ddcp_task(void *arg)
                          (unsigned)t->plugin_id, (unsigned)t->cap_id, (int)t->has_working_current,
                          (unsigned)t->working_current, (int)t->has_min, (int)t->min,
                          (int)t->has_max, (int)t->max);
-                if ((slot->has_working_current == 0U) && (t->has_working_current != 0U)) {
-                    slot->has_working_current = 1U;
-                    slot->working_current = t->working_current;
-                    slot->working_current_nc = t->working_current_nc;
+                if ((work->has_working_current == 0U) && (t->has_working_current != 0U)) {
+                    work->has_working_current = 1U;
+                    work->working_current = t->working_current;
+                    work->working_current_nc = t->working_current_nc;
                 }
-                if ((slot->has_range == 0U) && (t->has_min != 0U) && (t->has_max != 0U)) {
-                    slot->has_range = 1U;
-                    slot->range_min = t->min;
-                    slot->range_max = t->max;
+                if ((work->has_range == 0U) && (t->has_min != 0U) && (t->has_max != 0U)) {
+                    work->has_range = 1U;
+                    work->range_min = t->min;
+                    work->range_max = t->max;
                 }
             }
-            ret = axk_ddcp_transport_manifest_get(&s_tp[ch], &slot->manifest, AXK_CH_DDCP_TIMEOUT_MS);
+
+            ret = axk_ddcp_transport_manifest_get(&s_tp[ch], &work->manifest, AXK_CH_DDCP_TIMEOUT_MS);
             if (ret == AXK_OK) {
                 AXK_LOGI("[chddcp] ch%u manifest card=%s title=%s fields=%u", (unsigned)(ch + 1U),
-                         slot->manifest.card, slot->manifest.title,
-                         (unsigned)slot->manifest.field_cnt);
-                for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
-                    const axk_ddcp_manifest_field_t *ff = &slot->manifest.fields[fi];
+                         work->manifest.card, work->manifest.title,
+                         (unsigned)work->manifest.field_cnt);
+                for (fi = 0U; fi < work->manifest.field_cnt; fi++) {
+                    const axk_ddcp_manifest_field_t *ff = &work->manifest.fields[fi];
 
                     AXK_LOGI("[chddcp] ch%u f%u %s(%s) cap=%u arg=%d sum=%u/%u opt=%u",
                              (unsigned)(ch + 1U), (unsigned)fi, ff->key, ff->name,
                              (unsigned)ff->cap, (int)ff->arg, (unsigned)ff->has_summary,
                              (unsigned)ff->summary, (unsigned)ff->options_count);
-                    if (ff->options_count > 0U) {
-                        AXK_LOGI("[chddcp] ch%u f%u opts: %s|%s|%s|%s", (unsigned)(ch + 1U),
-                                 (unsigned)fi,
-                                 (ff->options_count > 0U) ? ff->options[0] : "",
-                                 (ff->options_count > 1U) ? ff->options[1] : "",
-                                 (ff->options_count > 2U) ? ff->options[2] : "",
-                                 (ff->options_count > 3U) ? ff->options[3] : "");
-                    }
                 }
-                for (fi = 0U; fi < slot->manifest.field_cnt; fi++) {
-                    axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
-
-                    if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
-                        continue;
-                    }
-                    if (plugin_id == 0U) {
-                        continue;
-                    }
-                    if (axk_ddcp_transport_call(&s_tp[ch], plugin_id, f->cap, f->arg, &out16,
-                                                AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
-                        slot->value[fi] = out16;
-                        slot->value_valid |= (uint8_t)(1U << fi);
-                        slot->value_ts_ms[fi] = axk_board_time_ms();
-                    } else {
-                        AXK_LOGW("[chddcp] ch%u f%u (%s) call fail ret=%d err=%d", (unsigned)(ch + 1U),
-                                 (unsigned)fi, f->key,
-                                 (int)axk_ddcp_transport_last_reason(&s_tp[ch]),
-                                 (int)axk_ddcp_transport_error_code(&s_tp[ch]));
-                    }
-                }
-                AXK_LOGI("[chddcp] ch%u manifest value mask=0x%02x", (unsigned)(ch + 1U),
-                         (unsigned)slot->value_valid);
             } else {
-                slot->manifest.field_cnt = 0U;
                 AXK_LOGI("[chddcp] ch%u no manifest (ret=%d) -> generic", (unsigned)(ch + 1U), (int)ret);
+                work->manifest.field_cnt = 0U;
             }
-            slot->updated_ms = axk_board_time_ms();
-            slot->state = AXK_CH_DDCP_SLOT_READY;
-            slot->seq++;
+            if (work->manifest.field_cnt == 0U) {
+                axk_ch_ddcp_fill_generic(work, ch);
+                AXK_LOGI("[chddcp] ch%u generic fields=%u", (unsigned)(ch + 1U),
+                         (unsigned)work->manifest.field_cnt);
+            } else {
+                uint32_t sum_total = 0U;
+
+                for (fi = 0U; fi < work->manifest.field_cnt; fi++) {
+                    if ((work->manifest.fields[fi].has_summary == 0U) ||
+                        (work->manifest.fields[fi].summary != 0U)) {
+                        sum_total++;
+                    }
+                }
+                if (sum_total == 0U) {
+                    /* summary 全缺省关闭 → 通用模板；前 2 个字段仍上卡面并参与按需轮询 */
+                    for (fi = 0U; (fi < work->manifest.field_cnt) && (fi < 2U); fi++) {
+                        work->manifest.fields[fi].has_summary = 1U;
+                        work->manifest.fields[fi].summary = 1U;
+                    }
+                }
+            }
+
+            for (fi = 0U; fi < work->manifest.field_cnt; fi++) {
+                axk_ddcp_manifest_field_t *f = &work->manifest.fields[fi];
+
+                if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
+                    continue;
+                }
+                if (plugin_id == 0U) {
+                    continue;
+                }
+                if (axk_ddcp_transport_call(&s_tp[ch], plugin_id, f->cap, f->arg, &out16,
+                                            AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
+                    work->value[fi] = out16;
+                    work->value_valid |= (uint8_t)(1U << fi);
+                    work->value_ts_ms[fi] = axk_board_time_ms();
+                } else {
+                    AXK_LOGW("[chddcp] ch%u f%u (%s) call fail ret=%d err=%d", (unsigned)(ch + 1U),
+                             (unsigned)fi, f->key,
+                             (int)axk_ddcp_transport_last_reason(&s_tp[ch]),
+                             (int)axk_ddcp_transport_error_code(&s_tp[ch]));
+                }
+            }
+            AXK_LOGI("[chddcp] ch%u manifest value mask=0x%02x", (unsigned)(ch + 1U),
+                     (unsigned)work->value_valid);
+            work->updated_ms = axk_board_time_ms();
+            work->state = AXK_CH_DDCP_SLOT_READY;
+        }
+
+        {
+            uint8_t take = 0U;
+
+            axk_ch_ddcp_slot_lock();
+            if (s_power_evt_gen[ch] == gen0) {
+                s_slots[ch] = *work;
+                s_slots[ch].seq = old_seq + 1U;
+                take = 1U;
+            }
+            axk_ch_ddcp_slot_unlock();
+            if (take == 0U) {
+                AXK_LOGI("[chddcp] ch%u scan result superseded by power event -> discard",
+                         (unsigned)(ch + 1U));
+            }
         }
         s_active_port = AXK_CH_DDCP_NONE;
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -299,10 +401,46 @@ static void axk_ch_ddcp_task(void *arg)
     vTaskDelete(NULL);
 }
 
-/** @brief 手动要求立刻做一次值轮询 */
-static volatile uint8_t s_poll_force_mask;
+/** @brief 待处理的 summary 轮询请求位（临界区读清） */
+static volatile uint8_t s_poll_req_mask;
+/** @brief 待处理的全字段轮询请求位（详情展开；临界区读清） */
+static volatile uint8_t s_poll_all_mask;
 /** @brief Power 事件置的待探测位（插入时置位，poll 任务处理） */
 static volatile uint8_t s_power_probe_mask;
+/** @brief 执行器写值请求队列深度 */
+#define AXK_CH_DDCP_ACT_Q 4U
+/** @brief 一次执行器写值请求 */
+typedef struct {
+    uint8_t ch;
+    uint8_t cap;
+    int16_t arg;
+    int16_t value;
+} axk_ch_act_req_t;
+static axk_ch_act_req_t s_act_q[AXK_CH_DDCP_ACT_Q];
+static uint8_t s_act_wr;
+static uint8_t s_act_rd;
+static uint8_t s_act_cnt;
+
+/**
+ * @brief 从队尾取一个执行器写值请求（临界区）
+ *
+ * @param[out] *out 取出的请求，不可为空
+ * @return uint8_t 1=取到；0=队列空
+ */
+static uint8_t axk_ch_ddcp_act_pop(axk_ch_act_req_t *out)
+{
+    uint8_t got = 0U;
+
+    taskENTER_CRITICAL();
+    if (s_act_cnt != 0U) {
+        *out = s_act_q[s_act_rd];
+        s_act_rd = (uint8_t)((s_act_rd + 1U) % AXK_CH_DDCP_ACT_Q);
+        s_act_cnt--;
+        got = 1U;
+    }
+    taskEXIT_CRITICAL();
+    return got;
+}
 
 /**
  * @brief Power 板的插入/拔出事件（在 Power DDCP 接收任务里调用，必须非阻塞）
@@ -310,193 +448,301 @@ static volatile uint8_t s_power_probe_mask;
  * @param[in] ch       逻辑通道 0..5（0=CH1）
  * @param[in] inserted 1 = 接入；0 = 拔出
  * @return void
+ * @note 拔出：在短锁内整槽清零并标 EMPTY（N/C），停掉 tools/call；
+ *       插入：置待探测位，poll 任务随即触发该轮握手（不依赖 tools/call 超时）。
  */
 void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted)
 {
+    uint8_t bit;
+
     if (ch >= AXK_CH_DDCP_NUM) {
         return;
     }
+    bit = (uint8_t)(1U << ch);
     if (inserted != 0U) {
-        s_power_probe_mask |= (uint8_t)(1U << ch);
+        axk_ch_ddcp_slot_lock();
+        s_power_evt_gen[ch]++;
+        axk_ch_ddcp_slot_unlock();
+        taskENTER_CRITICAL();
+        s_power_probe_mask |= bit;
+        taskEXIT_CRITICAL();
     } else {
-        axk_ch_slot_t *slot = &s_slots[ch];
+        uint8_t had = 0U;
 
-        s_power_probe_mask &= (uint8_t)~(1U << ch);
-        if (slot->state != AXK_CH_DDCP_SLOT_EMPTY) {
-            slot->state = AXK_CH_DDCP_SLOT_EMPTY;
-            slot->value_valid = 0U;
-            slot->fail_cnt = 0U;
-            slot->seq++;
+        axk_ch_ddcp_slot_lock();
+        s_power_evt_gen[ch]++;
+        if (s_slots[ch].state != AXK_CH_DDCP_SLOT_EMPTY) {
+            uint32_t old_seq = s_slots[ch].seq;
+
+            (void)memset(&s_slots[ch], 0, sizeof(s_slots[ch]));   /* 整槽清空，旧 manifest/title/value 不残留 */
+            s_slots[ch].state = AXK_CH_DDCP_SLOT_EMPTY;
+            s_slots[ch].seq = old_seq + 1U;
+            had = 1U;
+        }
+        axk_ch_ddcp_slot_unlock();
+        taskENTER_CRITICAL();
+        s_power_probe_mask &= (uint8_t)~bit;
+        taskEXIT_CRITICAL();
+        if (had != 0U) {
             AXK_LOGI("[chddcp] ch%u unplug (power event) -> N/C", (unsigned)(ch + 1U));
         }
     }
 }
 
 /**
- * @brief 手动触发一次工具值轮询（不握手；已 READY 的通道发 tools/call）
+ * @brief 手动触发一次工具值轮询（不握手；仅 READY 通道发 tools/call）
  */
 void axk_ch_ddcp_request_poll(void)
 {
-    s_poll_force_mask = 0x3FU;
-    AXK_LOGI("[chddcp] request_poll (manual, all)");
+    taskENTER_CRITICAL();
+    s_poll_req_mask |= 0x3FU;
+    taskEXIT_CRITICAL();
 }
 
+/**
+ * @brief 请求指定通道按需刷新 summary 字段（只刷这一路，不动其它通道）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）；越界忽略
+ * @return void
+ */
 void axk_ch_ddcp_request_poll_ch(uint8_t ch)
 {
     if (ch >= AXK_CH_DDCP_NUM) {
         return;
     }
-    s_poll_force_mask |= (uint8_t)(1U << ch);
-    AXK_LOGI("[chddcp] request_poll (manual) CH%u", (unsigned)(ch + 1U));
+    taskENTER_CRITICAL();
+    s_poll_req_mask |= (uint8_t)(1U << ch);
+    taskEXIT_CRITICAL();
 }
 
 /**
- * @brief 对已 READY 的通道只发 tools/call（不重新握手），刷新 summary 字段值
+ * @brief 请求指定通道全字段刷新（含非 summary，详情展开时用）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）；越界忽略
+ * @return void
  */
-static void axk_ch_ddcp_poll_values(uint8_t manual, uint8_t chmask)
+void axk_ch_ddcp_request_poll_all_ch(uint8_t ch)
 {
-    for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
-        axk_ch_slot_t *slot = &s_slots[ch];
-        uint8_t port = axk_ch9438_channel_port(ch);
-        uint8_t valid = 0U;
-        uint8_t ok_any = 0U;
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return;
+    }
+    taskENTER_CRITICAL();
+    s_poll_all_mask |= (uint8_t)(1U << ch);
+    taskEXIT_CRITICAL();
+}
 
-        if ((chmask & (uint8_t)(1U << ch)) == 0U) {
-            continue;                        /* 手动刷新只处理被点的通道 */
-        }
-        if (slot->state != AXK_CH_DDCP_SLOT_READY) {
-            if (manual != 0U) {
-                AXK_LOGI("[chddcp] ch%u manual poll: skip state=%u fields=%u", (unsigned)(ch + 1U),
-                         (unsigned)slot->state, (unsigned)slot->manifest.field_cnt);
-            }
-            continue;
-        }
-        if (port >= AXK_CH9438_PORTS) {
-            continue;
-        }
-        s_active_port = port;
-        if (slot->manifest.field_cnt == 0U) {
-            /* generic 兜底：tools[] 前 2 个工具（arg=0） */
-            uint8_t gn = 0U;
+/**
+ * @brief 请求对一个执行器字段做写值 tools/call（非阻塞，poll 任务消费）
+ *
+ * @param[in] ch     逻辑通道 0..5（0=CH1）
+ * @param[in] cap_id 能力号
+ * @param[in] arg    入参
+ * @param[in] value  写入值
+ * @return int32_t AXK_OK 已入队；AXK_ERROR 参数非法/队列满
+ */
+int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t arg, int16_t value)
+{
+    int32_t rc = AXK_ERROR;
 
-            for (uint32_t ti = 0U;
-                 (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX) && (gn < 2U); ti++) {
-                const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
-                int16_t ov = 0;
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return AXK_ERROR;
+    }
+    taskENTER_CRITICAL();
+    if (s_act_cnt < AXK_CH_DDCP_ACT_Q) {
+        s_act_q[s_act_wr].ch = ch;
+        s_act_q[s_act_wr].cap = cap_id;
+        s_act_q[s_act_wr].arg = arg;
+        s_act_q[s_act_wr].value = value;
+        s_act_wr = (uint8_t)((s_act_wr + 1U) % AXK_CH_DDCP_ACT_Q);
+        s_act_cnt++;
+        rc = AXK_OK;
+    }
+    taskEXIT_CRITICAL();
+    return rc;
+}
 
-                if (axk_ddcp_transport_call(&s_tp[ch], t->plugin_id, t->cap_id, 0, &ov,
-                                            AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
-                    slot->value[gn] = ov;
-                    valid |= (uint8_t)(1U << gn);
-                    slot->value_ts_ms[gn] = axk_board_time_ms();
-                    ok_any = 1U;
-                }
-                gn++;
-            }
-            slot->value_valid = valid;
-            if (ok_any != 0U) {
-                slot->updated_ms = axk_board_time_ms();
-                slot->fail_cnt = 0U;
-            }
-            slot->seq++;
-            s_active_port = AXK_CH_DDCP_NONE;
-            continue;
-        }
-        for (uint32_t fi = 0U; fi < slot->manifest.field_cnt; fi++) {
-            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
-            int16_t ov = 0;
+/**
+ * @brief 执行一次执行器写值（poll 任务上下文，已持 bus 锁）
+ *
+ * @param[in] *req 请求，不可为空
+ * @return void
+ * @note 成功后只登记一轮按需 poll，由 poll 任务下一拍用插件真实回读更新快照。
+ */
+static void axk_ch_ddcp_act_run(const axk_ch_act_req_t *req)
+{
+    axk_ch_slot_t *snap = &s_poll_slot;
+    uint8_t port;
+    int16_t out = 0;
+    int32_t ret;
 
-            if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
-                continue;
-            }
-            if (axk_ddcp_transport_call(&s_tp[ch], slot->plugin_id, f->cap, f->arg, &ov,
-                                        AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
-                slot->value[fi] = ov;
-                valid |= (uint8_t)(1U << fi);
-                slot->value_ts_ms[fi] = axk_board_time_ms();
-                ok_any = 1U;
-            }
-            if (slot->state != AXK_CH_DDCP_SLOT_READY) {
-                break;                           /* Power 已报拔出：停止后续 tools/call */
-            }
-        }
-        if (slot->state != AXK_CH_DDCP_SLOT_READY) {
-            slot->value_valid = 0U;
-            s_active_port = AXK_CH_DDCP_NONE;
-            continue;
-        }
-        slot->value_valid = valid;
-        if (ok_any != 0U) {
-            slot->updated_ms = axk_board_time_ms();
-            slot->fail_cnt = 0U;
-        } else {
-            slot->fail_cnt++;
-            if (manual != 0U) {
-                /* 手动刷新：即使本次 tools/call 失败（如雷达 -32005），也把“最近刷新时间”记为现在，
-                 * 否则弹层里的 age 会继续停在旧值（点了刷新却不变） */
-                slot->updated_ms = axk_board_time_ms();
-            }
-        }
-        /* 插拔判定只听 Power 的 notification/event；tools/call 失败不清 READY 状态
-         * （例如雷达这类插件 tools/call 读不到值时仍应保持 READY，值显示 --） */
-        slot->seq++;
-        if ((ok_any == 0U) && (slot->fail_cnt == 1U)) {
-            AXK_LOGW("[chddcp] ch%u poll tools/call all fail (keep READY)", (unsigned)(ch + 1U));
-        }
-        if (manual != 0U) {
-            AXK_LOGI("[chddcp] ch%u manual poll: mask=0x%02x ok=%u", (unsigned)(ch + 1U),
-                     (unsigned)valid, (unsigned)ok_any);
-        }
-        s_active_port = AXK_CH_DDCP_NONE;
+    if (axk_ch_ddcp_slot_copy(req->ch, snap) != AXK_OK ||
+        (snap->state != AXK_CH_DDCP_SLOT_READY) || (snap->plugin_id == 0U)) {
+        return;
+    }
+    port = axk_ch9438_channel_port(req->ch);
+    if (port >= AXK_CH9438_PORTS) {
+        return;
+    }
+    s_active_port = port;
+    AXK_LOGI("[chddcp] ch%u act cap=%u arg=%d value=%d", (unsigned)(req->ch + 1U),
+             (unsigned)req->cap, (int)req->arg, (int)req->value);
+    ret = axk_ddcp_transport_call(&s_tp[req->ch], snap->plugin_id, req->cap, req->value,
+                                  &out, 500U);
+    AXK_LOGI("[chddcp] ch%u act ret=%d out=%d", (unsigned)(req->ch + 1U), (int)ret, (int)out);
+    s_active_port = AXK_CH_DDCP_NONE;
+    if (ret == AXK_OK) {
+        axk_ch_ddcp_request_poll_ch(req->ch);
     }
 }
 
 /**
- * @brief 周期轮询任务：每 AXK_CH_DDCP_POLL_MS 对 READY 通道只做 tools/call（会话保留，不握手）
+ * @brief 对 READY 通道按请求刷新字段值（summary 或全字段；不重新握手）
+ *
+ * @param[in] summary_mask 需要刷 summary 的通道位图
+ * @param[in] all_mask     需要刷全字段（含非 summary）的通道位图
+ * @return void
+ * @note 成功才写 value/ts；失败保留上一条有效值（由 UI 用 >9000ms 判 stale）；
+ *       连续 3 轮全部失败转 FAULT；跨阻塞调用期间有 Power 事件则丢弃本次发布。
+ */
+static void axk_ch_ddcp_poll_values(uint8_t summary_mask, uint8_t all_mask)
+{
+    for (uint8_t ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        axk_ch_slot_t *slot = &s_poll_slot;
+        uint8_t bit = (uint8_t)(1U << ch);
+        uint8_t want_all = ((all_mask & bit) != 0U) ? 1U : 0U;
+        uint8_t port;
+        uint8_t gen0;
+        uint8_t aborted = 0U;
+        uint8_t ok_any = 0U;
+        uint32_t attempted = 0U;
+        uint32_t now;
+
+        if (((summary_mask & bit) == 0U) && (want_all == 0U)) {
+            continue;
+        }
+        axk_ch_ddcp_slot_lock();
+        *slot = s_slots[ch];
+        gen0 = s_power_evt_gen[ch];
+        axk_ch_ddcp_slot_unlock();
+        if (slot->state != AXK_CH_DDCP_SLOT_READY) {
+            continue;
+        }
+        port = axk_ch9438_channel_port(ch);
+        if (port >= AXK_CH9438_PORTS) {
+            continue;
+        }
+        s_active_port = port;
+        for (uint32_t fi = 0U; fi < slot->manifest.field_cnt; fi++) {
+            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[fi];
+            int16_t ov = 0;
+
+            if (want_all == 0U) {
+                if (((f->has_summary != 0U) ? f->summary : 1U) == 0U) {
+                    continue;
+                }
+            }
+            attempted++;
+            if (axk_ddcp_transport_call(&s_tp[ch], slot->plugin_id, f->cap, f->arg, &ov,
+                                        AXK_CH_DDCP_TIMEOUT_MS) == AXK_OK) {
+                slot->value[fi] = ov;
+                slot->value_valid |= (uint8_t)(1U << fi);
+                slot->value_ts_ms[fi] = axk_board_time_ms();
+                ok_any = 1U;
+            }
+            axk_ch_ddcp_slot_lock();
+            if (s_power_evt_gen[ch] != gen0) {
+                aborted = 1U;
+            }
+            axk_ch_ddcp_slot_unlock();
+            if (aborted != 0U) {
+                break;                           /* 轮询期间已插拔：丢弃本地副本，不覆盖槽位 */
+            }
+        }
+        s_active_port = AXK_CH_DDCP_NONE;
+        if (aborted != 0U) {
+            continue;
+        }
+        if (attempted == 0U) {
+            continue;
+        }
+        now = axk_board_time_ms();
+        if (ok_any != 0U) {
+            slot->updated_ms = now;
+            slot->fail_cnt = 0U;
+        } else {
+            if (slot->fail_cnt < 0xFFFFU) {
+                slot->fail_cnt++;
+            }
+            if (slot->fail_cnt >= 3U) {
+                slot->state = AXK_CH_DDCP_SLOT_FAULT;
+                slot->fail_cnt = 0U;
+                AXK_LOGW("[chddcp] ch%u poll failed %u rounds -> FAULT", (unsigned)(ch + 1U), 3U);
+            }
+        }
+        axk_ch_ddcp_slot_lock();
+        if (s_power_evt_gen[ch] == gen0) {
+            uint32_t old_seq = s_slots[ch].seq;
+
+            s_slots[ch] = *slot;
+            s_slots[ch].seq = old_seq + 1U;
+        }
+        axk_ch_ddcp_slot_unlock();
+        if (ok_any == 0U) {
+            AXK_LOGW("[chddcp] ch%u poll failed (fail_cnt=%u state=%u)", (unsigned)(ch + 1U),
+                     (unsigned)slot->fail_cnt, (unsigned)slot->state);
+        }
+    }
+}
+
+/**
+ * @brief 周期轮询任务：按需消费 summary/全字段请求与执行器写值队列（会话保留，不握手）
  *
  * @param[in] arg 未使用
  * @return void
  */
 static void axk_ch_ddcp_poll_task(void *arg)
 {
-    uint32_t last = axk_board_time_ms();
-
     (void)arg;
     for (;;) {
-        uint32_t now;
+        uint8_t smask;
+        uint8_t amask;
+        uint8_t probe;
 
         vTaskDelay(pdMS_TO_TICKS(250));
         if (s_running != 0U) {
             continue;                    /* 正在全量扫描：避免共用 tx 的 s_active_port 冲突 */
         }
-        if (s_power_probe_mask != 0U) {
-            s_power_probe_mask = 0U;
+        taskENTER_CRITICAL();
+        probe = s_power_probe_mask;
+        s_power_probe_mask = 0U;
+        smask = s_poll_req_mask;
+        s_poll_req_mask = 0U;
+        amask = s_poll_all_mask;
+        s_poll_all_mask = 0U;
+        if (smask == 0U && amask == 0U && s_act_cnt == 0U) {
+            taskEXIT_CRITICAL();
+            continue;
+        }
+        taskEXIT_CRITICAL();
+        if (probe != 0U) {
             (void)axk_ch_ddcp_start();   /* 插入事件：立刻握手（含 manifest + 读数） */
             continue;
         }
+        axk_ch_ddcp_bus_take();
         {
-            uint8_t fmask = s_poll_force_mask;
+            axk_ch_act_req_t req;
 
-            if (fmask == 0U) {
-                continue;   /* v1 按需轮询：只有显示/展开调用 request_poll_ch 时才读 */
+            while (axk_ch_ddcp_act_pop(&req) != 0U) {
+                axk_ch_ddcp_act_run(&req);
             }
-            s_poll_force_mask = 0U;
-            now = axk_board_time_ms();
-            last = now;
-            (void)last;
-            AXK_LOGI("[chddcp] manual poll: dispatch mask=0x%02x", (unsigned)fmask);
-            axk_ch_ddcp_bus_take();
-            axk_ch_ddcp_poll_values(1U, fmask);
-            axk_ch_ddcp_bus_give();
         }
+        if ((smask | amask) != 0U) {
+            axk_ch_ddcp_poll_values(smask, amask);
+        }
+        axk_ch_ddcp_bus_give();
     }
 }
 
-/**
- * @brief 启动一轮 CH1~CH6 DDCP 握手扫描（已在跑则忽略；跑完可再次调用）
- *
- * @return int32_t AXK_OK 已启动；AXK_ERROR transport 初始化或任务创建失败
- */
 /**
  * @brief CH 侧 DDCP 事件回调：插件主动上报 notifications/event（name="p.c" → plugin_id.cap_id）
  *
@@ -536,6 +782,13 @@ int32_t axk_ch_ddcp_start(void)
         s_bus_lock = xSemaphoreCreateMutex();
         if (s_bus_lock == NULL) {
             AXK_LOGW("[chddcp] bus mutex create failed");
+            return AXK_ERROR;
+        }
+    }
+    if (s_slot_lock == NULL) {
+        s_slot_lock = xSemaphoreCreateMutex();
+        if (s_slot_lock == NULL) {
+            AXK_LOGW("[chddcp] slot mutex create failed");
             return AXK_ERROR;
         }
     }
@@ -642,44 +895,35 @@ const axk_cap_reg_t *axk_ch_ddcp_reg_get(void)
 
 
 /**
- * @brief generic 兜底：manifest.field_cnt==0 时用 tools[] 前 N 个工具合成展示字段
+ * @brief generic 兜底：取快照里已合成的工具摘要字段
  *
  * @param[in]  ch      逻辑通道 0..5
  * @param[out] out     输出字段
  * @param[in]  max     最多输出几条
  * @param[out] out_cnt 实际条数
  * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法
+ * @note 合成已在握手时完成并存入槽位快照；这里只从安全快照拷贝，不再直接读 s_tp[].tools。
  */
 int32_t axk_ch_ddcp_generic_fields(uint8_t ch, axk_ddcp_manifest_field_t *out, uint8_t max,
                                    uint8_t *out_cnt)
 {
-    uint8_t n = 0U;
+    axk_ch_slot_t snap;
+    uint8_t n;
 
     if ((ch >= AXK_CH_DDCP_NUM) || (out == NULL) || (out_cnt == NULL)) {
         return AXK_ERROR;
     }
-    for (uint32_t ti = 0U; (ti < s_tp[ch].tool_cnt) && (ti < AXK_DDCP_TOOLS_MAX); ti++) {
-        const axk_ddcp_tool_t *t = &s_tp[ch].tools[ti];
-        axk_ddcp_manifest_field_t *f;
-
-        if (n >= max) {
-            break;
-        }
-        f = &out[n];
-        (void)memset(f, 0, sizeof(*f));
-        f->cap = t->cap_id;
-        f->arg = 0;
-        (void)snprintf(f->key, sizeof(f->key), "t%u", (unsigned)t->cap_id);
-        (void)snprintf(f->name, sizeof(f->name), "%s",
-                       ((t->has_desc != 0U) && (t->desc[0] != '\0')) ? t->desc : t->name);
-        if (t->has_unit != 0U) {
-            (void)snprintf(f->unit_of_measurement, sizeof(f->unit_of_measurement), "%s", t->unit);
-        }
-        f->has_summary = 1U;
-        f->summary = 1U;
-        f->has_precision = 0U;
-        n++;
+    if (axk_ch_ddcp_slot_copy(ch, &snap) != AXK_OK) {
+        return AXK_ERROR;
     }
+    n = (uint8_t)snap.manifest.field_cnt;
+    if (n > max) {
+        n = max;
+    }
+    if (n > AXK_DDCP_MANIFEST_FIELDS_MAX) {
+        n = AXK_DDCP_MANIFEST_FIELDS_MAX;
+    }
+    (void)memcpy(out, snap.manifest.fields, (size_t)n * sizeof(out[0]));
     *out_cnt = n;
     return AXK_OK;
 }

@@ -25,15 +25,16 @@
  * @brief 每通道槽位快照：实际插入插件的信息（UI 只读这个，不直接打 DDCP）
  *
  * @note state == AXK_CH_DDCP_SLOT_READY 时 name / manifest / value 有效；
- *       manifest.field_cnt == 0 表示插件没声明 manifest（generic 兜底）。
- *       value[i] 只对 summary 字段尝试读取；value_valid 的 bit i 表示读到。
+ *       无 manifest 或 manifest 无字段时，manifest 内填入 tools[] 合成的 generic 字段
+ *       （card="generic"，前 2 个 summary=1，其余 summary=0），由同一套模板渲染。
+ *       value_valid 的 bit i 表示该字段曾成功读到值（失败保留上一条有效值，由 ts 判 stale）。
  */
 typedef struct {
     uint8_t state;                                   /**< AXK_CH_DDCP_SLOT_* */
     uint32_t seq;                                    /**< 更新序号（每次状态/值变化 +1） */
     char name[25];                                   /**< serverInfo.name（卡面右上角显示） */
     char version[25];                                /**< serverInfo.version */
-    axk_ddcp_manifest_t manifest;                    /**< manifest/get 结果（无 manifest → field_cnt=0） */
+    axk_ddcp_manifest_t manifest;                    /**< manifest/get 结果；无 manifest 时为 generic 合成字段 */
     int16_t value[AXK_DDCP_MANIFEST_FIELDS_MAX];     /**< 每个 field 的原始值 */
     uint8_t value_valid;                             /**< bit i = value[i] 有效 */
     uint32_t updated_ms;                             /**< 最近一次成功读到 value 的单调时间 (ms) */
@@ -45,16 +46,18 @@ typedef struct {
     int16_t range_min;                               /**< tools/list 量程下限 */
     int16_t range_max;                               /**< tools/list 量程上限 */
     uint8_t has_range;                               /**< 1 = has_min && has_max */
-    uint8_t fail_cnt;                                /**< 连续 tools/call 全失败次数（>=3 → EMPTY） */
+    uint16_t fail_cnt;                               /**< 连续 tools/call 全失败次数（>=3 → FAULT） */
 } axk_ch_slot_t;
 
 /**
- * @brief 取某通道的槽位快照（只读）
+ * @brief 拷贝某通道的槽位快照（在短互斥区内整槽复制，调用方独占 out）
  *
- * @param[in] ch 逻辑通道 0..5（0=CH1）
- * @return const axk_ch_slot_t * 槽位指针；ch 越界返回 NULL
+ * @param[in]  ch  逻辑通道 0..5（0=CH1）
+ * @param[out] out 槽位快照缓冲，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法或锁尚未创建
+ * @note 所有 UI / host_ctrl 读者都必须用本接口，不能直接持有 s_slots 指针。
  */
-const axk_ch_slot_t *axk_ch_ddcp_slot(uint8_t ch);
+int32_t axk_ch_ddcp_slot_copy(uint8_t ch, axk_ch_slot_t *out);
 
 /**
  * @brief 启动一轮 CH1~CH6 DDCP 握手扫描（已在跑则忽略；跑完可再次调用）
@@ -98,12 +101,33 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
 void axk_ch_ddcp_request_poll(void);
 
 /**
- * @brief 手动触发指定通道的一次 tools/call 值轮询（只刷这一路，不动其它通道）
+ * @brief 请求指定通道按需刷新 summary 字段（只刷这一路，不动其它通道）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）；越界忽略
+ * @return void
+ * @note 非阻塞；UI 只在卡面可见/详情展开时调用。请求位用临界区读清。
+ */
+void axk_ch_ddcp_request_poll_ch(uint8_t ch);
+
+/**
+ * @brief 请求指定通道全字段刷新（含非 summary，详情展开时用）
  *
  * @param[in] ch 逻辑通道 0..5（0=CH1）；越界忽略
  * @return void
  */
-void axk_ch_ddcp_request_poll_ch(uint8_t ch);
+void axk_ch_ddcp_request_poll_all_ch(uint8_t ch);
+
+/**
+ * @brief 请求对一个执行器字段做写值 tools/call（非阻塞，poll 任务消费）
+ *
+ * @param[in] ch    逻辑通道 0..5（0=CH1）
+ * @param[in] cap_id 能力号
+ * @param[in] arg    入参
+ * @param[in] value  写入值
+ * @return int32_t AXK_OK 已入队；AXK_ERROR 参数非法/队列满/未初始化
+ * @note 仅详情页按钮调用；真正的串口调用在 poll 任务上下文执行。
+ */
+int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t arg, int16_t value);
 
 /**
  * @brief Power 板的插入/拔出事件（在 Power DDCP 接收任务里调用，必须非阻塞）
@@ -111,20 +135,21 @@ void axk_ch_ddcp_request_poll_ch(uint8_t ch);
  * @param[in] ch       逻辑通道 0..5（0=CH1）
  * @param[in] inserted 1 = 接入；0 = 拔出
  * @return void
- * @note 拔出：立即把槽位标 EMPTY（N/C）并停掉 tools/call；
+ * @note 拔出：在短锁内整槽清零并标 EMPTY（N/C），停掉 tools/call；
  *       插入：置待探测位，poll 任务随即触发该轮握手（不依赖 tools/call 超时）
  */
 void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
 
 /**
- * @brief generic 兜底：manifest.field_cnt==0 时用 tools[] 前 N 个工具合成展示字段
+ * @brief generic 兜底：取快照里已合成的工具摘要字段
  *
  * @param[in]  ch      逻辑通道 0..5
  * @param[out] out     输出字段（axk_ddcp_manifest_field_t）
  * @param[in]  max     最多输出几条（≤8）
  * @param[out] out_cnt 实际输出条数
  * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法
- * @note label=desc（无则 name）；unit=has_unit?unit:""；cap=tool.cap_id，arg=0，scale=1，summary=true。
+ * @note 合成已在握手时完成并存入槽位快照（label=desc 优先、unit、cap、arg=0、前 2 条 summary）；
+ *       本接口只从安全快照拷贝，不再直接读 s_tp[].tools。
  */
 int32_t axk_ch_ddcp_generic_fields(uint8_t ch, axk_ddcp_manifest_field_t *out, uint8_t max,
                                    uint8_t *out_cnt);

@@ -1,10 +1,10 @@
 /**
  * @file    axk_gcard.h
- * @brief   通用插件卡片（预设模板）预览：6 类卡片骨架 + 6 种状态 + PT1..PT4 示例
+ * @brief   通用插件卡片：第 0 页实时 DDCP slot 固定模板 + 第 1~5 页静态样例预览
  *
  * 设计稿：WorkBuddy `AiPi插件卡片_通用_预览.html`（224×101、圆角 12、2 列 8px 间距）。
- * 数据模型按设计稿：kind = numeric-single / numeric-multi / state / switch / variable，
- * state = normal / warn / fault / offline / pending / init / empty。
+ * 第 0 页按 manifest.card 分派 sensor/switch/binary_sensor/occupancy/generic，详情 ≤8 行；
+ * 按需 poll（summary 可见轮询 / 详情全字段），stale 9000ms 灰显旧值+年龄。
  */
 #ifndef AXK_GCARD_H
 #define AXK_GCARD_H
@@ -32,9 +32,11 @@ void axk_gcard_preview_request(int on);
 void axk_gcard_preview_poll(lv_obj_t *screen);
 
 /**
- * @brief 预览打开时按 slot seq 变化刷新第 0 页（实时 slot 数据）
+ * @brief 实时页 1s 节拍：可见时按需请求 summary 轮询并重算 stale；详情打开时请求全字段
+ *
+ * @param[in] visible 1 = 主屏卡面当前可见；0 = 被 RGB/设置/控制中心等遮挡（不发轮询）
  */
-void axk_gcard_live_poll(void);
+void axk_gcard_live_poll(uint8_t visible);
 
 #ifdef __cplusplus
 }

@@ -44,25 +44,28 @@ extern const lv_font_t axk_set_font_num38;
 #define GC_S_PENDING 4U
 #define GC_S_INIT    5U
 #define GC_S_EMPTY   6U
+#define GC_S_STALE   7U
+#define GC_S_INVALID 8U
 
 #define GC_W 214
 #define GC_H 101
 
-/** @brief 通用卡片视图模型（后续由真实插件数据填充） */
+/** @brief 通用卡片视图模型（字段文本只在 gc_card 调用期间有效，LVGL 标签会复制文本） */
 typedef struct {
     uint8_t kind;
     uint8_t state;
     const char *ch;      /**< CH1..CH6 */
-    const char *name;    /**< 插件名 / 标题 */
+    const char *name;    /**< 标题 / 插件名 */
     const char *value;   /**< 数值型主值 / 状态型状态词 */
     const char *unit;    /**< 主值单位 */
     const char *sl[2];   /**< 次值 label */
     const char *sv[2];   /**< 次值 */
     const char *su[2];   /**< 次值单位 */
     uint8_t sub_cnt;     /**< 0..2 */
-    const char *status;  /**< 左下状态词（正常/告警/故障/离线/待配对） */
+    const char *status;  /**< 左下状态词（正常/告警/过期/无效…） */
     const char *right;   /**< 右下：查看 › / 控制 › / 最后 10:32... */
     int8_t sw;           /**< 开关型：-1 无；0 关；1 开；2 禁用关 */
+    const char *label;   /**< 主 summary 字段 label（静态样例可省略=0） */
 } gc_vm_t;
 
 static lv_obj_t *s_gc_root;
@@ -95,11 +98,33 @@ static lv_obj_t *gc_lab(lv_obj_t *p, const char *t, uint32_t col, const lv_font_
 {
     lv_obj_t *l = lv_label_create(p);
 
-    lv_label_set_text(l, t);
+    lv_label_set_text(l, (t != NULL) ? t : "");
     lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
     lv_obj_set_style_text_font(l, f, 0);
     lv_obj_set_pos(l, x, y);
     return l;
+}
+
+/**
+ * @brief 清除对象树的冒泡标志（详情弹层自己消费输入，不让主页手势穿透）
+ *
+ * @param[in] o 对象根
+ * @return void
+ */
+static void gc_clear_bubble(lv_obj_t *o)
+{
+    uint32_t n;
+    uint32_t i;
+
+    if (o == NULL) {
+        return;
+    }
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    n = lv_obj_get_child_count(o);
+    for (i = 0U; i < n; i++) {
+        gc_clear_bubble(lv_obj_get_child(o, i));
+    }
 }
 
 static const char *gc_status_word(const gc_vm_t *v)
@@ -112,12 +137,14 @@ static const char *gc_status_word(const gc_vm_t *v)
     case GC_S_FAULT: return "故障";
     case GC_S_OFFLINE: return "离线";
     case GC_S_PENDING: return "待配对";
+    case GC_S_STALE: return "过期";
+    case GC_S_INVALID: return "无效";
     default: return "正常";
     }
 }
 
 /* ---------------- 单张卡片 ---------------- */
-static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
+static lv_obj_t *gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
 {
     uint32_t accent = 0x1F8BFFU, border = 0x262B33U, bg = 0x08090BU;
     uint32_t namec = 0xFFFFFFU, valuec = 0xFFFFFFU, statusc = 0x1F8BFFU, chc = 0x9AA2AEU;
@@ -140,9 +167,16 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
         accent = 0x49505BU; border = 0x262B33U; bg = 0x07080AU; namec = 0x98A0ACU; statusc = 0x8A929EU;
     } else if (v->state == GC_S_EMPTY) {
         border = 0x343A43U; bg = 0x030405U; namec = 0x6D7581U; chc = 0x7D8590U;
+    } else if (v->state == GC_S_STALE) {
+        accent = 0x49505BU; border = 0x262B33U; bg = 0x07080AU; namec = 0x9AA2AEU;
+        valuec = 0x8A929EU; statusc = 0x9AA2AEU; unitc = 0x8A929EU; subc = 0x7D8590U;
+    } else if (v->state == GC_S_INVALID) {
+        accent = 0x333A44U; border = 0x252B34U; bg = 0x070809U; namec = 0x8F97A3U;
+        valuec = 0x7A828DU; statusc = 0x8A929EU; unitc = 0x6F7782U; subc = 0x6F7782U;
     }
 
-    c = gc_box(p, x, y, GC_W, GC_H, 12, bg, LV_OPA_COVER, border, (v->state == GC_S_WARN || v->state == GC_S_FAULT) ? 200U : LV_OPA_COVER, 1);
+    c = gc_box(p, x, y, GC_W, GC_H, 12, bg, LV_OPA_COVER, border,
+               (v->state == GC_S_WARN || v->state == GC_S_FAULT) ? 200U : LV_OPA_COVER, 1);
     if (v->state != GC_S_EMPTY) {
         (void)gc_box(c, 0, 7, 5, GC_H - 14, 4, accent, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     }
@@ -153,11 +187,19 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
     if (v->state == GC_S_EMPTY) {
         (void)gc_lab(c, "待接入", 0x8A929EU, &axk_home_font18, 17, 39);
         (void)gc_lab(c, "---", 0x6C7480U, &axk_set_font_small13, 17, 79);
-        return;
+        return c;
     }
 
     if ((v->kind == GC_K_NUM1) || (v->kind == GC_K_MULTI) || (v->kind == GC_K_VAR)) {
-        if (v->kind == GC_K_NUM1) {
+        if ((v->label != NULL) && (v->label[0] != '\0')) {
+            (void)gc_lab(c, v->label, subc, &axk_set_font_small13, 17, 22);
+            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, 34);
+            {
+                lv_obj_t *u = gc_lab(c, v->unit, unitc, &axk_set_font_body14, 0, 0);
+
+                lv_obj_align_to(u, o, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -3);
+            }
+        } else if (v->kind == GC_K_NUM1) {
             o = gc_lab(c, v->value, valuec, &axk_home_value50, 0, 0);
             lv_obj_align(o, LV_ALIGN_CENTER, -8, 6);
             {
@@ -166,42 +208,48 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
                 lv_obj_align_to(u, o, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -1);
             }
         } else {
-            o = gc_lab(c, v->value, valuec, ((v->kind == GC_K_MULTI) ? &axk_set_font_num38 : &axk_set_font_num38), 17, 27);
+            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, 27);
             {
                 lv_obj_t *u = gc_lab(c, v->unit, unitc, &axk_set_font_body14, 0, 0);
 
                 lv_obj_align_to(u, o, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -3);
             }
-            if ((v->sub_cnt > 0U) && (v->sl[0] != NULL)) {
-                char b[64];
+        }
+        if ((v->sub_cnt > 0U) && (v->sl[0] != NULL)) {
+            char b[64];
 
-                (void)snprintf(b, sizeof(b), "%s %s%s", v->sl[0], v->sv[0],
-                               ((v->su[0] != NULL) && (v->su[0][0] != '\0')) ? " " : "");
-                if ((v->su[0] != NULL) && (v->su[0][0] != '\0')) {
-                    size_t l = strlen(b);
-                    (void)snprintf(b + l, sizeof(b) - l, "%s", v->su[0]);
-                }
-                o = gc_lab(c, b, subc, &axk_set_font_small13, 0, (v->sub_cnt >= 2U) ? 63 : 79);
-                lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, (v->sub_cnt >= 2U) ? 63 : 79);
-            }
-            if ((v->sub_cnt >= 2U) && (v->sl[1] != NULL)) {
-                char b[64];
+            (void)snprintf(b, sizeof(b), "%s %s%s", v->sl[0],
+                           (v->sv[0] != NULL) ? v->sv[0] : "--",
+                           ((v->su[0] != NULL) && (v->su[0][0] != '\0')) ? " " : "");
+            if ((v->su[0] != NULL) && (v->su[0][0] != '\0')) {
+                size_t l = strlen(b);
 
-                (void)snprintf(b, sizeof(b), "%s %s%s", v->sl[1], v->sv[1],
-                               ((v->su[1] != NULL) && (v->su[1][0] != '\0')) ? " " : "");
-                if ((v->su[1] != NULL) && (v->su[1][0] != '\0')) {
-                    size_t l = strlen(b);
-                    (void)snprintf(b + l, sizeof(b) - l, "%s", v->su[1]);
-                }
-                o = gc_lab(c, b, subc, &axk_set_font_small13, 0, 79);
-                lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 79);
+                (void)snprintf(b + l, sizeof(b) - l, "%s", v->su[0]);
             }
+            o = gc_lab(c, b, subc, &axk_set_font_small13, 0,
+                       (v->sub_cnt >= 2U) ? 63 : 79);
+            lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, (v->sub_cnt >= 2U) ? 63 : 79);
+        }
+        if ((v->sub_cnt >= 2U) && (v->sl[1] != NULL)) {
+            char b[64];
+
+            (void)snprintf(b, sizeof(b), "%s %s%s", v->sl[1],
+                           (v->sv[1] != NULL) ? v->sv[1] : "--",
+                           ((v->su[1] != NULL) && (v->su[1][0] != '\0')) ? " " : "");
+            if ((v->su[1] != NULL) && (v->su[1][0] != '\0')) {
+                size_t l = strlen(b);
+
+                (void)snprintf(b + l, sizeof(b) - l, "%s", v->su[1]);
+            }
+            o = gc_lab(c, b, subc, &axk_set_font_small13, 0, 79);
+            lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 79);
         }
     } else {
-        /* state / switch：30px 状态词 + 可选 11.5px 副说明（用 value 当状态词，sub label0 当副说明） */
+        /* state / switch：30px 状态词 + 可选小字说明 */
         uint32_t stc = (v->state == GC_S_WARN) ? 0xFFB020U
                         : ((v->state == GC_S_FAULT) ? 0xFF5F61U
-                                                    : ((v->state == GC_S_OFFLINE) ? 0x6D7580U : 0xFFFFFFU));
+                                                    : ((v->state == GC_S_OFFLINE || v->state == GC_S_STALE ||
+                                                        v->state == GC_S_INVALID) ? 0x8A929EU : 0xFFFFFFU));
 
         o = gc_lab(c, v->value, stc, &axk_set_font_bold25, 0, 0);
         lv_obj_align(o, LV_ALIGN_TOP_MID, 0, 24);
@@ -212,15 +260,17 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
     }
 
     /* 左下状态：圆点 + 状态词 */
-    if (v->state == GC_S_OFFLINE || v->state == GC_S_INIT) {
+    if (v->state == GC_S_OFFLINE || v->state == GC_S_INIT || v->state == GC_S_STALE ||
+        v->state == GC_S_INVALID) {
         (void)gc_box(c, 17, 87, 8, 8, 4, 0, LV_OPA_TRANSP, statusc, LV_OPA_COVER, 1);
     } else {
         (void)gc_box(c, 17, 87, 8, 8, 4, statusc, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     }
     lv_obj_t *stl = gc_lab(c, gc_status_word(v), statusc, &axk_set_font_small13, 29, 80);
+    (void)stl;
 
-    if (v->kind == GC_K_SWITCH) {
-        /* 54x30 开关 → 设备 460 版用 44x26 */
+    if ((v->kind == GC_K_SWITCH) && (v->sw >= 0) && (v->state == GC_S_NORMAL)) {
+        /* 54x30 开关 → 设备 460 版用 44x26；仅正常态显示当前开关位置 */
         uint8_t on = (v->sw == 1) ? 1U : 0U;
         lv_obj_t *sw = gc_box(c, GC_W - 11 - 44, GC_H - 9 - 26, 44, 26, 13, on ? 0x1F8BFFU : 0x252B33U,
                               LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -234,13 +284,9 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
                                     ? ((v->state == GC_S_WARN) ? 0xFFB020U : ((v->state == GC_S_FAULT) ? 0xFF5F61U : 0x5AA9FFU))
                                     : 0x6F7782U,
                    &axk_set_font_small13, 0, 80);
-        if (v->kind == GC_K_VAR) {
-            /* has-sub 卡：.r3 左对齐（状态 + 8px 间距后的操作文字），右下留给次值 */
-            lv_obj_align_to(o, stl, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-        } else {
-            lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 80);
-        }
+        lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 80);
     }
+    return c;
 }
 
 /* ---------------- 样例数据（来自设计稿） ---------------- */
@@ -322,10 +368,91 @@ static uint8_t s_gc_page;
 
 /* ---------------- 实时页：真实 slot 快照（manifest + value + ts） ---------------- */
 #define GC_STALE_MS 9000U
-static uint32_t s_gc_live_sig;
+#define GC_NO_DETAIL 0xFFU
 
-static void gc_live_fmt(const axk_ddcp_manifest_field_t *f, int16_t raw, char *out, size_t n)
+/** @brief 单个字段格式化后的展示值 */
+typedef struct {
+    char text[24];
+    char unit[24];
+    uint32_t age_s;
+    uint8_t valid;
+    uint8_t stale;
+} gc_fv_t;
+
+static lv_obj_t *s_gc_home;
+static lv_obj_t *s_gc_detail;
+static uint8_t s_gc_detail_ch = GC_NO_DETAIL;
+
+static void gc_live_card_cb(lv_event_t *e);
+static void gc_detail_open(uint8_t ch);
+static void gc_detail_render(void);
+static void gc_detail_close(void);
+
+/**
+ * @brief 字段展示名：name 优先，空则用 key
+ *
+ * @param[in] f manifest 字段，不可为空
+ * @return const char* 展示名（始终非空）
+ */
+static const char *gc_field_name(const axk_ddcp_manifest_field_t *f)
 {
+    return (f->name[0] != '\0') ? f->name : f->key;
+}
+
+/**
+ * @brief 字段是否默认上卡面（has_summary=0 时默认 true）
+ *
+ * @param[in] f manifest 字段，不可为空
+ * @return uint8_t 1=上卡面；0=只进详情
+ */
+static uint8_t gc_field_is_summary(const axk_ddcp_manifest_field_t *f)
+{
+    return (((f->has_summary != 0U) ? f->summary : 1U) != 0U) ? 1U : 0U;
+}
+
+/**
+ * @brief 从 manifest 选最多 2 个卡面字段：summary 前 2 个；一个 summary 都没有时回退前 2 个字段
+ *
+ * @param[in]  m   manifest，不可为空
+ * @param[out] out 两个字段下标
+ * @return uint8_t 实际选中个数 0..2
+ */
+static uint8_t gc_pick_summary(const axk_ddcp_manifest_t *m, uint8_t out[2])
+{
+    uint8_t n = 0U;
+    uint32_t i;
+
+    for (i = 0U; (i < m->field_cnt) && (i < AXK_DDCP_MANIFEST_FIELDS_MAX); i++) {
+        if (gc_field_is_summary(&m->fields[i]) != 0U) {
+            if (n < 2U) {
+                out[n] = (uint8_t)i;
+            }
+            n++;
+        }
+    }
+    if (n == 0U) {
+        n = (m->field_cnt > 2U) ? 2U : (uint8_t)m->field_cnt;
+        for (i = 0U; i < n; i++) {
+            out[i] = (uint8_t)i;
+        }
+    }
+    return (n > 2U) ? 2U : n;
+}
+
+/**
+ * @brief 按 manifest 的 scale/precision 语义格式化 raw（枚举优先映射 options）
+ *
+ * @param[in]  f   manifest 字段，不可为空
+ * @param[in]  raw 原始 int16
+ * @param[out] out 输出文本
+ * @param[in]  n   缓冲大小
+ * @return void
+ */
+static void gc_fmt_raw(const axk_ddcp_manifest_field_t *f, int16_t raw, char *out, size_t n)
+{
+    double scale = 1.0;
+    int precision;
+
     if (f->options_count > 0U) {
         if ((raw >= 0) && (raw < (int16_t)f->options_count)) {
             (void)snprintf(out, n, "%s", f->options[raw]);
@@ -334,164 +461,497 @@ static void gc_live_fmt(const axk_ddcp_manifest_field_t *f, int16_t raw, char *o
         }
         return;
     }
-    if (f->scale[0] == '\0') {
-        (void)snprintf(out, n, "%d", (int)raw);
+    if (f->scale[0] != '\0') {
+        scale = strtod(f->scale, NULL);
+        if (scale == 0.0) {
+            scale = 1.0;
+        }
+    }
+    precision = (f->has_precision != 0U) ? (int)f->precision : ((scale != 1.0) ? 1 : 0);
+    if (precision > 6) {
+        precision = 6;
+    }
+    (void)snprintf(out, n, "%.*f", precision, (double)raw * scale);
+}
+
+/**
+ * @brief 读一个字段的展示值：valid=0 → "--" 不带单位；valid 且超 9000ms → stale 保留旧值与年龄
+ *
+ * @param[in]  sl  槽位快照，不可为空
+ * @param[in]  fi  字段下标
+ * @param[in]  now 当前单调毫秒
+ * @param[out] out 展示值，不可为空
+ * @return void
+ */
+static void gc_field_read(const axk_ch_slot_t *sl, uint32_t fi, uint32_t now, gc_fv_t *out)
+{
+    const axk_ddcp_manifest_field_t *f;
+
+    (void)memset(out, 0, sizeof(*out));
+    if ((sl == NULL) || (fi >= sl->manifest.field_cnt) || (fi >= AXK_DDCP_MANIFEST_FIELDS_MAX)) {
+        (void)snprintf(out->text, sizeof(out->text), "--");
         return;
     }
-    {
-        double v = (double)raw * strtod(f->scale, NULL);
-        int prec = (f->has_precision != 0U) ? (int)f->precision : 1;
-
-        if (prec <= 0) {
-            (void)snprintf(out, n, "%.0f", v);
-        } else if (prec == 1) {
-            (void)snprintf(out, n, "%.1f", v);
-        } else if (prec == 2) {
-            (void)snprintf(out, n, "%.2f", v);
-        } else {
-            (void)snprintf(out, n, "%.3f", v);
-        }
+    f = &sl->manifest.fields[fi];
+    out->valid = (uint8_t)((sl->value_valid >> fi) & 1U);
+    if (out->valid == 0U) {
+        (void)snprintf(out->text, sizeof(out->text), "--");
+        return;
+    }
+    gc_fmt_raw(f, sl->value[fi], out->text, sizeof(out->text));
+    (void)snprintf(out->unit, sizeof(out->unit), "%s", f->unit_of_measurement);
+    if ((sl->value_ts_ms[fi] != 0U) && (now > sl->value_ts_ms[fi]) &&
+        ((now - sl->value_ts_ms[fi]) > GC_STALE_MS)) {
+        out->stale = 1U;
+        out->age_s = (now - sl->value_ts_ms[fi]) / 1000U;
     }
 }
 
-static uint32_t gc_live_signature(void)
+/**
+ * @brief 是否为需要开关/写值交互的模板
+ *
+ * @param[in] card manifest.card，可为空
+ * @return uint8_t 1=switch/actuator；0=否
+ */
+static uint8_t gc_is_switch_card(const char *card)
 {
-    uint32_t h = 0U;
-    uint8_t ch;
-
-    for (ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
-        const axk_ch_slot_t *sl = axk_ch_ddcp_slot(ch);
-
-        h = h * 33U + ((sl != NULL) ? (uint32_t)sl->seq : 0U);
-        h = h * 33U + ((sl != NULL) ? (uint32_t)sl->state : 0U);
-    }
-    return h;
+    return ((card != NULL) && ((strcmp(card, "switch") == 0) || (strcmp(card, "actuator") == 0))) ? 1U : 0U;
 }
 
+/**
+ * @brief 是否二态/枚举状态模板
+ *
+ * @param[in] card manifest.card，可为空
+ * @return uint8_t 1=binary_sensor/occupancy；0=否
+ */
+static uint8_t gc_is_state_card(const char *card)
+{
+    return ((card != NULL) && ((strcmp(card, "binary_sensor") == 0) || (strcmp(card, "occupancy") == 0))) ? 1U : 0U;
+}
+
+/**
+ * @brief 主 summary 字段下标（无 summary 时回退第 0 个字段）
+ *
+ * @param[in] m manifest，不可为空
+ * @return int32_t 字段下标；无字段返回 -1
+ */
+static int32_t gc_main_field(const axk_ddcp_manifest_t *m)
+{
+    uint8_t tmp[2];
+    uint8_t n;
+
+    if (m->field_cnt == 0U) {
+        return -1;
+    }
+    n = gc_pick_summary(m, tmp);
+    return (n > 0U) ? (int32_t)tmp[0] : -1;
+}
+
+/**
+ * @brief 按最新快照重建第 0 页（实时页）；card/摘要/状态/fault 都从这里出
+ */
 static void gc_live_page_show(void)
 {
-    uint8_t ch;
     static const char *const chn[6] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6"};
+    uint8_t ch;
 
+    if (s_gc_content == NULL) {
+        return;
+    }
     lv_obj_clean(s_gc_content);
     for (ch = 0U; ch < 6U; ch++) {
-        const axk_ch_slot_t *sl = axk_ch_ddcp_slot(ch);
+        axk_ch_slot_t sl;
         gc_vm_t v;
+        gc_fv_t fv0;
+        gc_fv_t fv1;
+        char statusbuf[32];
+        uint8_t disp[2] = {0U, 0U};
+        uint8_t disp_cnt = 0U;
+        uint8_t have = 0U;
+        uint8_t is_sw = 0U;
+        uint8_t is_state = 0U;
+        uint8_t any_invalid = 0U;
+        uint8_t any_stale = 0U;
+        uint32_t max_age = 0U;
         uint32_t now = axk_board_time_ms();
-        uint8_t ready = ((sl != NULL) && (sl->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
-        axk_ddcp_manifest_field_t gen[8];
-        const axk_ddcp_manifest_field_t *fl = NULL;
-        uint8_t fcnt = 0U;
-        uint32_t sf[2] = {0U, 0U};
-        uint32_t sfc = 0U;
-        uint32_t j;
+        lv_obj_t *card;
 
         (void)memset(&v, 0, sizeof(v));
-        v.kind = GC_K_NUM1; v.state = GC_S_EMPTY; v.ch = chn[ch]; v.name = "空槽位"; v.sw = -1;
+        (void)memset(&sl, 0, sizeof(sl));
+        (void)memset(&fv0, 0, sizeof(fv0));
+        (void)memset(&fv1, 0, sizeof(fv1));
 
-        if (ready != 0U) {
-            if (sl->manifest.field_cnt > 0U) {
-                fl = sl->manifest.fields; fcnt = (uint8_t)sl->manifest.field_cnt;
-            } else {
-                uint8_t gc_n = 0U;
+        v.kind = GC_K_NUM1;
+        v.state = GC_S_EMPTY;
+        v.ch = chn[ch];
+        v.name = "空槽位";
+        v.sw = -1;
+        v.value = "";
+        v.unit = "";
+        v.label = NULL;
 
-                if (axk_ch_ddcp_generic_fields(ch, gen, 8U, &gc_n) == AXK_OK) {
-                    fl = gen; fcnt = gc_n;
-                }
-            }
-            v.name = (sl->manifest.title[0] != '\0') ? sl->manifest.title
-                       : ((sl->name[0] != '\0') ? sl->name : "?");
-            v.state = GC_S_NORMAL;
-            for (j = 0U; j < fcnt; j++) {
-                const axk_ddcp_manifest_field_t *f = &fl[j];
+        have = (axk_ch_ddcp_slot_copy(ch, &sl) == AXK_OK) ? 1U : 0U;
+        if ((have != 0U) && (sl.state == AXK_CH_DDCP_SLOT_READY)) {
+            const axk_ddcp_manifest_t *m = &sl.manifest;
 
-                if (((f->has_summary != 0U) ? f->summary : 1U) != 0U) {
-                    if (sfc < 2U) sf[sfc] = j;
-                    sfc++;
-                }
-            }
-            if (fcnt == 0U) {
+            v.name = (m->title[0] != '\0') ? m->title : ((sl.name[0] != '\0') ? sl.name : "?");
+            if (m->field_cnt == 0U) {
+                v.kind = GC_K_NUM1;
                 v.state = GC_S_OFFLINE;
+                v.value = "--";
+                v.unit = "";
+                v.status = "离线";
+                v.right = NULL;
             } else {
-                char b[24];
-                uint32_t i0 = (sfc > 0U) ? sf[0] : 0U;
-                uint8_t ok0 = (((sl->value_valid >> i0) & 1U) != 0U) ? 1U : 0U;
-
-                if (ok0 != 0U) {
-                    gc_live_fmt(&fl[i0], sl->value[i0], b, sizeof(b));
-                    if ((sl->value_ts_ms[i0] != 0U) && ((now - sl->value_ts_ms[i0]) > GC_STALE_MS)) {
-                        ok0 = 0U;
+                disp_cnt = gc_pick_summary(m, disp);
+                gc_field_read(&sl, disp[0], now, &fv0);
+                if (disp_cnt > 1U) {
+                    gc_field_read(&sl, disp[1], now, &fv1);
+                }
+                is_sw = gc_is_switch_card(m->card);
+                is_state = gc_is_state_card(m->card);
+                any_invalid = (fv0.valid == 0U) ? 1U : 0U;
+                any_stale = fv0.stale;
+                max_age = fv0.age_s;
+                if (disp_cnt > 1U) {
+                    if (fv1.valid == 0U) {
+                        any_invalid = 1U;
+                    }
+                    if (fv1.stale != 0U) {
+                        any_stale = 1U;
+                        if (fv1.age_s > max_age) {
+                            max_age = fv1.age_s;
+                        }
                     }
                 }
-                v.value = ok0 ? "" : "--"; /* placeholder, set below via static bufs */
-                {
-                    static char pv[6][24], u0[6][24];
-                    static char sl_ [6][2][32];
-                    static char svb[6][2][24], sub[6][2][24];
-                    uint32_t k;
+                if (any_stale != 0U) {
+                    v.state = GC_S_STALE;
+                    (void)snprintf(statusbuf, sizeof(statusbuf), "过期 %us", (unsigned)max_age);
+                } else if (any_invalid != 0U) {
+                    v.state = GC_S_INVALID;
+                    (void)snprintf(statusbuf, sizeof(statusbuf), "无效");
+                } else {
+                    v.state = GC_S_NORMAL;
+                    (void)snprintf(statusbuf, sizeof(statusbuf), "正常");
+                }
+                v.status = statusbuf;
 
-                    if (ok0 != 0U) {
-                        gc_live_fmt(&fl[i0], sl->value[i0], pv[ch], sizeof(pv[ch]));
-                    } else {
-                        snprintf(pv[ch], sizeof(pv[ch]), "--");
-                    }
-                    v.value = pv[ch];
-                    v.unit = fl[i0].unit_of_measurement;
-                    for (k = 0U; (k < 2U) && ((1U + k) < sfc); k++) {
-                        uint32_t ix = sf[1U + k];
-                        uint8_t okk = (((sl->value_valid >> ix) & 1U) != 0U) ? 1U : 0U;
+                if (is_sw != 0U) {
+                    char vtxt[24];
 
-                        if (okk != 0U) {
-                            if ((sl->value_ts_ms[ix] != 0U) &&
-                                ((now - sl->value_ts_ms[ix]) > GC_STALE_MS)) {
-                                okk = 0U;
-                            }
-                        }
-                        (void)snprintf(sl_[ch][k], sizeof(sl_[ch][k]), "%s",
-                                       (fl[ix].name[0] != '\0') ? fl[ix].name : fl[ix].key);
-                        if (okk != 0U) {
-                            gc_live_fmt(&fl[ix], sl->value[ix], svb[ch][k], sizeof(svb[ch][k]));
-                        } else {
-                            (void)snprintf(svb[ch][k], sizeof(svb[ch][k]), "--");
-                        }
-                        (void)snprintf(sub[ch][k], sizeof(sub[ch][k]), "%s",
-                                       fl[ix].unit_of_measurement);
-                        v.sl[k] = sl_[ch][k]; v.sv[k] = svb[ch][k]; v.su[k] = sub[ch][k];
-                        v.sub_cnt = (uint8_t)(k + 1U);
-                    }
-                    /* card 分派 */
-                    if (strcmp(sl->manifest.card, "switch") == 0) {
-                        v.kind = GC_K_SWITCH;
-                        v.value = (ok0 && (sl->value[i0] != 0)) ? "已开启" : "已关闭";
-                        v.sw = (ok0 && (sl->value[i0] != 0)) ? 1 : 0;
-                        v.sub_cnt = 0U;
-                    } else if (strcmp(sl->manifest.card, "binary_sensor") == 0 ||
-                               strcmp(sl->manifest.card, "occupancy") == 0) {
-                        v.kind = GC_K_STATE;
-                    } else if (sfc >= 2U) {
-                        v.kind = GC_K_MULTI;
+                    v.kind = GC_K_SWITCH;
+                    if (fv0.valid == 0U) {
+                        (void)snprintf(vtxt, sizeof(vtxt), "--");
+                        v.sw = -1;
+                    } else if (fv0.stale != 0U) {
+                        (void)snprintf(vtxt, sizeof(vtxt), "%s", fv0.text);
+                        v.sw = -1;
+                    } else if (m->fields[disp[0]].options_count > 0U) {
+                        (void)snprintf(vtxt, sizeof(vtxt), "%s", fv0.text);
+                        v.sw = (sl.value[disp[0]] != 0) ? 1 : 0;
                     } else {
-                        v.kind = GC_K_NUM1;
+                        (void)snprintf(vtxt, sizeof(vtxt), "%s", (sl.value[disp[0]] != 0) ? "已开启" : "已关闭");
+                        v.sw = (sl.value[disp[0]] != 0) ? 1 : 0;
                     }
-                    v.status = "正常";
-                    (void)u0; (void)b;
+                    v.value = vtxt;
+                    v.unit = "";
+                    v.sub_cnt = 0U;
+                    v.right = (v.sw < 0) ? "查看 ›" : NULL;
+                } else if (is_state != 0U) {
+                    v.kind = GC_K_STATE;
+                    v.value = fv0.text;
+                    v.unit = "";
+                    v.sub_cnt = 0U;
+                    v.right = "查看 ›";
+                } else {
+                    v.kind = (disp_cnt > 1U) ? GC_K_MULTI : GC_K_NUM1;
+                    v.label = gc_field_name(&m->fields[disp[0]]);
+                    v.value = fv0.text;
+                    v.unit = fv0.unit;
+                    if (disp_cnt > 1U) {
+                        v.sub_cnt = 1U;
+                        v.sl[0] = gc_field_name(&m->fields[disp[1]]);
+                        v.sv[0] = fv1.text;
+                        v.su[0] = fv1.unit;
+                        v.right = NULL;
+                    } else {
+                        v.right = "查看 ›";
+                    }
                 }
             }
-        } else if ((sl != NULL) && (sl->state == AXK_CH_DDCP_SLOT_FAULT)) {
-            v.kind = GC_K_STATE; v.state = GC_S_FAULT; v.name = "插件"; v.value = "故障";
-            v.status = "故障"; v.right = "查看 ›";
+        } else if ((have != 0U) && (sl.state == AXK_CH_DDCP_SLOT_FAULT)) {
+            v.kind = GC_K_STATE;
+            v.state = GC_S_FAULT;
+            v.name = "插件";
+            v.value = "故障";
+            v.status = "故障";
+            v.right = "查看 ›";
         }
-        gc_card(s_gc_content, 12 + (int32_t)(ch % 2U) * (GC_W + 8), (int32_t)(ch / 2U) * (GC_H + 8), &v);
+
+        card = gc_card(s_gc_content, 12 + (int32_t)(ch % 2U) * (GC_W + 8),
+                       (int32_t)(ch / 2U) * (GC_H + 8), &v);
+        if ((v.state == GC_S_NORMAL || v.state == GC_S_STALE || v.state == GC_S_INVALID ||
+             v.state == GC_S_OFFLINE) && (card != NULL)) {
+            /* 只有 READY 的卡才有详情入口；user_data 用 ch+1 避免 CH1 传 NULL */
+            lv_obj_add_event_cb(card, gc_live_card_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)(ch + 1U));
+        }
     }
-    s_gc_live_sig = gc_live_signature();
-    AXK_LOGI("[ui] gcard live page");
 }
 
-void axk_gcard_live_poll(void)
+/**
+ * @brief 详情弹层里的按钮：固定样式 + 点击回调
+ *
+ * @param[in] p    父面板
+ * @param[in] x    横坐标
+ * @param[in] y    纵坐标
+ * @param[in] w    宽度
+ * @param[in] text 按钮文案
+ * @param[in] cb   点击回调
+ * @return lv_obj_t* 按钮对象
+ */
+static lv_obj_t *gc_detail_button(lv_obj_t *p, int32_t x, int32_t y, int32_t w, const char *text,
+                                  lv_event_cb_t cb)
 {
-    if ((s_gc_root != NULL) && (s_gc_page == 0U) && (s_gc_live_sig != gc_live_signature())) {
-        gc_live_page_show();
+    lv_obj_t *b = gc_box(p, x, y, w, 34, 8, 0x141A22U, LV_OPA_COVER, 0x2A3340U, LV_OPA_COVER, 1);
+    lv_obj_t *l;
+
+    if (cb != NULL) {
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     }
+    l = gc_lab(b, text, 0xE3E7ECU, &axk_home_font16, 0, 0);
+    lv_obj_center(l);
+    return b;
+}
+
+/**
+ * @brief 关闭详情弹层并恢复实时卡面
+ */
+static void gc_detail_close(void)
+{
+    if (s_gc_detail != NULL) {
+        lv_obj_delete(s_gc_detail);
+        s_gc_detail = NULL;
+    }
+    if (s_gc_detail_ch != GC_NO_DETAIL) {
+        s_gc_detail_ch = GC_NO_DETAIL;
+        if ((s_gc_root != NULL) && (s_gc_page == 0U)) {
+            gc_live_page_show();
+        }
+    }
+}
+
+/**
+ * @brief 详情弹层遮罩点击：点空白关闭
+ *
+ * @param[in] e LVGL 事件
+ * @return void
+ */
+static void gc_detail_close_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        gc_detail_close();
+    }
+}
+
+/**
+ * @brief 详情弹层开关按钮：非阻塞把写值请求交给 DDC poll 任务
+ *
+ * @param[in] e LVGL 事件
+ * @return void
+ */
+static void gc_detail_toggle_cb(lv_event_t *e)
+{
+    axk_ch_slot_t sl;
+    int32_t fi;
+    int16_t next;
+    int32_t rc;
+
+    (void)e;
+    if ((s_gc_detail_ch >= AXK_CH_DDCP_NUM) ||
+        (axk_ch_ddcp_slot_copy(s_gc_detail_ch, &sl) != AXK_OK) ||
+        (sl.state != AXK_CH_DDCP_SLOT_READY)) {
+        return;
+    }
+    fi = gc_main_field(&sl.manifest);
+    if (fi < 0) {
+        return;
+    }
+    next = ((sl.value[fi] != 0) && (((sl.value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 0 : 1;
+    rc = axk_ch_ddcp_request_actuator(s_gc_detail_ch, sl.manifest.fields[fi].cap,
+                                      sl.manifest.fields[fi].arg, next);
+    AXK_LOGI("[ui] gcard detail CH%u toggle cap=%u arg=%d -> %d rc=%d",
+             (unsigned)(s_gc_detail_ch + 1U), (unsigned)sl.manifest.fields[fi].cap,
+             (int)sl.manifest.fields[fi].arg, (int)next, (int)rc);
+    axk_ch_ddcp_request_poll_all_ch(s_gc_detail_ch);
+}
+
+/**
+ * @brief 用当前快照重建详情弹层内容（按 manifest 顺序 ≤8 行，非 summary 也要请求值）
+ */
+static void gc_detail_render(void)
+{
+    axk_ch_slot_t sl;
+    lv_obj_t *panel;
+    lv_obj_t *lbl;
+    char title[64];
+    char valbuf[64];
+    const char *title_text;
+    uint32_t now;
+    uint32_t y = 48U;
+    uint32_t fi;
+    uint32_t shown = 0U;
+
+    if ((s_gc_detail == NULL) || (s_gc_detail_ch >= AXK_CH_DDCP_NUM)) {
+        return;
+    }
+    if (axk_ch_ddcp_slot_copy(s_gc_detail_ch, &sl) != AXK_OK) {
+        return;
+    }
+    lv_obj_clean(s_gc_detail);
+    panel = gc_box(s_gc_detail, 16, 40, 428, 388, 16, 0x0A0B0DU, LV_OPA_COVER,
+                   0x2C323BU, LV_OPA_COVER, 1);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+
+    if (sl.state == AXK_CH_DDCP_SLOT_READY) {
+        title_text = (sl.manifest.title[0] != '\0') ? sl.manifest.title
+                     : ((sl.name[0] != '\0') ? sl.name : "插件");
+    } else if (sl.state == AXK_CH_DDCP_SLOT_FAULT) {
+        title_text = "故障";
+    } else {
+        title_text = "N/C";
+    }
+    (void)snprintf(title, sizeof(title), "CH%u · %s", (unsigned)(s_gc_detail_ch + 1U), title_text);
+    (void)gc_lab(panel, title, 0xFFFFFFU, &axk_home_font18, 16, 12);
+    if ((sl.state == AXK_CH_DDCP_SLOT_READY) && (sl.name[0] != '\0')) {
+        (void)gc_lab(panel, sl.name, 0x7D8590U, &axk_set_font_small13, 0, 16);
+        lbl = lv_obj_get_child(panel, lv_obj_get_child_count(panel) - 1U);
+        lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, -16, 16);
+    }
+    (void)gc_box(panel, 16, 40, 396, 1, 0, 0x1C2026U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+
+    now = axk_board_time_ms();
+    if (sl.state == AXK_CH_DDCP_SLOT_READY) {
+        for (fi = 0U; (fi < sl.manifest.field_cnt) && (fi < AXK_DDCP_MANIFEST_FIELDS_MAX); fi++) {
+            const axk_ddcp_manifest_field_t *f = &sl.manifest.fields[fi];
+            gc_fv_t fv;
+            uint32_t col;
+
+            gc_field_read(&sl, fi, now, &fv);
+            if (fv.valid == 0U) {
+                (void)snprintf(valbuf, sizeof(valbuf), "--");
+            } else if (fv.unit[0] != '\0') {
+                (void)snprintf(valbuf, sizeof(valbuf), "%s %s", fv.text, fv.unit);
+            } else {
+                (void)snprintf(valbuf, sizeof(valbuf), "%s", fv.text);
+            }
+            col = (fv.valid == 0U) ? 0x7A828DU : ((fv.stale != 0U) ? 0x8A929EU : 0xE3E7ECU);
+            (void)gc_lab(panel, gc_field_name(f), col, &axk_set_font_body14, 16, (int32_t)y);
+            lbl = gc_lab(panel, valbuf, col, &axk_set_font_body14, 0, (int32_t)y);
+            lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, -16, (int32_t)y);
+            y += 24U;
+            shown++;
+            if (y > 262U) {
+                break;       /* 面板底部留给按钮；manifest 上限 8 行，正常不会触发 */
+            }
+        }
+    }
+    if (shown == 0U) {
+        (void)gc_lab(panel, "无可显示字段", 0x8A929EU, &axk_home_font16, 16, 68);
+    }
+
+    (void)gc_detail_button(panel, 16, 342, 142, "关闭", gc_detail_close_cb);
+    if ((sl.state == AXK_CH_DDCP_SLOT_READY) && (gc_is_switch_card(sl.manifest.card) != 0U)) {
+        (void)gc_detail_button(panel, 266, 342, 146, "切换", gc_detail_toggle_cb);
+    }
+    /* 详情自己消费输入：清除整棵子树的冒泡标志，避免穿透到主页手势 */
+    gc_clear_bubble(s_gc_detail);
+    lv_obj_add_flag(s_gc_detail, LV_OBJ_FLAG_CLICKABLE);
+}
+
+/**
+ * @brief 点击实时卡：打开该通道详情弹层
+ *
+ * @param[in] e LVGL 事件（user_data = ch+1）
+ * @return void
+ */
+static void gc_live_card_cb(lv_event_t *e)
+{
+    uintptr_t id;
+
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    id = (uintptr_t)lv_event_get_user_data(e);
+    if ((id >= 1U) && (id <= AXK_CH_DDCP_NUM)) {
+        gc_detail_open((uint8_t)(id - 1U));
+    }
+}
+
+/**
+ * @brief 打开某通道详情弹层：全屏遮罩 + ≤8 行字段 + 开关/关闭按钮
+ *
+ * @param[in] ch 逻辑通道 0..5
+ * @return void
+ */
+static void gc_detail_open(uint8_t ch)
+{
+    lv_obj_t *mask;
+
+    if ((s_gc_detail != NULL) || (s_gc_home == NULL) || (ch >= AXK_CH_DDCP_NUM)) {
+        return;
+    }
+    mask = lv_obj_create(s_gc_home);
+    lv_obj_remove_flag(mask, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(mask, 0, 0);
+    lv_obj_set_size(mask, 460, 460);
+    lv_obj_set_style_bg_color(mask, lv_color_hex(0x000000U), 0);
+    lv_obj_set_style_bg_opa(mask, 170, 0);
+    lv_obj_set_style_border_width(mask, 0, 0);
+    lv_obj_set_style_radius(mask, 0, 0);
+    lv_obj_set_style_pad_all(mask, 0, 0);
+    lv_obj_set_style_shadow_width(mask, 0, 0);
+    lv_obj_remove_flag(mask, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_remove_flag(mask, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(mask, gc_detail_close_cb, LV_EVENT_CLICKED, NULL);
+    s_gc_detail = mask;
+    s_gc_detail_ch = ch;
+    lv_obj_move_foreground(mask);
+    gc_detail_render();
+    axk_ch_ddcp_request_poll_all_ch(ch);
+    AXK_LOGI("[ui] gcard detail CH%u open", (unsigned)(ch + 1U));
+}
+
+/**
+ * @brief 实时页 1s 节拍：可见时按需请求 summary 轮询并重算 stale；详情打开时请求全字段
+ *
+ * @param[in] visible 1 = 主屏卡面当前可见；0 = 被 RGB/设置/控制中心等遮挡（不发轮询）
+ * @return void
+ */
+void axk_gcard_live_poll(uint8_t visible)
+{
+    uint8_t ch;
+
+    if ((s_gc_root == NULL) || (visible == 0U)) {
+        return;
+    }
+    if (s_gc_detail != NULL) {
+        axk_ch_ddcp_request_poll_all_ch(s_gc_detail_ch);
+        gc_detail_render();
+        return;
+    }
+    if (s_gc_page != 0U) {
+        return;      /* 静态样例页不轮询 DDCP */
+    }
+    for (ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        axk_ch_slot_t sl;
+
+        if ((axk_ch_ddcp_slot_copy(ch, &sl) == AXK_OK) && (sl.state == AXK_CH_DDCP_SLOT_READY)) {
+            axk_ch_ddcp_request_poll_ch(ch);
+        }
+    }
+    /* 每秒都重算一次：stale（>9000ms）必须在无 seq 变化时也能出现 */
+    gc_live_page_show();
 }
 
 static void gc_page_show(uint8_t pg)
@@ -527,20 +987,6 @@ static void gc_page_show(uint8_t pg)
     AXK_LOGI("[ui] gcard preview page %u", (unsigned)(pg + 3U));
 }
 
-static void gc_nav_cb(lv_event_t *e)
-{
-    intptr_t d = (intptr_t)lv_event_get_user_data(e);
-    int32_t n = (int32_t)s_gc_page + (int32_t)d;
-
-    if (n < 0) {
-        n = 5;
-    }
-    if (n > 5) {
-        n = 0;
-    }
-    gc_page_show((uint8_t)n);
-}
-
 void axk_gcard_preview_request(int on)
 {
     s_gc_req = (uint8_t)(on ? 1U : 2U);
@@ -550,11 +996,15 @@ void axk_gcard_preview_poll(lv_obj_t *screen)
 {
     uint8_t r = s_gc_req;
 
+    if (screen != NULL) {
+        s_gc_home = screen;
+    }
     if (r == 0U) {
         return;
     }
     s_gc_req = 0U;
     if (r == 2U) {
+        gc_detail_close();
         if (s_gc_root != NULL) {
             lv_obj_delete(s_gc_root);
             s_gc_root = NULL;
@@ -564,6 +1014,7 @@ void axk_gcard_preview_poll(lv_obj_t *screen)
     }
     if ((r == 3U) || (r == 4U)) {
         if (s_gc_root != NULL) {
+            gc_detail_close();
             gc_page_show((uint8_t)((s_gc_page + ((r == 3U) ? 1U : 5U)) % 6U));
         }
         return;

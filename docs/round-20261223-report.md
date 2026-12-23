@@ -50,3 +50,27 @@
   （已确认）。重启后 `[pwr] tel mask=0x01`（CH1 有载）且 `[chddcp] ch1 FAIL rx=0`，
   UI `[ui] ch1 state=1`（EMPTY，待接入），不再显示 FAULT。
   左滑是否恢复仍需用户在屏幕左滑确认（主机侧无法自动注入 CST820 触摸）。
+
+## P0（评审 round-20261223-product-review）实现记录
+
+- **按需轮询**：`axk_gcard_live_poll(visible)` 只在主屏卡面可见时对 READY 通道请求 summary 刷新；详情打开时以
+  `axk_ch_ddcp_request_poll_all_ch` 刷该通道全部字段（含非 summary）。1s 定时器驱动，不再开机后冻结。
+- **拔出整槽清空**：`axk_ch_ddcp_power_event(...,0)` 在槽位锁内 `memset` 整个 slot 后置 EMPTY、`seq=old+1`，
+  旧 manifest/title/value/value_ts_ms 不残留。
+- **stale/invalid 视图**：`GC_S_STALE`（>9000ms 灰显旧值 + 状态「过期 Ns」）、`GC_S_INVALID`（`--` 不带单位、
+  状态「无效」）；1s 重算（不再依赖 seq 变化），poll 失败保留上次有效值与逐值 ts，只有首次无值才是 invalid。
+- **模板分派与操作**：`sensor` / `switch` / `actuator` / `binary_sensor` / `occupancy` 显式分派，未知
+  card 与无 manifest/summary=0 走 generic（前 2 个工具摘要 + 详情其余）；主摘要显示字段 label；
+  `switch/actuator` 详情页有「切换」按钮，经非阻塞队列请求 `tools/call(cap, value)`，由 poll 任务执行并回读。
+- **详情 ≤8 行**：点击实时卡打开全屏遮罩弹层，按 manifest 顺序最多 8 行（label / 值+单位），点击空白或关闭按钮退出；
+  详情对象树清掉冒泡旗标，避免手势穿透到主页。
+- **持续失败转 FAULT**：READY 通道一轮 poll 全部 summary 失败累计 `fail_cnt`，连续 3 轮 → `SLOT_FAULT`；
+  任意字段成功清零。首次握手失败仍按上一条保持 EMPTY（电流在位不代表 DDCP 插件）。
+- **并发安全快照**：`s_slots` 由 `s_slot_lock` 保护；握手/轮询任务在本地 `s_scan_slot`/`s_poll_slot` 构建，
+  短锁内整槽发布并检查 Power 事件代次（扫描/轮询跨阻塞期间有插拔则丢弃本次快照，避免覆盖拔出后的 EMPTY）。
+  `s_poll_req_mask`/`s_poll_all_mask` 在临界区读清，`s_power_probe_mask` 同；新增 `axk_ch_ddcp_slot_copy()`，
+  UI 与 host_ctrl 全部迁移，不再裸指针持 `s_slots`。`axk_hc_state_provider` 同步改为逐字段 `value_ts_ms`/stale。
+- **验证**：`make CHIP=bl618dg BOARD=board/magicv1 PYTHON=python3 -j8` rc=0，改动文件无新增 warning；
+  `make ... CROSS_COMPILE=... preflight` 通过；UART OTA `PASS ok bank=1`，启动确认 `bank=1`、20s 日志无 panic；
+  当前实机无 DDCP 插件在线（6 路 `handshake FAIL rx=0`），因此 READY 下的 stale/详情/切换/多模板同屏仍需
+  接 AHT20/RD03/generic 做 S5 实机验收。P1（产品 host 单测等）尚未补。

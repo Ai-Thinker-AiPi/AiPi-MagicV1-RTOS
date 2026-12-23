@@ -115,12 +115,16 @@ static int32_t axk_hc_report_provider(void *user, uint16_t index, const char **s
     }
     if (index <= 6U) {
         uint8_t ch = (uint8_t)(index - 1U);
-        const axk_ch_slot_t *slot = axk_ch_ddcp_slot(ch);
+        axk_ch_slot_t slot;
+        const axk_ddcp_manifest_t *manifest = NULL;
 
+        if ((axk_ch_ddcp_slot_copy(ch, &slot) == AXK_OK) &&
+            (slot.state == AXK_CH_DDCP_SLOT_READY)) {
+            manifest = &slot.manifest;
+        }
         *source = ch_names[ch];
         if (axk_ddcp_cap_report_json_with_display(
-                axk_ch_ddcp_transport_get(ch), axk_ch_ddcp_reg_get(),
-                ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? &slot->manifest : NULL,
+                axk_ch_ddcp_transport_get(ch), axk_ch_ddcp_reg_get(), manifest,
                 buf, cap, len) != AXK_OK) {
             return AXK_ERROR;
         }
@@ -145,43 +149,42 @@ static int32_t axk_hc_state_provider(void *user, uint16_t index, const char **so
                                      char *buf, uint32_t cap, uint32_t *len)
 {
     static const char *const ch_names[6] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6"};
-    const axk_ch_slot_t *slot;
+    axk_ch_slot_t slot;
     uint32_t now;
     int n;
     uint32_t i;
     uint8_t ready;
 
     (void)user;
-    if (index >= 6U) {
+    if ((index >= 6U) || (axk_ch_ddcp_slot_copy((uint8_t)index, &slot) != AXK_OK)) {
         return AXK_ERROR;
     }
     *source = ch_names[index];
-    slot = axk_ch_ddcp_slot((uint8_t)index);
     now = axk_board_time_ms();
-    ready = ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? 1U : 0U;
+    ready = (slot.state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
     n = snprintf(buf, cap,
                  "{\"ver\":1,\"plugin_id\":%u,\"seq\":%u,\"boot_id\":%u,\"ts_ms\":%u,\"fields\":[",
-                 (unsigned)(ready ? slot->plugin_id : 0U), (unsigned)(ready ? slot->seq : 0U),
+                 (unsigned)(ready ? slot.plugin_id : 0U), (unsigned)(ready ? slot.seq : 0U),
                  (unsigned)s_axk_hc_boot_id, (unsigned)now);
     if ((n < 0) || ((uint32_t)n >= cap)) {
         return AXK_ERROR;
     }
     i = 0U;
     if (ready != 0U) {
-        for (i = 0U; i < slot->manifest.field_cnt; i++) {
-            const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[i];
-            uint8_t valid = (uint8_t)((slot->value_valid >> i) & 1U);
-            uint32_t ts = slot->updated_ms;
+        for (i = 0U; i < slot.manifest.field_cnt; i++) {
+            const axk_ddcp_manifest_field_t *f = &slot.manifest.fields[i];
+            uint8_t valid = (uint8_t)((slot.value_valid >> i) & 1U);
+            uint32_t ts = valid ? slot.value_ts_ms[i] : 0U;
             uint8_t stale = 0U;
 
-            if ((valid != 0U) && (now > ts) && ((now - ts) > 9000U)) {
+            if ((valid != 0U) && (ts != 0U) && (now > ts) && ((now - ts) > 9000U)) {
                 stale = 1U;
             }
             n = snprintf(buf + n, cap - (uint32_t)n, "%s{\"cap\":%u,\"arg\":%u,\"raw\":%d,\"valid\":%u,"
                          "\"ts_ms\":%u,\"stale\":%u}",
                          (i == 0U) ? "" : ",", (unsigned)f->cap, (unsigned)f->arg,
-                         (int)slot->value[i], (unsigned)valid,
-                         (unsigned)(valid ? ts : 0U), (unsigned)stale);
+                         (int)slot.value[i], (unsigned)valid,
+                         (unsigned)ts, (unsigned)stale);
             if ((n < 0) || ((uint32_t)n >= cap)) {
                 return AXK_ERROR;
             }
