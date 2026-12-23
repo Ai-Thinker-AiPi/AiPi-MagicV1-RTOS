@@ -158,7 +158,6 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_boot_logo.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_boot_font.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_ui.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_gcard.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_settings.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font16.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_home_font18.c
