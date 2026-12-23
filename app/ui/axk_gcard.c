@@ -175,8 +175,8 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
                     size_t l = strlen(b);
                     (void)snprintf(b + l, sizeof(b) - l, "%s", v->su[0]);
                 }
-                o = gc_lab(c, b, subc, &axk_set_font_small13, 0, (v->sub_cnt >= 2U) ? 54 : 62);
-                lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, (v->sub_cnt >= 2U) ? 54 : 62);
+                o = gc_lab(c, b, subc, &axk_set_font_small13, 0, (v->sub_cnt >= 2U) ? 63 : 79);
+                lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, (v->sub_cnt >= 2U) ? 63 : 79);
             }
             if ((v->sub_cnt >= 2U) && (v->sl[1] != NULL)) {
                 char b[64];
@@ -187,8 +187,8 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
                     size_t l = strlen(b);
                     (void)snprintf(b + l, sizeof(b) - l, "%s", v->su[1]);
                 }
-                o = gc_lab(c, b, subc, &axk_set_font_small13, 0, 68);
-                lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 68);
+                o = gc_lab(c, b, subc, &axk_set_font_small13, 0, 79);
+                lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 79);
             }
         }
     } else {
@@ -211,7 +211,7 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
     } else {
         (void)gc_box(c, 17, 87, 8, 8, 4, statusc, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     }
-    (void)gc_lab(c, gc_status_word(v), statusc, &axk_set_font_small13, 29, 80);
+    lv_obj_t *stl = gc_lab(c, gc_status_word(v), statusc, &axk_set_font_small13, 29, 80);
 
     if (v->kind == GC_K_SWITCH) {
         /* 54x30 开关 → 设备 460 版用 44x26 */
@@ -228,7 +228,12 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
                                     ? ((v->state == GC_S_WARN) ? 0xFFB020U : ((v->state == GC_S_FAULT) ? 0xFF5F61U : 0x5AA9FFU))
                                     : 0x6F7782U,
                    &axk_set_font_small13, 0, 80);
-        lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 80);
+        if (v->kind == GC_K_VAR) {
+            /* has-sub 卡：.r3 左对齐（状态 + 8px 间距后的操作文字），右下留给次值 */
+            lv_obj_align_to(o, stl, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+        } else {
+            lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 80);
+        }
     }
 }
 
