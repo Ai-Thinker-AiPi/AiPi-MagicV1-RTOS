@@ -97,3 +97,22 @@
   模拟器持续收到 `1.1 value=0` 读取；card 模板被识别且未触发错误。详情页点击与「切换」写值仍需实际触摸操作
   才能做端到端确认（本轮无法自动注入 CST820 触摸）。
 - 结束后已停掉模拟器并复位板子，CH3 回到 `[ui] ch3 state=1`（EMPTY，待接入），无假故障；实机恢复 P0 固件 `47aa1f7`。
+
+## CH2 实机联调补充（同一 ACM0 模拟器改接 CH2 / UART6）
+
+接线改到 CH2 后重复上述用例，固件仍为 P0 `47aa1f7`：
+
+- **AHT20 / sensor**：`[chddcp] ch2 (uart6) handshake start` → `READY caps=1` →
+  `manifest card=sensor title=模拟温湿度 fields=3`、`manifest value mask=0x03`；模拟器持续只轮询 T/H（value=0/1），
+  设备卡面 `[ui] ch2 card=模拟温湿度 value=25.1°C H 48.1 %` → 25.5/25.0 等持续刷新。
+  该轮 Power 遥测 `tel mask=0x01`（只 CH1 有电流、CH2 电流 0）→ 没有使用电流在位门控，CH2 DDCP READY 仍让
+  `[ui] ch2 state=2`（正常），未误报故障/未显示 N/C。
+- **generic**：`ch2 no manifest (ret=-1) -> generic`、`generic fields=4`、`value mask=0x03`，只轮询
+  `1.1`/`1.2` 且 `arguments.value=0`，卡面日志 `250°C t2 480 %`。
+- **switch**：`manifest card=switch title=模拟开关 fields=1`、`value mask=0x01`，模拟器持续收到 `1.1 value=0`。
+- **持续失败转 FAULT**：对 CH2 模拟器 `SIGSTOP` 后：`poll failed (fail_cnt=1 state=1)` →
+  `fail_cnt=2` → `ch2 poll failed 3 rounds -> FAULT` → `[ui] ch2 state=3`、`ch2 card=N/C`；
+  期间 `[diag] up=20s beats=20 … healthy=0`、`up=30s beats=30` 正常，无重启。
+- 结束后停模拟器并复位板子：`[ui] ch2 state=1`、`ch2 FAIL rx=0`，回到 EMPTY（待接入），无假故障。
+- 仍未自动验证：物理触摸打开详情页与「切换」按钮写值（需要 CST820 真实触摸）；AHT20 的 S 字段详情读取也因此
+  只验证到“未在卡面轮询、mask=0x03”。详情页/按钮逻辑仅经过代码与编译检查。
