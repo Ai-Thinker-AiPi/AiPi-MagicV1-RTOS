@@ -45,7 +45,8 @@
   事件 `1.2` 在 0/1 之间抖动），DDCP 无任何回包（`rx=0`），却被判红“故障”。改为只有上一状态为
   `AXK_CH_DDCP_SLOT_READY` 的通道再次握手失败才置 FAULT；首次握手失败仍为 EMPTY（待接入）。
   FAULT 语义 = 已确认过的 DDCP 会话再次失联，不再用电流在位直接判故障。
-- **验证**：产品 build rc=0；`make preflight` 通过；UART OTA `PASS ok bank=1`，重启
-  `fw bank=1 ... commit=e5972bd`、OTA meta `state=2`（已确认）；重启后 `[pwr] tel mask=0x01`
-  （CH1 有载）且 `[chddcp] ch1 FAIL rx=0`，UI `[ui] ch1 state=1`（EMPTY，待接入），不再显示 FAULT。
+- **验证**：产品 build rc=0；`make preflight` 通过（需显式传 `CROSS_COMPILE` 工具链前缀）；最终提交
+  `96e5c31` 的 UART OTA `PASS ok bank=0`，重启 `fw bank=0 ... commit=96e5c31`、OTA meta `state=2`
+  （已确认）。重启后 `[pwr] tel mask=0x01`（CH1 有载）且 `[chddcp] ch1 FAIL rx=0`，
+  UI `[ui] ch1 state=1`（EMPTY，待接入），不再显示 FAULT。
   左滑是否恢复仍需用户在屏幕左滑确认（主机侧无法自动注入 CST820 触摸）。
