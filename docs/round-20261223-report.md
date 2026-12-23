@@ -197,3 +197,13 @@
   `axk_wifi_portal.c` 的旧长度注释同步修正。
 - 刷新稿里的 DP3 方向三段 / 调速滑条当前产品固件没有对应控件实现，未凭空新增；其余所列控件按上表更新。
 - 构建 rc=0，preflight 通过；未引入 gcard/字体/页面新 warning。
+
+### 触控尺寸提交 c9ac590 验证
+
+- 构建 rc=0（`-j8`，无新增 warning）；preflight 通过；OTA 一次：`PASS ok bank=1`；启动
+  `[boot] fw bank=1 ... commit=c9ac590`。
+- 同一固件 `c9ac590` 下未再重烧，仅通过 ACM0 模拟器 `/tmp/ddcp_mode` + 串口复位重新握手依次：
+  aht20 → generic → switch；三次均 `ch2 READY` 且 `[ui] gcard detail CH2 open`，随后 1s 重绘稳定、
+  无 panic/重启。当前停在 switch 模式，详情页已打开。
+- 注：无 CST820 触摸注入，WiFi 信息/配网引导/异常汇总/U5 自动重启/手机 Web 顶栏圆钮的尺寸改动
+  经过编译与静态校验（Web 源码与 plain/gzip blob 解压逐字节比对），未逐页触控复验。
