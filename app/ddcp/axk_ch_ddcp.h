@@ -19,7 +19,7 @@
 /** @brief 通道槽位状态：0 = 未接入/未 READY，1 = 已 READY（有插件） */
 #define AXK_CH_DDCP_SLOT_EMPTY 0U
 #define AXK_CH_DDCP_SLOT_READY 1U
-#define AXK_CH_DDCP_SLOT_FAULT 2U   /* 曾 READY 后再次握手/通信失败（首次握手失败仍记 EMPTY） */
+#define AXK_CH_DDCP_SLOT_FAULT 2U   /* 经确认的 DDCP 会话失效；每 5s 自动重握手，失败保持 FAULT，成功回 READY */
 
 /**
  * @brief 每通道槽位快照：实际插入插件的信息（UI 只读这个，不直接打 DDCP）
@@ -122,12 +122,12 @@ void axk_ch_ddcp_request_poll_all_ch(uint8_t ch);
  *
  * @param[in] ch    逻辑通道 0..5（0=CH1）
  * @param[in] cap_id 能力号
- * @param[in] arg    入参
- * @param[in] value  写入值
+ * @param[in] value  写入值（DDCP tools/call 的 arguments.value）
  * @return int32_t AXK_OK 已入队；AXK_ERROR 参数非法/队列满/未初始化
- * @note 仅详情页按钮调用；真正的串口调用在 poll 任务上下文执行。
+ * @note 仅详情页按钮调用；真正的串口调用在 poll 任务上下文执行。读字段时的 field.arg
+ *       不用于写值：DDCP v1.6 的 tools/call 只有 arguments.value 一个 int16 入参。
  */
-int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t arg, int16_t value);
+int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t value);
 
 /**
  * @brief Power 板的插入/拔出事件（在 Power DDCP 接收任务里调用，必须非阻塞）
@@ -139,20 +139,6 @@ int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t arg, in
  *       插入：置待探测位，poll 任务随即触发该轮握手（不依赖 tools/call 超时）
  */
 void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
-
-/**
- * @brief generic 兜底：取快照里已合成的工具摘要字段
- *
- * @param[in]  ch      逻辑通道 0..5
- * @param[out] out     输出字段（axk_ddcp_manifest_field_t）
- * @param[in]  max     最多输出几条（≤8）
- * @param[out] out_cnt 实际输出条数
- * @return int32_t AXK_OK 成功；AXK_ERROR 参数非法
- * @note 合成已在握手时完成并存入槽位快照（label=desc 优先、unit、cap、arg=0、前 2 条 summary）；
- *       本接口只从安全快照拷贝，不再直接读 s_tp[].tools。
- */
-int32_t axk_ch_ddcp_generic_fields(uint8_t ch, axk_ddcp_manifest_field_t *out, uint8_t max,
-                                   uint8_t *out_cnt);
 
 #endif /* AXK_CH_DDCP_H */
 

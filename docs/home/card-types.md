@@ -103,7 +103,7 @@ typedef struct {
 - **操作只在卡片详情页**：详情页的开关按钮 → `tools/call(value=1/0)`，成功后再刷新值；
 - 同理 `number`/`select` 的设值控件也只放详情页（卡面仅显示当前值）。
 
-### 3.6 `generic`（无 manifest / card 未知 / summary 字段为 0）
+### 3.6 `generic`（无 manifest 或 manifest 无有效字段时）
 
 ```
  CH1                  aipi-xyz
@@ -114,6 +114,9 @@ typedef struct {
 ```
 - 显示 server_name / version / 能力数 + 第一条能力的原值；详情页列全部 `tools/list`。
 - 兜底永远存在，新插件没写 manifest 也不会空卡。
+- 边界（与当前代码一致）：**未知 `card` 但 manifest 有合法字段**时继续用 manifest 字段走默认数值模板，
+  不会改用 `tools[]` 摘要；`summary` 全关时把 manifest 前 2 个字段强制提为 summary。`tools[]` 合成摘要只在
+  `manifest/get` 失败或解析后 `field_cnt == 0` 时发生。
 
 ## 4. 状态 / 颜色
 

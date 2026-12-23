@@ -1,18 +1,21 @@
 /**
  * @file    axk_gcard.c
- * @brief   通用插件卡片（预设模板）LVGL 预览实现
+ * @brief   通用插件卡片 LVGL 实现（实时 DDCP 槽位数据 + 预设样例页）
  *
  * 设计稿：WorkBuddy `AiPi插件卡片_通用_预览.html`。
- * 本轮只做「预设模板 UI + 预览」：样例数据静态填好；后续由实际插件（DDCP manifest/state）提供数据。
+ * 主屏实时卡片只读 axk_ch_slot_t；static s_pt* 仍用于 `gcard preview` 静态样例页。
  * 可在 UART shell 里 `gcard preview` / `gcard close`，或调用 axk_gcard_preview_request()。
  */
 #include "axk_gcard.h"
+#include "axk_gcard_model.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "shell.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "aipi_os_io.h"
 #include "axk_ch_ddcp.h"
 #include "axk_ddcp_app.h"
@@ -72,6 +75,8 @@ typedef struct {
 
 static lv_obj_t *s_gc_root;
 static volatile uint8_t s_gc_req;
+/** @brief 实时页栈水位日志节流时间（uptime ms） */
+static uint32_t s_gc_stack_log_ms;
 
 /* ---------------- 小工具 ---------------- */
 static lv_obj_t *gc_box(lv_obj_t *p, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r,
@@ -388,17 +393,7 @@ static uint8_t s_gc_page;
 
 
 /* ---------------- 实时页：真实 slot 快照（manifest + value + ts） ---------------- */
-#define GC_STALE_MS 9000U
 #define GC_NO_DETAIL 0xFFU
-
-/** @brief 单个字段格式化后的展示值 */
-typedef struct {
-    char text[24];
-    char unit[24];
-    uint32_t age_s;
-    uint8_t valid;
-    uint8_t stale;
-} gc_fv_t;
 
 static lv_obj_t *s_gc_home;
 static lv_obj_t *s_gc_detail;
@@ -414,165 +409,6 @@ static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
 static void gc_detail_render(void);
 static void gc_detail_close(void);
-
-/**
- * @brief 字段展示名：name 优先，空则用 key
- *
- * @param[in] f manifest 字段，不可为空
- * @return const char* 展示名（始终非空）
- */
-static const char *gc_field_name(const axk_ddcp_manifest_field_t *f)
-{
-    return (f->name[0] != '\0') ? f->name : f->key;
-}
-
-/**
- * @brief 字段是否默认上卡面（has_summary=0 时默认 true）
- *
- * @param[in] f manifest 字段，不可为空
- * @return uint8_t 1=上卡面；0=只进详情
- */
-static uint8_t gc_field_is_summary(const axk_ddcp_manifest_field_t *f)
-{
-    return (((f->has_summary != 0U) ? f->summary : 1U) != 0U) ? 1U : 0U;
-}
-
-/**
- * @brief 从 manifest 选最多 2 个卡面字段：summary 前 2 个；一个 summary 都没有时回退前 2 个字段
- *
- * @param[in]  m   manifest，不可为空
- * @param[out] out 两个字段下标
- * @return uint8_t 实际选中个数 0..2
- */
-static uint8_t gc_pick_summary(const axk_ddcp_manifest_t *m, uint8_t out[2])
-{
-    uint8_t n = 0U;
-    uint32_t i;
-
-    for (i = 0U; (i < m->field_cnt) && (i < AXK_DDCP_MANIFEST_FIELDS_MAX); i++) {
-        if (gc_field_is_summary(&m->fields[i]) != 0U) {
-            if (n < 2U) {
-                out[n] = (uint8_t)i;
-            }
-            n++;
-        }
-    }
-    if (n == 0U) {
-        n = (m->field_cnt > 2U) ? 2U : (uint8_t)m->field_cnt;
-        for (i = 0U; i < n; i++) {
-            out[i] = (uint8_t)i;
-        }
-    }
-    return (n > 2U) ? 2U : n;
-}
-
-/**
- * @brief 按 manifest 的 scale/precision 语义格式化 raw（枚举优先映射 options）
- *
- * @param[in]  f   manifest 字段，不可为空
- * @param[in]  raw 原始 int16
- * @param[out] out 输出文本
- * @param[in]  n   缓冲大小
- * @return void
- */
-static void gc_fmt_raw(const axk_ddcp_manifest_field_t *f, int16_t raw, char *out, size_t n)
-{
-    double scale = 1.0;
-    int precision;
-
-    if (f->options_count > 0U) {
-        if ((raw >= 0) && (raw < (int16_t)f->options_count)) {
-            (void)snprintf(out, n, "%s", f->options[raw]);
-        } else {
-            (void)snprintf(out, n, "?");
-        }
-        return;
-    }
-    if (f->scale[0] != '\0') {
-        scale = strtod(f->scale, NULL);
-        if (scale == 0.0) {
-            scale = 1.0;
-        }
-    }
-    precision = (f->has_precision != 0U) ? (int)f->precision : ((scale != 1.0) ? 1 : 0);
-    if (precision > 6) {
-        precision = 6;
-    }
-    (void)snprintf(out, n, "%.*f", precision, (double)raw * scale);
-}
-
-/**
- * @brief 读一个字段的展示值：valid=0 → "--" 不带单位；valid 且超 9000ms → stale 保留旧值与年龄
- *
- * @param[in]  sl  槽位快照，不可为空
- * @param[in]  fi  字段下标
- * @param[in]  now 当前单调毫秒
- * @param[out] out 展示值，不可为空
- * @return void
- */
-static void gc_field_read(const axk_ch_slot_t *sl, uint32_t fi, uint32_t now, gc_fv_t *out)
-{
-    const axk_ddcp_manifest_field_t *f;
-
-    (void)memset(out, 0, sizeof(*out));
-    if ((sl == NULL) || (fi >= sl->manifest.field_cnt) || (fi >= AXK_DDCP_MANIFEST_FIELDS_MAX)) {
-        (void)snprintf(out->text, sizeof(out->text), "--");
-        return;
-    }
-    f = &sl->manifest.fields[fi];
-    out->valid = (uint8_t)((sl->value_valid >> fi) & 1U);
-    if (out->valid == 0U) {
-        (void)snprintf(out->text, sizeof(out->text), "--");
-        return;
-    }
-    gc_fmt_raw(f, sl->value[fi], out->text, sizeof(out->text));
-    (void)snprintf(out->unit, sizeof(out->unit), "%s", f->unit_of_measurement);
-    if ((sl->value_ts_ms[fi] != 0U) && (now > sl->value_ts_ms[fi]) &&
-        ((now - sl->value_ts_ms[fi]) > GC_STALE_MS)) {
-        out->stale = 1U;
-        out->age_s = (now - sl->value_ts_ms[fi]) / 1000U;
-    }
-}
-
-/**
- * @brief 是否为需要开关/写值交互的模板
- *
- * @param[in] card manifest.card，可为空
- * @return uint8_t 1=switch/actuator；0=否
- */
-static uint8_t gc_is_switch_card(const char *card)
-{
-    return ((card != NULL) && ((strcmp(card, "switch") == 0) || (strcmp(card, "actuator") == 0))) ? 1U : 0U;
-}
-
-/**
- * @brief 是否二态/枚举状态模板
- *
- * @param[in] card manifest.card，可为空
- * @return uint8_t 1=binary_sensor/occupancy；0=否
- */
-static uint8_t gc_is_state_card(const char *card)
-{
-    return ((card != NULL) && ((strcmp(card, "binary_sensor") == 0) || (strcmp(card, "occupancy") == 0))) ? 1U : 0U;
-}
-
-/**
- * @brief 主 summary 字段下标（无 summary 时回退第 0 个字段）
- *
- * @param[in] m manifest，不可为空
- * @return int32_t 字段下标；无字段返回 -1
- */
-static int32_t gc_main_field(const axk_ddcp_manifest_t *m)
-{
-    uint8_t tmp[2];
-    uint8_t n;
-
-    if (m->field_cnt == 0U) {
-        return -1;
-    }
-    n = gc_pick_summary(m, tmp);
-    return (n > 0U) ? (int32_t)tmp[0] : -1;
-}
 
 /**
  * @brief 按最新快照重建第 0 页（实时页）；card/摘要/状态/fault 都从这里出
@@ -716,7 +552,7 @@ static void gc_live_page_show(void)
         card = gc_card(s_gc_content, 12 + (int32_t)(ch % 2U) * (GC_W + 8),
                        (int32_t)(ch / 2U) * (GC_H + 8), &v);
         if ((v.state == GC_S_NORMAL || v.state == GC_S_STALE || v.state == GC_S_INVALID ||
-             v.state == GC_S_OFFLINE) && (card != NULL)) {
+             v.state == GC_S_OFFLINE || v.state == GC_S_FAULT) && (card != NULL)) {
             /* 只有 READY 的卡才有详情入口；user_data 用 ch+1 避免 CH1 传 NULL */
             lv_obj_add_event_cb(card, gc_live_card_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)(ch + 1U));
         }
@@ -841,11 +677,10 @@ static void gc_detail_toggle_cb(lv_event_t *e)
         return;
     }
     next = ((sl.value[fi] != 0) && (((sl.value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 0 : 1;
-    rc = axk_ch_ddcp_request_actuator(s_gc_detail_ch, sl.manifest.fields[fi].cap,
-                                      sl.manifest.fields[fi].arg, next);
-    AXK_LOGI("[ui] gcard detail CH%u toggle cap=%u arg=%d -> %d rc=%d",
+    rc = axk_ch_ddcp_request_actuator(s_gc_detail_ch, sl.manifest.fields[fi].cap, next);
+    AXK_LOGI("[ui] gcard detail CH%u toggle cap=%u -> %d rc=%d",
              (unsigned)(s_gc_detail_ch + 1U), (unsigned)sl.manifest.fields[fi].cap,
-             (int)sl.manifest.fields[fi].arg, (int)next, (int)rc);
+             (int)next, (int)rc);
     axk_ch_ddcp_request_poll_all_ch(s_gc_detail_ch);
 }
 
@@ -1391,9 +1226,14 @@ static void gc_detail_open(uint8_t ch)
 void axk_gcard_live_poll(uint8_t visible)
 {
     uint8_t ch;
+    uint32_t now_ms = axk_board_time_ms();
 
     if (s_gc_root == NULL) {
         return;
+    }
+    if ((uint32_t)(now_ms - s_gc_stack_log_ms) >= 10000U) {
+        s_gc_stack_log_ms = now_ms;
+        AXK_LOGI("[ui] lvgl stack_free=%u words", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     }
     if (s_gc_detail_req != 0U) {
         uint8_t want = s_gc_detail_req;

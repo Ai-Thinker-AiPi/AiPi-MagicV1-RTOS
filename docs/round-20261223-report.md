@@ -1,8 +1,12 @@
 # round-20261223 产品侧交接处理报告
 
+> **阅读说明（2026-12-23 晚修订）**：本文件按时间追加，前面的条目保留作过程证据，**不代表当前状态**。
+> 第 1 节到「当时未完成」为 `cf15f72` 当时的旧结论（已过期）；当前唯一口径见文末
+> 「评审报告核对后的修复与最终状态」。
+
 依据 `AiPi-OS/docs/round-20261223-product-handover.md`。
 
-## 已实现（本轮）
+## 历史存档：cf15f72 首版实现（已过期，不作当前结论）
 
 ### app/ddcp/axk_ch_ddcp.h/.c
 
@@ -21,7 +25,7 @@
 
 - 主页状态映射：slot FAULT → `AXK_HOME_PORT_ABNORMAL`（故障/红），不再显示成“无设备”。
 
-## 未完成（handover 剩余）
+## 当时未完成（截至 cf15f72，已过期；现状见文末）
 
 - `manifest.card` 分派（sensor/actuator/switch/occupancy/binary_sensor/generic）未做；当前仍是 summary 数值卡。
 - `axk_gcard` 仍为静态样例预览，未接真实 slot/manifest/value；详情页 ≤8 行未做；stale 9000ms/灰显年龄未做。
@@ -59,8 +63,10 @@
   旧 manifest/title/value/value_ts_ms 不残留。
 - **stale/invalid 视图**：`GC_S_STALE`（>9000ms 灰显旧值 + 状态「过期 Ns」）、`GC_S_INVALID`（`--` 不带单位、
   状态「无效」）；1s 重算（不再依赖 seq 变化），poll 失败保留上次有效值与逐值 ts，只有首次无值才是 invalid。
-- **模板分派与操作**：`sensor` / `switch` / `actuator` / `binary_sensor` / `occupancy` 显式分派，未知
-  card 与无 manifest/summary=0 走 generic（前 2 个工具摘要 + 详情其余）；主摘要显示字段 label；
+- **模板分派与操作**：`sensor` 走默认数值模板，`switch`/`actuator` 走开关模板，`binary_sensor`/`occupancy`
+  走状态模板；未知 `card` 仍是「manifest 字段 + 默认数值模板」。只有 `manifest/get` 失败或解析后
+  `field_cnt == 0` 才由 `fill_generic()` 从 `tools[]` 合成 generic 字段；`summary` 全为 0 时是把
+  **manifest 前 2 个字段**强制设为 summary，不是改用 tools 摘要。主摘要显示字段 label；
   `switch/actuator` 详情页有「切换」按钮，经非阻塞队列请求 `tools/call(cap, value)`，由 poll 任务执行并回读。
 - **详情 ≤8 行**：点击实时卡打开全屏遮罩弹层，按 manifest 顺序最多 8 行（label / 值+单位），点击空白或关闭按钮退出；
   详情对象树清掉冒泡旗标，避免手势穿透到主页。
@@ -272,3 +278,44 @@
   锁定连接失败则清除本轮锁定并回退纯 SSID quickconnect，避免 AP 更换后卡死。
 - CLI：`wifi savecred <ssid> <key> [XX:XX:XX:XX:XX:XX]` 支持可选 BSSID。
 - 构建通过（仅既有 address 比较 warning）；待 OTA 后复测。
+
+## 评审报告核对后的修复与最终状态（2026-12-23 晚，当前唯一口径）
+
+对应 AiPi-OS `round-20261223-product-report-check.md`（其对象为 b08a7c4 / 代码 47aa1f7）；
+当前 HEAD 逐项处理如下。
+
+### 代码与文档修复
+
+- **报告口径**：顶部旧节已标注为 cf15f72 时点的历史存档，当前结论只认本节。`card-types.md` 同步修正。
+- **generic 的真实语义**：`sensor` 默认数值模板、`switch/actuator` 开关模板、`binary_sensor/occupancy`
+  状态模板；未知 `card` 但有合法 manifest → 仍用 manifest 字段走默认数值模板；`summary` 全 false →
+  将 manifest 前 2 字段强制设为 summary。**只有 manifest/get 失败或解析后 field_cnt==0** 才
+  `fill_generic()` 从 tools[] 合成（前 2 字段上卡面，其余进详情）。不再有 `axk_ch_ddcp_generic_fields`
+  死接口（已删除）。
+- **FAULT 语义（现行）**：仅“已确认过的 DDCP 会话失效”才 FAULT——曾 READY 的通道再次握手失败或
+  READY 后连续 3 轮轮询全部失败；第一次就握手失败仍是 EMPTY（Power 电流位不证明是 DDCP 插件）。
+- **FAULT 自动恢复**：poll 任务每 5s 对仍为 FAULT 的通道发起**仅故障通道掩码**的重新握手
+  （`axk_ch_ddcp_start_mask(mask)`，普通启动/插入仍全通道）。重试仍失败必须保持 FAULT，不再被
+  重新扫描降级为 EMPTY；成功后回 READY 并重新发布字段。非故障通道不参与该次重扫。
+- **执行器写值**：删除死参数 `arg`；`axk_ch_ddcp_request_actuator(ch, cap, value)` 的目标值直接作为
+  DDCP `tools/call` 的 `arguments.value`。host 单测断言 value=77 原样进入 transport。
+- **FAULT 卡交互**：卡面「查看 ›」现在与可点击事件一致（FAULT 也挂 `gc_live_card_cb`），详情页显示
+  “故障 · 握手/通信失败”，不再死提示。
+- **纯数据模型可测**：从 `axk_gcard.c` 抽出 `axk_gcard_model.c/.h`（summary 选择、scale/precision/options
+  格式化、invalid/stale 9000ms 判定、card 分类），UI 行为不变；新增 host 单测直接覆盖这些函数。
+- **资源观测**：scan 任务结束、poll 任务（10s 节流）、LVGL 主循环（10s 节流）打印栈高水位
+  `stack_free=N words`；待 OTA 后取实测值。旧“gcard 为静态样例/无卡派发”头注释已改正。
+- **保留限制**：真实触摸仍只验证过 `gcard tap` 的 LVGL CLICKED 调试入口，未做真人触摸；真实
+  AHT20/RD03 等物理插件 S5 与 6 路实际串口并发仍未做（host mock 不能替代）。这些项不冒充已完成。
+
+### Host 单测（新增，可重复）
+
+- `make test-host`（`tests/host/run_host_tests.sh`，gcc -std=c11 -Wall -Wextra -Werror）：
+  - `test_ch_ddcp`：**61 checks 全 PASS**。覆盖有效 manifest 发布、只轮询 summary、详情全字段、
+    成功才写 `value_ts_ms`、失败保留值/ts 计数、3 轮失败转 FAULT、FAULT 重试失败保持、5s 服务只启动
+    故障通道掩码、成功后恢复 READY、六路同时 READY 且每路 2 次 summary、generic 合成、未知 card
+    保持 manifest 字段、summary 全 false 的提级、拔出清槽与 seq、插入 probe、执行器 value 传入。
+  - `test_gcard_model`：**19 checks 全 PASS**。覆盖 switch/actuator、binary_sensor/occupancy、
+    sensor/未知 card 默认数值分类、summary 选择/回退、scale/precision/options、invalid、9000ms 边界
+    （9000 不 stale、9001 stale 保留旧值和年龄）。
+- 固件 `make ... -j8` rc=0；`preflight` 通过；OTA/启动实测见下一条追加记录。

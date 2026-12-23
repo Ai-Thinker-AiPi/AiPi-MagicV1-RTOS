@@ -1,0 +1,20 @@
+#!/bin/sh
+# 产品侧纯逻辑 host 单测：不需要固件、硬件或串口。
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+CC=${HOST_CC:-gcc}
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/axk_host_tests.XXXXXX")
+trap 'rm -rf "$OUT"' EXIT HUP INT TERM
+CFLAGS="-std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable"
+INC="-I$ROOT/tests/host/stubs -I$ROOT/libs/aipi-os/include -I$ROOT/libs/aipi-os/config -I$ROOT/bsp/uart -I$ROOT/app/ddcp -I$ROOT/app/ui"
+
+echo "== test_ch_ddcp =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -o "$OUT/test_ch_ddcp" "$ROOT/tests/host/test_ch_ddcp.c"
+"$OUT/test_ch_ddcp"
+
+echo "== test_gcard_model =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -o "$OUT/test_gcard_model" "$ROOT/tests/host/test_gcard_model.c"
+"$OUT/test_gcard_model"

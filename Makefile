@@ -45,6 +45,11 @@ BAUDRATE ?= 1500000
 
 include $(BL_SDK_BASE)/project.build
 
+# 产品纯逻辑 host 单测：不占串口、不需要硬件（测试 DDCP 槽位/轮询/恢复/卡片模型）
+test-host:
+	./tests/host/run_host_tests.sh
+.PHONY: test-host
+
 # 单独跑内核制品自检（cmake 配置期会自动跑同一份脚本）
 preflight:
 	$(PYTHON) tools/preflight.py --repo-root . \
