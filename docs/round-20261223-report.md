@@ -75,3 +75,25 @@
   `[boot] fw bank=0 ... commit=47aa1f7`（构建时 HEAD `47aa1f7`），`[ota] 启动已确认：bank=0`、24s 日志无 panic。
   当前实机无 DDCP 插件在线（6 路 `handshake FAIL rx=0`），因此 READY 下的 stale/详情/切换/多模板同屏仍需
   接 AHT20/RD03/generic 做 S5 实机验收。P1（产品 host 单测等）尚未补。
+
+## CH3 实机联调补充（ACM0/WCH-Link 模拟 DDCP 插件）
+
+接线确认后（先前只通 CH3 TX→ACM0 RX，补好 ACM0 TX→CH3 RX 方向），在 `/dev/ttyACM0` 跑临时 DDCP 模拟器，
+设备为 P0 固件 `47aa1f7`，每次启动复位板子触发全通道扫描：
+
+- **AHT20 / sensor**：`[chddcp] ch3 READY caps=1` → `manifest card=sensor title=模拟温湿度 fields=3`；
+  f0 T、f1 H 默认 summary=true，f2 S summary=false（options=3）→ `manifest value mask=0x03`（S 未初始轮询）。
+  模拟器 `tools/call` 流水显示每次只轮询 `value=0`（T）和 `value=1`（H），无 `value=2`（S）；设备旧卡面日志持续
+  更新 `[ui] ch3 card=模拟温湿度 value=25.1°C H 48.1 %`（数秒内 25.0/25.3/25.5/25.6 变化），验证按需 summary 轮询
+  与 manifest 格式化生效；LVGL duty 约 11%。
+- **持续失败转 FAULT**：对模拟器 `SIGSTOP`（端口保持打开、不回包），设备端依次
+  `ch3 poll failed (fail_cnt=1 state=1)` → `fail_cnt=2` → `ch3 poll failed 3 rounds -> FAULT` →
+  `[ui] ch3 state=3`、`[ui] ch3 card=N/C value=`；且 diag 心跳持续（beats 递增）无重启，验证 P0-6。
+- **generic（无 manifest）**：改模拟器对 `manifest/get` 回 `-32601` → `ch3 no manifest (ret=-1) -> generic`
+  → `ch3 generic fields=4`、`manifest value mask=0x03`；模拟器只收到 `1.1`/`1.2` 两个 `value=0` 的 `tools/call`，
+  设备卡面 `[ui] ch3 card=aipi-sim-generic value=250°C t2 480 %`，验证 generic 合成字段（前 2 摘要、其余进详情）与
+  前 2 工具按需轮询。
+- **switch manifest**：`manifest card=switch title=模拟开关 fields=1`、`manifest value mask=0x01`，
+  模拟器持续收到 `1.1 value=0` 读取；card 模板被识别且未触发错误。详情页点击与「切换」写值仍需实际触摸操作
+  才能做端到端确认（本轮无法自动注入 CST820 触摸）。
+- 结束后已停掉模拟器并复位板子，CH3 回到 `[ui] ch3 state=1`（EMPTY，待接入），无假故障；实机恢复 P0 固件 `47aa1f7`。
