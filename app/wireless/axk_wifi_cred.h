@@ -1,6 +1,6 @@
 /**
  * @file    axk_wifi_cred.h
- * @brief   WiFi 连接凭据掉电保存（SSID + 密码 + 频率），供下次开机 quickconnect 快连
+ * @brief   WiFi 连接凭据掉电保存（SSID + 密码 + 频率 + BSSID），供下次开机锁定同一 AP 快连
  */
 #ifndef AXK_WIFI_CRED_H
 #define AXK_WIFI_CRED_H
@@ -17,10 +17,11 @@
  * @param[in]  key_cap   输出缓冲大小（≥65）
  * @param[out] freq1     频率1（MHz，0=未知/不限），可为空
  * @param[out] freq2     频率2（MHz），可为空
+ * @param[out] bssid     6 字节 AP BSSID 输出，可为空；旧版记录/无值时写全零
  * @return bool true=有有效凭据；false=没有或记录损坏
  */
 bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_cap,
-                        uint16_t *freq1, uint16_t *freq2);
+                        uint16_t *freq1, uint16_t *freq2, uint8_t *bssid);
 
 /**
  * @brief 保存 WiFi 凭据到 Flash（单扇区，擦写一次）
@@ -29,9 +30,12 @@ bool axk_wifi_cred_load(char *ssid, uint32_t ssid_cap, char *key, uint32_t key_c
  * @param[in] key   密码（≤64 字节，可空；与 MGMR_KEY_LEN 一致）
  * @param[in] freq1 频率1（MHz，0=未知）
  * @param[in] freq2 频率2（MHz）
+ * @param[in] bssid 6 字节 AP BSSID，可为空（空表示不锁定 BSSID）
  * @return int32_t 0 成功；-1 失败
+ * @note  记录格式 v2（追加 BSSID）；可读取 v1 旧记录，下次成功联网自动升级。
  */
-int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, uint16_t freq2);
+int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, uint16_t freq2,
+                           const uint8_t *bssid);
 
 /**
  * @brief 清空已保存的 WiFi 凭据（擦扇区）

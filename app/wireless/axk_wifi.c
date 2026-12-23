@@ -63,6 +63,8 @@ static bool axk_wifi_begin(void);
 static void axk_wifi_mark_got_ip(const char *why);
 static void axk_wifi_prov_fail(const char *why);
 static bool axk_wifi_sta_netif_has_ip(void);
+static bool axk_wifi_bssid_is_valid(const uint8_t bssid[6]);
+static void axk_wifi_bssid_to_str(const uint8_t bssid[6], char out[18]);
 static volatile uint8_t s_axk_wifi_ap_client;   /* SoftAP 是否有客户端（AP_STA_ADD/DEL 事件维护） */
 static volatile uint8_t s_axk_wifi_ap_gone;     /* 有 AP 客户端断开（待 UI take） */
 static volatile bool s_axk_wifi_save_pending;   /* GOT IP 后由任务上下文把凭据写 Flash */
@@ -70,6 +72,8 @@ static bool s_axk_wifi_quick;                   /* 本轮凭据来自 Flash 保�
 static uint16_t s_axk_wifi_quick_freq;          /* 保存的频率1 (MHz) */
 static uint16_t s_axk_wifi_quick_freq2;         /* 保存的频率2 (MHz) */
 static uint16_t s_axk_wifi_got_freq;            /* GOT IP 时由信道换算的频率（保存用） */
+static uint8_t s_axk_wifi_bssid[6];             /* 上次成功连接并保存的 AP BSSID */
+static bool s_axk_wifi_bssid_valid;             /* true=可按保存的 BSSID 锁定接入 */
 static volatile bool s_axk_wifi_switch_req;   /* 新提交了凭据：打断当前连接/等待，重新连 */
 static volatile bool s_axk_wifi_switching;    /* 主动断旧连接中：那一次 DISCONNECT 事件不算失败 */
 static volatile uint32_t s_axk_wifi_switch_expire; /* switching 的失效 tick */
@@ -204,8 +208,17 @@ static void axk_wifi_task(void *arg)
 
         if (s_axk_wifi_ip) {
             if (s_axk_wifi_save_pending) {
+                uint8_t got_bssid[6] = { 0 };
+
                 s_axk_wifi_save_pending = false;
-                (void)axk_wifi_cred_save(s_axk_wifi_ssid, s_axk_wifi_key, s_axk_wifi_got_freq, 0U);
+                if (wifi_mgmr_sta_get_bssid(got_bssid) != 0) {
+                    (void)memset(got_bssid, 0, sizeof(got_bssid));
+                }
+                if (axk_wifi_cred_save(s_axk_wifi_ssid, s_axk_wifi_key, s_axk_wifi_got_freq, 0U,
+                                       got_bssid) == 0) {
+                    (void)memcpy(s_axk_wifi_bssid, got_bssid, sizeof(s_axk_wifi_bssid));
+                    s_axk_wifi_bssid_valid = axk_wifi_bssid_is_valid(got_bssid);
+                }
             }
 #if AXK_WIFI_PS_ENABLE
             /* 联网稳定后再进 PS：DHCP/握手期间进入会拖慢甚至失败。
@@ -276,6 +289,10 @@ static void axk_wifi_task(void *arg)
                 axk_wifi_prov_fail("timeout waiting for IP");
                 break;
             }
+            if (!s_axk_wifi_ip && s_axk_wifi_bssid_valid) {
+                s_axk_wifi_bssid_valid = false;
+                AXK_LOGW("[wifi] bssid-locked connect failed -> fallback SSID-only");
+            }
             (void)wifi_sta_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
@@ -323,6 +340,37 @@ static void axk_wifi_prov_fail(const char *why)
 }
 
 /**
+ * @brief 判断 6 字节 BSSID 是否有效（非全零）
+ *
+ * @param[in] bssid 6 字节 BSSID，不可为空
+ * @return bool true=有效；false=全零
+ */
+static bool axk_wifi_bssid_is_valid(const uint8_t bssid[6])
+{
+    uint32_t i;
+
+    for (i = 0U; i < 6U; i++) {
+        if (bssid[i] != 0U) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief 把 6 字节 BSSID 格式化成大写冒号分隔字符串
+ *
+ * @param[in]  bssid 6 字节 BSSID，不可为空
+ * @param[out] out   输出缓冲（至少 18 字节），不可为空
+ * @return void
+ */
+static void axk_wifi_bssid_to_str(const uint8_t bssid[6], char out[18])
+{
+    (void)snprintf(out, 18U, "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)bssid[0], (unsigned)bssid[1],
+                   (unsigned)bssid[2], (unsigned)bssid[3], (unsigned)bssid[4], (unsigned)bssid[5]);
+}
+
+/**
  * @brief 发起连接
  *
  * @return void
@@ -356,9 +404,40 @@ static bool axk_wifi_begin(void)
     s_axk_wifi_error = false;
 
     if (s_axk_wifi_quick) {
-        int32_t qret = wifi_mgmr_sta_quickconnect(s_axk_wifi_ssid, s_axk_wifi_key, s_axk_wifi_quick_freq,
-                                                   s_axk_wifi_quick_freq2);
+        int32_t qret;
 
+        if (s_axk_wifi_bssid_valid) {
+            char bstr[18];
+            wifi_mgmr_sta_connect_params_t conn_param = { 0 };
+
+            axk_wifi_bssid_to_str(s_axk_wifi_bssid, bstr);
+            conn_param.use_dhcp = 1U;
+            conn_param.pmf_cfg = 1U;
+            conn_param.quick_connect = 1U;
+            conn_param.wpa_flags = WIFI_MGMR_STA_PREFER_WPA2;
+            conn_param.freq1 = s_axk_wifi_quick_freq;
+            conn_param.freq2 = s_axk_wifi_quick_freq2;
+            conn_param.listen_interval = s_axk_wifi_listen;
+            (void)strncpy(conn_param.bssid_str, bstr, sizeof(conn_param.bssid_str) - 1U);
+            (void)strncpy(conn_param.ssid, s_axk_wifi_ssid, MGMR_SSID_LEN);
+            (void)strncpy(conn_param.key, s_axk_wifi_key, MGMR_KEY_LEN);
+            conn_param.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
+            conn_param.key_len = (uint8_t)strlen(s_axk_wifi_key);
+            AXK_LOGI("[wifi] connect locked bssid=%s \"%s\" freq=%u/%u", bstr, s_axk_wifi_ssid,
+                     (unsigned)s_axk_wifi_quick_freq, (unsigned)s_axk_wifi_quick_freq2);
+            qret = (int32_t)wifi_mgmr_sta_connect(&conn_param);
+            if (qret < 0) {
+                s_axk_wifi_connecting = false;
+                s_axk_wifi_error = true;
+                AXK_LOGE("[wifi] wifi_mgmr_sta_connect(bssid=%s) FAILED ret=%d", bstr, (int)qret);
+                axk_wifi_prov_fail("connect bssid negative return");
+                return false;
+            }
+            AXK_LOGI("[wifi] connect(bssid) ok");
+            return true;
+        }
+        qret = wifi_mgmr_sta_quickconnect(s_axk_wifi_ssid, s_axk_wifi_key, s_axk_wifi_quick_freq,
+                                          s_axk_wifi_quick_freq2);
         if (qret < 0) {
             s_axk_wifi_connecting = false;
             s_axk_wifi_error = true;
@@ -386,6 +465,13 @@ static bool axk_wifi_begin(void)
         conn_param.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
         conn_param.key_len = (uint8_t)strlen(s_axk_wifi_key);
         conn_param.listen_interval = s_axk_wifi_listen;
+        if (s_axk_wifi_bssid_valid) {
+            char bstr[18];
+
+            axk_wifi_bssid_to_str(s_axk_wifi_bssid, bstr);
+            (void)strncpy(conn_param.bssid_str, bstr, sizeof(conn_param.bssid_str) - 1U);
+            AXK_LOGI("[wifi] lock saved bssid=%s", bstr);
+        }
 
         AXK_LOGI("[wifi] demo-style connect \"%s\" ...", s_axk_wifi_ssid);
         ret = wifi_mgmr_sta_connect(&conn_param);
@@ -562,22 +648,35 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
     s_axk_wifi_quick = false;
     s_axk_wifi_quick_freq = 0U;
     s_axk_wifi_quick_freq2 = 0U;
+    (void)memset(s_axk_wifi_bssid, 0, sizeof(s_axk_wifi_bssid));
+    s_axk_wifi_bssid_valid = false;
     if ((s_axk_wifi_ssid_24g[0] == '\0') && (s_axk_wifi_ssid_5g[0] == '\0')) {
         /* 没传凭据 → 读上次成功保存到 Flash 的 WiFi；有则 quickconnect 快连（不做全扫描） */
         char ss[33];
         char kk[65];
         uint16_t f1 = 0U;
         uint16_t f2 = 0U;
+        uint8_t bssid[6] = { 0 };
 
-        if (axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), &f1, &f2)) {
+        if (axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), &f1, &f2, bssid)) {
             (void)strncpy(s_axk_wifi_ssid_24g, ss, sizeof(s_axk_wifi_ssid_24g) - 1U);
             (void)strncpy(s_axk_wifi_ssid_5g, ss, sizeof(s_axk_wifi_ssid_5g) - 1U);
             (void)strncpy(s_axk_wifi_key, kk, sizeof(s_axk_wifi_key) - 1U);
             s_axk_wifi_quick = true;
             s_axk_wifi_quick_freq = f1;
             s_axk_wifi_quick_freq2 = f2;
-            AXK_LOGI("[wifi] saved credentials loaded: \"%s\" (freq=%u) -> quickconnect", ss,
-                     (unsigned)f1);
+            (void)memcpy(s_axk_wifi_bssid, bssid, sizeof(s_axk_wifi_bssid));
+            s_axk_wifi_bssid_valid = axk_wifi_bssid_is_valid(bssid);
+            if (s_axk_wifi_bssid_valid) {
+                char bstr[18];
+
+                axk_wifi_bssid_to_str(bssid, bstr);
+                AXK_LOGI("[wifi] saved credentials loaded: \"%s\" freq=%u bssid=%s -> bssid lock",
+                         ss, (unsigned)f1, bstr);
+            } else {
+                AXK_LOGI("[wifi] saved credentials loaded: \"%s\" (freq=%u) -> quickconnect", ss,
+                         (unsigned)f1);
+            }
         }
     }
 
@@ -623,7 +722,7 @@ bool axk_wifi_has_credentials(void)
     char kk[65];
 
     /* 以掉电保存的凭据为准：上次成功连过并写入 Flash 才算「有凭据」 */
-    return axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), NULL, NULL);
+    return axk_wifi_cred_load(ss, sizeof(ss), kk, sizeof(kk), NULL, NULL, NULL);
 }
 
 /**
@@ -657,6 +756,8 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
         (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
     }
     s_axk_wifi_quick = false;     /* 新凭据第一次普通 connect（定向扫描），成功后再存频率 */
+    (void)memset(s_axk_wifi_bssid, 0, sizeof(s_axk_wifi_bssid));
+    s_axk_wifi_bssid_valid = false; /* 新网络不能沿用旧 AP 的 BSSID 锁定 */
     s_axk_wifi_error = false;
     s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
     s_axk_wifi_switch_req = true; /* 让后台任务：当前若在线/在连 → 断旧、用新凭据重连 */

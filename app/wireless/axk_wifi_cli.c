@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "shell.h"
 
@@ -59,8 +60,34 @@ static int cmd_wifi(int argc, char **argv)
     }
 
     if ((strcmp(argv[1], "savecred") == 0) && (argc >= 4)) {
-        int32_t sr = axk_wifi_cred_save(argv[2], argv[3], 0U, 0U);
+        uint8_t bssid[6] = { 0 };
+        const uint8_t *bssid_ptr = NULL;
+        int32_t sr;
 
+        if (argc >= 5) {
+            unsigned int mac[6];
+            int n = sscanf(argv[4], "%x:%x:%x:%x:%x:%x", &mac[0], &mac[1], &mac[2], &mac[3],
+                           &mac[4], &mac[5]);
+
+            if (n == 6) {
+                uint32_t i;
+
+                for (i = 0U; i < 6U; i++) {
+                    if (mac[i] > 0xFFU) {
+                        break;
+                    }
+                    bssid[i] = (uint8_t)mac[i];
+                }
+                if (i == 6U) {
+                    bssid_ptr = bssid;
+                }
+            }
+            if (bssid_ptr == NULL) {
+                AXK_LOGE("wifi savecred: bad bssid \"%s\"", argv[4]);
+                return 0;
+            }
+        }
+        sr = axk_wifi_cred_save(argv[2], argv[3], 0U, 0U, bssid_ptr);
         AXK_LOGI("wifi savecred rc=%d (reboot to apply)", (int)sr);
         return 0;
     }
@@ -99,4 +126,4 @@ static int cmd_wifi(int argc, char **argv)
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi ps on|off | wifi setcred <ssid> <key>");
+SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi setcred <ssid> <key> | wifi savecred <ssid> <key> [bssid]");

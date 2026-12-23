@@ -261,3 +261,14 @@
 
 - preflight 通过；OTA `PASS ok bank=1`（第四次尝试成功）。OTA 后 ttyUSB0 读取窗口再次被其它 SeaHi/MCP 测试会话占用，
   未能完整抓到新固件启动 banner/物理插拔事件日志；修复路径为纯 1 行早退条件，已通过编译与 preflight。
+
+## WiFi 凭据保存追加 BSSID
+
+- 问题：`axk_wifi_cred_rec_t` 只有 SSID/密码/freq1/freq2，GOT IP 保存时未取 AP BSSID；
+  重启 quickconnect 只按 SSID+频率选网，同 SSID 多 AP 时无法锁定上次成功接入的 AP。
+- 修复：凭据记录升级 v2（追加 6 字节 BSSID，保留 v1 读取兼容，旧记录下次成功联网自动升级）；
+  GOT IP 后用 `wifi_mgmr_sta_get_bssid()` 取实际 AP BSSID 随凭据写 Flash，日志 `[wcred] ... bssid=XX:...`；
+  重连在有 BSSID 时用 `wifi_mgmr_sta_connect_params_t.bssid_str` 锁定 AP（quick 路径保留 freq1/freq2），
+  锁定连接失败则清除本轮锁定并回退纯 SSID quickconnect，避免 AP 更换后卡死。
+- CLI：`wifi savecred <ssid> <key> [XX:XX:XX:XX:XX:XX]` 支持可选 BSSID。
+- 构建通过（仅既有 address 比较 warning）；待 OTA 后复测。
