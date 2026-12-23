@@ -148,8 +148,8 @@ static void gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
     lv_obj_align(o, LV_ALIGN_TOP_RIGHT, -11, 7);
 
     if (v->state == GC_S_EMPTY) {
-        (void)gc_lab(c, "＋ 插入模块", 0x7DB4FFU, &axk_home_font18, 17, 39);
-        (void)gc_lab(c, "点击开始配对", 0x6C7480U, &axk_set_font_small13, 17, 79);
+        (void)gc_lab(c, "待接入", 0x8A929EU, &axk_home_font18, 17, 39);
+        (void)gc_lab(c, "---", 0x6C7480U, &axk_set_font_small13, 17, 79);
         return;
     }
 
