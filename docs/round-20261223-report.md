@@ -345,7 +345,7 @@
   恢复 / `off` 挂起）。删去 diag 2KB 与 ch9438lp 4KB 两个独立任务栈，新增共享 4KB worker，净少 2KB 栈预留
   以及 2 个任务控制块。原 500ms/1s 业务逻辑与 1s 喂狗节奏不变。
 - 不迁移阻塞/事件驱动任务：WiFi/SNTP/LAN OTA/DDCP poll/ch9438 rx/ccpwr/rgbled/wfg_portal 等。
-- `tests/host/test_lowfreq.c` 新增 **36 checks**；`make test-host` 现在共 61+19+36=**116 checks 全 PASS**。
+- `tests/host/test_lowfreq.c` 新增 **40 checks**；`make test-host` 现在共 61+19+40=**120 checks 全 PASS**。
 - 固件 build rc=0、preflight 通过；OTA/启动实测值见下一条追加。
 
 ### 低频任务调度器验证结果（commit 67f1a2f，bank=1）
@@ -354,9 +354,33 @@
   `[lowfreq] jobs=2 waiting=1 suspended=1 stack_free=859 words` 确认 diag WAITING、ch9438lp 初始 SUSPENDED。
 - diag 在共享 worker 中连续：`up=11s beats=10 runs=12` → `up=21s beats=20 runs=24` →
   `up=31s beats=30 runs=36`，fail=0/healthy=0，心跳/喂狗节拍延续。
-- 串口 `ch9438 auto on` → `[lowfreq] job resumed: ch9438lp`；恢复后 tick 真正运行（同代码 `f541f3e`
-  实测 `[ch9438] lp sleep (uart lowpower, idle 10000 ms)`）。`auto off` → `[lowfreq] job suspended: ch9438lp`，
+- 串口 `ch9438 auto on` → `[lowfreq] job resumed: ch9438lp`；`auto off` → `[lowfreq] job suspended: ch9438lp`；
   下一个10s窗口 `jobs=2 waiting=1 suspended=1 stack_free=835 words`。
-- 栈水位：共享 worker 4KB=1024 words，首窗 free859、后来最低835（此前 f541f3e 见795）；LVGL 6883 free；
-  chddcp scan513 free；chddcp poll在新插件在线时732 free。未缩 worker 栈，保留余量。
+  **`[ch9438] lp sleep` 的唯一一条日志（21:05:13.948）来自前一构建 `f541f3e`（那次 bank=0），不是 67f1a2f
+  这次**；该次 on 后只开了6.3s不到10s阈值就 off。两构建差异仅 lowfreq 计数/日志，功能路径相同，但不能把
+  lp sleep 算作 67 本次日志。
+- 栈水位（M3 子智能体复核后更正）：共享 worker 4KB=1024 words；67f1a2f 采样首窗 free859 → 835 → 791 →
+  最低 **751 words**（21:08:38 起持续），即最差观测空闲 **73.3%**（已用273 words≈1092B）。
+  **此前写“最低835/余量81%”是漏掉后段样本的过度声明，作废。** 前面 f541f3e 也看到过 779/795/751（最低751）。
+  LVGL 6883 free；chddcp scan513 free；chddcp poll在新插件在线时732 free。余量仍约1KB，不缩 worker 栈。
 - 详细硬件证据见 `docs/lowfreq-scheduler-evidence-20261223.md`。
+- 子智能体验收：M1 PASS（核心边界缺陷 R1/R2/R3 已修：限制 period≤INT32_MAX、长睡眠60s分段、完成后重排）；
+  M2 PASS（迁移等价性/build/preflight/120 checks；保留 SPI 锁无超时上界与 diag 同 worker 的既有风险为注意事项）；
+  M3 第一次 FAIL（栈水位文档漏样本/夸大余量、跨构建 lp sleep 表述），已按上面更正。
+
+### 最终边界修复构建 6758172（bank=0）
+
+- 针对 M1 指出的边界提交6758172并重新OTA：`PASS 75.06s ok bank=0（第3次）`；启动
+  `21:15:47.963 [boot] fw bank=0 ver=0.1.0-dev commit=6758172`。
+- `21:15:53.990 [lowfreq] jobs=2 waiting=1 suspended=1 stack_free=891` →后续845；
+  `21:16:27.883 auto on`→`job resumed: ch9438lp`；`21:16:34.040 waiting=2 suspended=0 stack_free=845`；
+  `21:16:37.244` **本最终构建**出现 `[ch9438] lp sleep (uart lowpower, idle 10000 ms)`；
+  `21:16:39.557 auto off`→`job suspended: ch9438lp`；21:16:44.186 回到 waiting1/suspended1/845。
+- 本次 auto 开启超过10s，在活动 CH3 aipi-relay 上确曾触发 `uart7 tx stuck`（原有 auto 低功耗与活动DDCP
+  冲突）；已立即 `ch9438 alllp off` 恢复UART。实测也说明 auto off 仅暂停自动任务，不唤醒已低功耗UART，
+  需显式 alllp off/复位——该原功能边界已记录。
+- diag 连续 `up=11s beats=10 runs=12` →…→`up=71s beats=70 runs=84`，miss=1无reset/panic。
+- 最终构建已采 worker stack_free：初期891→845，后至21:17:44已采最低 **779/1024 words**（~76.1%空闲，
+  已用245 words≈980B）；67f1a2f历史样本曾更低到751（73.3%）。两份样本都非满载最差，不排除最终构建
+  后续更深；仍保留4KB worker不缩栈。
+- 证据与更正见 `docs/lowfreq-scheduler-evidence-20261223.md`；所有120 host checks重新通过。
