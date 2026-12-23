@@ -364,9 +364,19 @@
   **此前写“最低835/余量81%”是漏掉后段样本的过度声明，作废。** 前面 f541f3e 也看到过 779/795/751（最低751）。
   LVGL 6883 free；chddcp scan513 free；chddcp poll在新插件在线时732 free。余量仍约1KB，不缩 worker 栈。
 - 详细硬件证据见 `docs/lowfreq-scheduler-evidence-20261223.md`。
-- 子智能体验收：M1 PASS（核心边界缺陷 R1/R2/R3 已修：限制 period≤INT32_MAX、长睡眠60s分段、完成后重排）；
-  M2 PASS（迁移等价性/build/preflight/120 checks；保留 SPI 锁无超时上界与 diag 同 worker 的既有风险为注意事项）；
-  M3 第一次 FAIL（栈水位文档漏样本/夸大余量、跨构建 lp sleep 表述），已按上面更正。
+- 子智能体验收（均有独立测试/命令输出）：
+  - **M1 PASS（初验 0ecbefa；6758172 修复后复验 PASS）**：`make test-host` 120 checks（-Werror）连跑3次全过；
+    子智能体独立 harness 44 checks 复验 R1/R2/R3 已修：0/>INT32_MAX 周期被拒、长等待在1kHz下按60s分段
+    （不再 pdMS_TO_TICKS 溢出空转）、迟到<周期按完成时刻重排不连跑；**无阻断缺陷**。保留注意项：host stub
+    的临界区/notify为空、worker循环主要靠走查；首次 start 仅单任务调用。
+  - **M2 PASS（初验0ecbefa；6758172增量复验PASS）**：diag 1s beats/心跳/自检/10s快照/喂狗顺序、
+    ch9438默认SUSPENDED与CLI resume/suspend、持久ctx均等价；build/preflight/120 checks过。注意项：
+    CH9438 SPI 锁 `portMAX_DELAY`+poll无超时上界为既有驱动风险，共享worker后若SPI卡死可能拖住diag喂狗；
+    以及 auto低功耗与活动DDCP不兼容（本次实测复现并alllp off恢复）。
+  - **M3：初验FAIL（文档夸大栈余量/跨构建表述）→ 更正后复验 PASS**：最终6758172自身日志已含
+    `job resumed`/`waiting=2 suspended=0`/`job suspended`/`waiting=1 suspended=1` 与 **`[ch9438] lp sleep`**；
+    OTA bank=0、boot `commit=6758172`、diag节拍连续到 up=171s 均独立核实；修正后的栈样本为空闲767 words，
+    并明确不是满载最坏值。仍保留：真实触摸、真实插件S5/热插拔、六路真实并发/最差栈水位、FAULT真机注入。
 
 ### 最终边界修复构建 6758172（bank=0）
 
