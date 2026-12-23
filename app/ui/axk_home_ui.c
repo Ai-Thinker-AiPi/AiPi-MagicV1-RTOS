@@ -38,6 +38,7 @@
 #include "axk_settings.h"
 #include "axk_wifi_cred.h"
 #include "axk_host_ctrl_app.h"
+#include "axk_gcard.h"
 #include "axk_wifi_portal.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
@@ -7280,6 +7281,7 @@ static void axk_home_gesture_bubble(lv_obj_t *o)
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
+    axk_gcard_preview_poll(s_home_screen);
     axk_ddcp_power_telemetry_t tel = {0};
     bool connected = false;
     bool usb_ready = false;
