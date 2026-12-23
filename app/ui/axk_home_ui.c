@@ -37,6 +37,7 @@
 #include "axk_wifi.h"
 #include "axk_settings.h"
 #include "axk_wifi_cred.h"
+#include "axk_host_ctrl_app.h"
 #include "axk_wifi_portal.h"
 #include "axk_backlight.h"
 #include "axk_touch_cst820.h"
@@ -7342,7 +7343,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                                                                                     : ((wifi_state == 3) ? "error" : "offline")));
         }
     }
-    usb_ready = axk_usb_cdc_ready();
+    usb_ready = (axk_usb_cdc_ready() && (axk_host_ctrl_app_host_online() != 0U)) ? 1U : 0U;   /* 上位机已连接才算 */
     if ((int32_t)usb_ready != s_last_usb) {
         lv_obj_set_style_bg_color(s_usb_dot,
                                   lv_color_hex(usb_ready ? AXK_HOME_COLOR_ACCENT : AXK_HOME_COLOR_GRAY), 0);

@@ -52,4 +52,11 @@ axk_host_ctrl_t *axk_host_ctrl_app_ctx(void);
  */
 uint8_t axk_host_ctrl_app_ready(void);
 
+/**
+ * @brief 上位机是否已连接（收到过 host 的 0x01/0x02 传输且 10s 内有活动；USB 仅枚举不算）
+ *
+ * @return uint8_t 1 = 已连接；0 = 未连接
+ */
+uint8_t axk_host_ctrl_app_host_online(void);
+
 #endif /* AXK_HOST_CTRL_APP_H */

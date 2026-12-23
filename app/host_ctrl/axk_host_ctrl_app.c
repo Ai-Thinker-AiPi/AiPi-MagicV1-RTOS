@@ -18,6 +18,7 @@
 #include "axk_boot_meta.h"
 #include "axk_prog_runtime.h"
 #include "aipi_os_io.h"
+#include "aipi_os_usb_cdc.h"
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
 #include "axk/comm/axk_cap_report.h"
@@ -52,6 +53,11 @@ static uint8_t s_axk_hc_report_auto_done;
 static uint8_t s_axk_hc_report_auto_pending;
 /** @brief 本次启动的 boot_id（每次启动不同即可，host 用来丢弃旧 boot 的 state） */
 static uint32_t s_axk_hc_boot_id;
+/** @brief 上位机（host-control 客户端）是否连接过：收到过 host 的 0x01/0x02 传输才算 */
+static uint8_t s_axk_hc_host_seen;
+static uint32_t s_axk_hc_host_last_ms;
+/** @brief 上位机活动超时：超过这么久没有 host 传输 → 视为已断开 */
+#define AXK_HC_HOST_IDLE_TIMEOUT_MS 10000U
 
 /**
  * @brief cap.invoke 产品侧分派：power → axk_ddcp_app_call；CH1..CH6 → axk_ch_ddcp_call
@@ -427,6 +433,9 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
     if ((s_axk_hc_ready == 0U) || (payload == NULL) || (len == 0U)) {
         return;
     }
+    /* 上位机已连接：只有收到 host 的 0x01/0x02 传输才算（USB 仅枚举/接电脑不算） */
+    s_axk_hc_host_seen = 1U;
+    s_axk_hc_host_last_ms = axk_board_time_ms();
     if (payload[0] == 0x02U) {
         if (axk_hc_try_program_reload((const char *)(payload + 1U), len - 1U, out, out_cap,
                                       &out_len) != 0U) {
@@ -548,4 +557,28 @@ axk_host_ctrl_t *axk_host_ctrl_app_ctx(void)
 uint8_t axk_host_ctrl_app_ready(void)
 {
     return s_axk_hc_ready;
+}
+
+/**
+ * @brief 上位机是否已连接（收到过 host 的 0x01/0x02 传输，且 10s 内还有活动）
+ *
+ * @return uint8_t 1 = 已连接；0 = 未连接（含只插 USB 到电脑、仅枚举的情况）
+ * @note USB 未 ready（拔线/重枚举）时清掉 seen：重插后必须等上位机重新发传输才算。
+ */
+uint8_t axk_host_ctrl_app_host_online(void)
+{
+    if (s_axk_hc_ready == 0U) {
+        return 0U;
+    }
+    if (!axk_usb_cdc_ready()) {
+        s_axk_hc_host_seen = 0U;
+        return 0U;
+    }
+    if (s_axk_hc_host_seen == 0U) {
+        return 0U;
+    }
+    if ((uint32_t)(axk_board_time_ms() - s_axk_hc_host_last_ms) >= AXK_HC_HOST_IDLE_TIMEOUT_MS) {
+        return 0U;
+    }
+    return 1U;
 }
