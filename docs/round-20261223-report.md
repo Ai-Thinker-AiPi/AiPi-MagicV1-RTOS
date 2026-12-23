@@ -170,3 +170,12 @@
   - `GC_K_STATE`（binary_sensor/occupancy）与 `GC_K_SWITCH`（switch/actuator）：状态词
     `LV_ALIGN_TOP_MID(0, 24)` → `(0, 34)`，其可选副说明 `y=59` → `y=63`（跟随下移，避免压字）。
 - 仅改 `axk_gcard.c` 的 y 坐标/对齐；x、字号、颜色、文案与详情逻辑不变。
+
+- 1cf37ea 构建 rc=0；仅此一次 OTA：`PASS ok bank=0`（第 5 次尝试成功）；启动日志
+  `[boot] fw bank=0 ... commit=1cf37ea`。以后未再重烧。
+- 同一固件 `1cf37ea` 下用 ACM0 模拟器改 `/tmp/ddcp_mode` + 板子串口复位重新握手（不烧录）依次验证：
+  aht20 → `ch2 READY caps=1` / `card=sensor ... value mask=0x03` / `card=模拟温湿度 value=25.1°C H 48.1 %`；
+  generic → `ch2 READY caps=4` / `generic fields=4` / `card=aipi-sim-generic value=250°C t2 480 %`；
+  switch → `ch2 READY caps=1` / `card=switch ... fields=1` / `card=模拟开关 value=0`。三次 boot 日志 commit 均为
+  `1cf37ea`，未重烧；当前停在 switch 模式（CH2）。
+- 仅改 y：`GC_VALUE_TOP=34` 已被单值数值、状态/开关主值共用；所有卡片值在相同垂直基准上。
