@@ -9,5 +9,8 @@ BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, voi
 void vTaskDelay(TickType_t ticks);
 void vTaskDelete(TaskHandle_t task);
 TickType_t xTaskGetTickCount(void);
+void taskYIELD(void);
+BaseType_t xTaskNotifyGive(TaskHandle_t task);
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait);
 
 #endif

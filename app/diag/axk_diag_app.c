@@ -18,11 +18,9 @@
 
 #include "axk/common/axk_log.h"
 #include "axk/kernel/axk_osal.h"
+#include "axk_lowfreq.h"
 
 #include "axk_ddcp_app.h"      /* app/ddcp 已在 include 路径里 */
-
-/** @brief T5 任务栈（只做计数与打印） */
-#define DIAG_STACK_BYTES    2048U
 
 /** @brief 心跳/自检周期（毫秒） */
 #define DIAG_TICK_MS        1000U
@@ -41,6 +39,8 @@ static axk_diag_ctx_t s_diag;
 
 /** @brief 是否已启动 */
 static volatile uint8_t s_started;
+/** @brief 低频调度器中的 diag 作业句柄（代替原 2KB 独立任务栈） */
+static axk_lowfreq_job_t *s_diag_job;
 
 /** @brief 上一次 DDCP 错误计数（算增量用） */
 static uint32_t s_last_err;
@@ -117,55 +117,32 @@ static int32_t diag_check_stack(axk_diag_t *code)
 }
 
 /**
- * @brief T5 任务：1 s 心跳 + 自检，10 s 打印快照
+ * @brief T5 周期作业：1s 心跳 + 自检，10s 打印快照 + 喂看门狗（在低频 worker 上下文执行）
  *
- * @param[in] arg 未使用
- * @return    int32_t 不返回
- */
-static int32_t diag_task(void *arg)
-{
-    uint32_t next = diag_now_ms() + DIAG_TICK_MS;
-
-    (void)arg;
-    for (;;) {
-        uint32_t             now = diag_now_ms();
-        axk_diag_status_t    st;
-
-        (void)axk_diag_beat(&s_diag, now);
-        (void)axk_diag_tick(&s_diag, now);
-        if (g_axk_osal->wdg_feed != NULL) {
-            g_axk_osal->wdg_feed();     /* 看门狗：诊断任务 1s 心跳喂（AON WDT，4s 超时） */
-        }
-
-        s_ticks++;
-        if ((s_ticks % DIAG_LOG_SEC) == 0U) {
-            if (axk_diag_app_snapshot(&st) == AXK_OK) {
-                AXK_LOGI("[diag] up=%us beats=%u miss=%u runs=%u fail=%u fault=%u last=%d healthy=%u",
-                         (unsigned)(st.uptime_ms / 1000U), (unsigned)st.heartbeats, (unsigned)st.misses,
-                         (unsigned)st.check_runs, (unsigned)st.check_fails, (unsigned)st.faults,
-                         (int)st.last_fault, (unsigned)st.healthy);
-            }
-        }
-
-        next += DIAG_TICK_MS;
-        if ((int32_t)(diag_now_ms() - next) >= 0) {
-            next = diag_now_ms() + DIAG_TICK_MS;    /* 落后就丢欠账，不连跑 */
-        }
-        (void)g_axk_osal->task_delay_until(next);
-    }
-
-    return AXK_OK;      /* 不可达 */
-}
-
-/**
- * @brief 诊断任务的原生 FreeRTOS 入口（包装 OSAL 风格的 int32_t 任务函数）
- *
- * @param[in] arg 未使用
+ * @param[in] ctx 未使用
  * @return void
+ * @note 必须保持非阻塞、短执行：本作业与其它低频作业共享 worker 栈。
  */
-static void axk_diag_task_entry(void *arg)
+static void axk_diag_job_tick(void *ctx)
 {
-    (void)diag_task(arg);
+    uint32_t now = diag_now_ms();
+    axk_diag_status_t st;
+
+    (void)ctx;
+    (void)axk_diag_beat(&s_diag, now);
+    (void)axk_diag_tick(&s_diag, now);
+    if ((g_axk_osal != NULL) && (g_axk_osal->wdg_feed != NULL)) {
+        g_axk_osal->wdg_feed();     /* 看门狗：1s 心跳喂（AON WDT，4s 超时） */
+    }
+    s_ticks++;
+    if ((s_ticks % DIAG_LOG_SEC) == 0U) {
+        if (axk_diag_app_snapshot(&st) == AXK_OK) {
+            AXK_LOGI("[diag] up=%us beats=%u miss=%u runs=%u fail=%u fault=%u last=%d healthy=%u",
+                     (unsigned)(st.uptime_ms / 1000U), (unsigned)st.heartbeats, (unsigned)st.misses,
+                     (unsigned)st.check_runs, (unsigned)st.check_fails, (unsigned)st.faults,
+                     (int)st.last_fault, (unsigned)st.healthy);
+        }
+    }
 }
 
 /**
@@ -177,6 +154,9 @@ int32_t axk_diag_app_start(void)
 {
     uint32_t now = diag_now_ms();
 
+    if (s_started != 0U) {
+        return AXK_OK;
+    }
     if (g_axk_osal == NULL) {
         return AXK_ERROR;
     }
@@ -189,10 +169,10 @@ int32_t axk_diag_app_start(void)
     if (axk_diag_check_add(&s_diag, "stack", diag_check_stack, DIAG_TICK_MS * 5U, now) != AXK_OK) {
         return AXK_ERROR;
     }
-    /* 诊断是产品侧低优先级后台任务：用原生 FreeRTOS 任务（堆分配栈），
-     * 不占 AIPI-OS 6 个静态任务槽（osboot / ddcp rx,boot,event / link / 自检 t1）。 */
-    if (xTaskCreate(axk_diag_task_entry, "diag", DIAG_STACK_BYTES / sizeof(StackType_t), NULL,
-                    (UBaseType_t)(tskIDLE_PRIORITY + 2U), NULL) != pdPASS) {
+    /* 诊断/心跳/喂狗并入低频调度器：与 ch9438 低功耗作业共享一个 4KB worker 栈，
+     * 不再单独占 2KB 的 diag 任务栈。diag 作业始终 WAITING，不允许被 suspend。 */
+    s_diag_job = axk_lowfreq_register("diag", DIAG_TICK_MS, axk_diag_job_tick, NULL);
+    if (s_diag_job == NULL) {
         return AXK_ERROR;
     }
     s_started = 1U;

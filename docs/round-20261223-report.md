@@ -335,3 +335,15 @@
   这是开机阶段日志，不能替代详情打开/六路真实插件并发时的最小余量验收；本轮未新增该项硬件结论。
 - 现有实机仍没有真实新插件可插：CH1–CH6 本轮均为 EMPTY（`handshake FAIL rx=0`），FAULT 自动恢复只在 host
   单测和代码路径验证；真实触摸、真实插件 S5 与六路真实串口并发仍未验收（不冒充通过）。
+
+## 低频率任务调度器（2026-12-23 晚，新增）
+
+- 新增 `app/core/axk_lowfreq.c/.h`：静态 8 槽作业表 + 一个 4KB 共享 worker；作业级 WAITING/RUNNING/
+  SUSPENDED 状态机，`suspend/resume`（tick 可自挂起）、静态注册、无等待作业时 `ulTaskNotifyTake`
+  无限期阻塞、定期 `[lowfreq] jobs=N stack_free=X words` 观测。**不用 vTaskSuspend**（不释放栈）。
+- 已迁移：`diag`（1000ms，始终 WAITING）和 `ch9438 auto lowpower`（500ms，默认 SUSPENDED，`ch9438 auto on`
+  恢复 / `off` 挂起）。删去 diag 2KB 与 ch9438lp 4KB 两个独立任务栈，新增共享 4KB worker，净少 2KB 栈预留
+  以及 2 个任务控制块。原 500ms/1s 业务逻辑与 1s 喂狗节奏不变。
+- 不迁移阻塞/事件驱动任务：WiFi/SNTP/LAN OTA/DDCP poll/ch9438 rx/ccpwr/rgbled/wfg_portal 等。
+- `tests/host/test_lowfreq.c` 新增 **36 checks**；`make test-host` 现在共 61+19+36=**116 checks 全 PASS**。
+- 固件 build rc=0、preflight 通过；OTA/启动实测值见下一条追加。

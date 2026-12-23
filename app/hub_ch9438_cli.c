@@ -28,6 +28,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
 #include "axk_ch_ddcp.h"
+#include "axk_lowfreq.h"
 
 /** @brief 空闲多久进入低功耗 */
 #define AXK_CH9438_IDLE_MS 10000U
@@ -70,7 +71,15 @@ static void axk_ch9438_mon_cb(uint8_t port, const uint8_t *data, uint32_t len)
 }
 
 static volatile bool s_ch_auto;
-static TaskHandle_t s_ch_task;
+/** @brief 低频调度器中的 CH9438 自动低功耗作业（代替原 4KB 独立任务） */
+static axk_lowfreq_job_t *s_ch_job;
+/** @brief CH9438 自动低功耗作业的持久上下文（原任务局部变量） */
+typedef struct {
+    uint32_t last_bytes;
+    uint32_t idle_ms;
+    uint8_t sleeping;
+} axk_ch9438_lp_ctx_t;
+static axk_ch9438_lp_ctx_t s_ch_lp_ctx;
 
 /**
  * @brief 八路全开/全关单串口低功耗
@@ -103,59 +112,56 @@ static bool axk_ch9438_any_rx(void)
 }
 
 /**
- * @brief 自动休眠任务
+ * @brief CH9438 自动休眠作业 tick（低频 worker 上下文，非阻塞短执行）
  *
- * @param[in] arg 未使用
+ * @param[in] ctx 指向 axk_ch9438_lp_ctx_t 的持久上下文
  * @return void
+ * @note 仅 `ch9438 auto on` 时处于 WAITING；关闭时由 CLI 置 SUSPENDED，不占唤醒节拍。
  */
-static void axk_ch9438_lp_task(void *arg)
+static void axk_ch9438_lp_tick(void *ctx)
 {
-    uint32_t last_bytes = 0U;
-    uint32_t idle_ms = 0U;
-    bool sleeping = false;
+    axk_ch9438_lp_ctx_t *lp = (axk_ch9438_lp_ctx_t *)ctx;
 
-    (void)arg;
+    if (lp == NULL) {
+        return;
+    }
+    if (!s_ch_auto) {
+        (void)axk_lowfreq_suspend(s_ch_job);
+        return;
+    }
 
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(AXK_CH9438_POLL_MS));
-
-        if (!s_ch_auto) {
-            continue;
+    if (lp->sleeping != 0U) {
+        /* 睡眠中：这次 SPI 访问本身就会把芯片唤醒（CS 下降沿），
+         * 读完 FIFO 若没数据就再睡回去。 */
+        if (axk_ch9438_any_rx()) {
+            axk_ch9438_all_lp(false);
+            lp->sleeping = 0U;
+            lp->idle_ms = 0U;
+            lp->last_bytes = axk_ch9438_rx_bytes(0U) + axk_ch9438_rx_bytes(1U);
+            AXK_LOGI("[ch9438] lp wake (rx)");
         }
+        return;
+    }
 
-        if (sleeping) {
-            /* 睡眠中：这次 SPI 访问本身就会把芯片唤醒（CS 下降沿），
-             * 读完 FIFO 若没数据就再睡回去。 */
-            if (axk_ch9438_any_rx()) {
-                axk_ch9438_all_lp(false);
-                sleeping = false;
-                idle_ms = 0U;
-                last_bytes = axk_ch9438_rx_bytes(0U) + axk_ch9438_rx_bytes(1U);
-                AXK_LOGI("[ch9438] lp wake (rx)");
-            }
-            continue;
+    {
+        uint32_t bytes = axk_ch9438_rx_bytes(0U) + axk_ch9438_rx_bytes(1U);
+
+        if (bytes != lp->last_bytes) {
+            lp->last_bytes = bytes;
+            lp->idle_ms = 0U;
+        } else {
+            lp->idle_ms += AXK_CH9438_POLL_MS;
         }
+    }
 
-        {
-            uint32_t bytes = axk_ch9438_rx_bytes(0U) + axk_ch9438_rx_bytes(1U);
-
-            if (bytes != last_bytes) {
-                last_bytes = bytes;
-                idle_ms = 0U;
-            } else {
-                idle_ms += AXK_CH9438_POLL_MS;
-            }
-        }
-
-        if (idle_ms >= AXK_CH9438_IDLE_MS) {
-            /* 只用单串口 LOWPOWER（IER bit6）：关掉 8 路 UART 的基准时钟来省电。
-             * 不动芯片级 4AH 睡眠：实测芯片级睡眠是"粘住"的，每次 SPI 访问后又会
-             * 重新睡下去，导致后续读回 0xFF、SPI 无法恢复（SLEEP 唤醒要几 ms，
-             * SHUT 唤醒会复位芯片必须重新初始化）。 */
-            axk_ch9438_all_lp(true);
-            sleeping = true;
-            AXK_LOGI("[ch9438] lp sleep (uart lowpower, idle %u ms)", (unsigned)idle_ms);
-        }
+    if (lp->idle_ms >= AXK_CH9438_IDLE_MS) {
+        /* 只用单串口 LOWPOWER（IER bit6）：关掉 8 路 UART 的基准时钟来省电。
+         * 不动芯片级 4AH 睡眠：实测芯片级睡眠是"粘住"的，每次 SPI 访问后又会
+         * 重新睡下去，导致后续读回 0xFF、SPI 无法恢复（SLEEP 唤醒要几 ms，
+         * SHUT 唤醒会复位芯片必须重新初始化）。 */
+        axk_ch9438_all_lp(true);
+        lp->sleeping = 1U;
+        AXK_LOGI("[ch9438] lp sleep (uart lowpower, idle %u ms)", (unsigned)lp->idle_ms);
     }
 }
 
@@ -593,6 +599,13 @@ static int cmd_ch9438(int argc, char **argv)
 
     if ((strcmp(argv[1], "auto") == 0) && (argc >= 3)) {
         s_ch_auto = (strcmp(argv[2], "on") == 0);
+        if (s_ch_job != NULL) {
+            if (s_ch_auto) {
+                (void)axk_lowfreq_resume(s_ch_job);   /* 挂起态 → WAITING（立即到期） */
+            } else {
+                (void)axk_lowfreq_suspend(s_ch_job);  /* 不工作 → SUSPENDED，不排期 */
+            }
+        }
         AXK_LOGI("ch9438 auto lowpower %s (idle %u ms)", s_ch_auto ? "on" : "off",
                  (unsigned)AXK_CH9438_IDLE_MS);
         return 0;
@@ -606,13 +619,16 @@ SHELL_CMD_EXPORT_ALIAS(cmd_ch9438, ch9438, "CH9438: status|rx|uart|baud|probe|tx
 
 int32_t axk_ch9438_cli_start(void)
 {
-    if (s_ch_task != NULL) {
+    if (s_ch_job != NULL) {
         return 0;
     }
-    if (xTaskCreate(axk_ch9438_lp_task, "axk_ch9438lp", (4U * 1024U) / sizeof(StackType_t), NULL,
-                    tskIDLE_PRIORITY + 1U, &s_ch_task) != pdPASS) {
-        s_ch_task = NULL;
+    s_ch_job = axk_lowfreq_register("ch9438lp", AXK_CH9438_POLL_MS, axk_ch9438_lp_tick,
+                                    &s_ch_lp_ctx);
+    if (s_ch_job == NULL) {
         return -1;
+    }
+    if (!s_ch_auto) {
+        (void)axk_lowfreq_suspend(s_ch_job);   /* 默认不自动休眠：不工作就挂起，不占调度 */
     }
     /* CH1..CH6 → UART3,6,7,4,0,1。打开接收中断做只读监视：
      * 收到数据只进环形缓冲并打日志，不回写插件，也不干扰 DDCP 的 UART2。 */

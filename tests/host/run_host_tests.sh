@@ -18,3 +18,8 @@ echo "== test_gcard_model =="
 # shellcheck disable=SC2086
 $CC $CFLAGS $INC -o "$OUT/test_gcard_model" "$ROOT/tests/host/test_gcard_model.c"
 "$OUT/test_gcard_model"
+
+echo "== test_lowfreq =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -I"$ROOT/app/core" -o "$OUT/test_lowfreq" "$ROOT/tests/host/test_lowfreq.c"
+"$OUT/test_lowfreq"

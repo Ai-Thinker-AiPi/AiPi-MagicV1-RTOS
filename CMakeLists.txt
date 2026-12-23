@@ -147,6 +147,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/service/axk_app_service.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_core_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_crc32.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_lowfreq.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/capability/axk_led_cap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl/axk_host_ctrl_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl/axk_prog_runtime.c
