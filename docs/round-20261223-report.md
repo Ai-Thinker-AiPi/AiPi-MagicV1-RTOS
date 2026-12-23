@@ -144,3 +144,19 @@
   - 其余 manifest 字段按顺序进「设备信息」区行（key 宽 68、13px 灰 key + 14px 浅色值），模板元数据行
     数值型 4 行 / 状态型 3 行 / 开关 2 行；总计行数压到 ≤8，面板高度按行数计算。
   - 不再使用之前自创的字段清单 + 底部「切换」按钮；详情用实际快照重建，`刷新`只触发该通道全字段 poll。
+
+### 本轮详情/主值修改的 OTA 与运行验证
+
+- 代码提交 `1308320` 重写详情弹层、主值 NUM1 居中偏移 6→10 / MULTI 主值 y27→34；`bfd8d4d` 修正 hero
+  主字段引用并加 `gcard detail <1-6>` 调试入口；`abf3af3` 把该入口延后到 1s LVGL 定时器上下文消费
+  （首版在 shell 任务里直接 build LVGL 对象会触发看门狗，已修正）。
+- `make ... -j8` rc=0；`preflight` 通过；UART OTA `PASS ok bank=1`（`abf3af3`），启动
+  `[boot] fw bank=1 ... commit=abf3af3`；CH2/AHT20 模拟器下设备端 `ch2 READY`、`card=模拟温湿度`
+  → 发送 `gcard detail 2` 后日志 `[ui] gcard detail CH2 open`，连续观察期间无 panic、无重启
+  （此前直接调用路径已证实会看门狗复位，延后到 LVGL 上下文后不再出现）。
+- 详情页按原稿重写为：标题 + 状态 chip → 数值/状态 hero + 副读数/更新时间/说明 → 分割线 → manifest
+  非 hero 字段 + 设备信息行 → [关闭][刷新]；switch/actuator 增加 56px「电源开关」控制条（60×34 开关），
+  不再使用自创字段列表与底部[切换]。实际触摸点击/开关切换仍待人工点按确认；`gcard detail 2` 已能打开
+  并稳定渲染数值型详情。
+- **主值高度**：按用户“还需往下调”的反馈，本次 NUM1 offset 6→10、MULTI 主值 top 27→34。
+- 当前设备运行 `abf3af3`（bank=1），CH2 AHT20 模拟器保持运行，详情页处于打开状态供目视确认。
