@@ -604,3 +604,24 @@ int32_t axk_ddcp_app_stats(uint32_t *timeout, uint32_t *drop, uint32_t *stale, u
     }
     return AXK_OK;
 }
+
+
+/**
+ * @brief 取 power DDCP 传输层实例（capability.report 用）
+ *
+ * @return const axk_ddcp_transport_t* 静态实例
+ */
+const axk_ddcp_transport_t *axk_ddcp_app_transport_get(void)
+{
+    return &s_tp;
+}
+
+/**
+ * @brief 取 power DDCP 能力注册表（capability.report 用）
+ *
+ * @return const axk_cap_reg_t* 静态实例
+ */
+const axk_cap_reg_t *axk_ddcp_app_reg_get(void)
+{
+    return &s_reg;
+}

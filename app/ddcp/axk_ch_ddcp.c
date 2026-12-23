@@ -576,3 +576,28 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     axk_ch_ddcp_bus_give();
     return ret;
 }
+
+
+/**
+ * @brief 取某通道 DDCP 传输层实例（capability.report 用）
+ *
+ * @param[in] ch 逻辑通道 0..5
+ * @return const axk_ddcp_transport_t* 实例；ch 越界返回空
+ */
+const axk_ddcp_transport_t *axk_ch_ddcp_transport_get(uint8_t ch)
+{
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return NULL;
+    }
+    return &s_tp[ch];
+}
+
+/**
+ * @brief 取 CH 侧 DDCP 能力注册表（capability.report 用）
+ *
+ * @return const axk_cap_reg_t* 静态实例
+ */
+const axk_cap_reg_t *axk_ch_ddcp_reg_get(void)
+{
+    return &s_reg;
+}

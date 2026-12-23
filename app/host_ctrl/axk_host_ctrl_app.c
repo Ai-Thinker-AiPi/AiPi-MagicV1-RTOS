@@ -16,6 +16,9 @@
 #include "axk_link_app.h"
 #include "axk_app_service.h"
 #include "axk_boot_meta.h"
+#include "axk_ddcp_app.h"
+#include "axk_ch_ddcp.h"
+#include "axk/comm/axk_cap_report.h"
 
 /** @brief W2 响应发送的 xfer_id（与 console 0x6000 / bulk 0x7000 段区分） */
 #define AXK_HC_RESP_XFER_ID 0x6100U
@@ -40,6 +43,129 @@ static axk_hc_resp_state_t s_axk_hc_resp_state;
 /** @brief 已落盘的 period_ms（避免重复写 flash） */
 static uint32_t s_axk_hc_period_saved;
 
+/** @brief capability.report 的 JSON 暂存区（13,615B）：放 PSRAM，不占内部 RAM */
+__attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_hc_report_buf[AXK_HOST_CTRL_REPORT_MAX];
+/** @brief 连接后自动上报 capability.report（首个 0x02 请求成功后一次） */
+static uint8_t s_axk_hc_report_auto_done;
+static uint8_t s_axk_hc_report_auto_pending;
+
+/**
+ * @brief cap.invoke 产品侧分派：power → axk_ddcp_app_call；CH1..CH6 → axk_ch_ddcp_call
+ *
+ * @param[in] user 未使用
+ * @param[in] source "power" 或 "CH1".."CH6"
+ * @param[in] plugin_id 插件号
+ * @param[in] cap_id 能力号
+ * @param[in] in 入参
+ * @param[out] out 返回值
+ * @return int32_t AXK_OK 成功；其它失败（host_ctrl 回 CAP_FAIL）
+ */
+static int32_t axk_hc_cap_invoke_cb(void *user, const char *source, uint8_t plugin_id,
+                                    uint8_t cap_id, int16_t in, int16_t *out)
+{
+    (void)user;
+    if ((source == NULL) || (out == NULL)) {
+        return AXK_ERROR;
+    }
+    if (strcmp(source, "power") == 0) {
+        return axk_ddcp_app_call(plugin_id, cap_id, in, out);
+    }
+    if ((source[0] == 'C') && (source[1] == 'H') && (source[2] >= '1') && (source[2] <= '6') &&
+        (source[3] == '\0')) {
+        return axk_ch_ddcp_call((uint8_t)(source[2] - '1'), plugin_id, cap_id, in, out);
+    }
+    AXK_LOGW("[w2] cap.invoke: unknown source '%s'", source);
+    return AXK_ERROR;
+}
+
+/**
+ * @brief capability.report 来源提供器：index 0=power，1..6=CH1..CH6
+ *
+ * @param[in] user 未使用
+ * @param[in] index 来源序号
+ * @param[out] source 来源名
+ * @param[out] buf 报告 JSON 缓冲
+ * @param[in] cap 容量
+ * @param[out] len 长度
+ * @return int32_t AXK_OK 成功；AXK_ERROR 枚举结束/失败
+ */
+static int32_t axk_hc_report_provider(void *user, uint16_t index, const char **source,
+                                      char *buf, uint32_t cap, uint32_t *len)
+{
+    static const char *const ch_names[6] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6"};
+
+    (void)user;
+    if (index == 0U) {
+        *source = "power";
+        if (axk_ddcp_cap_report_json(axk_ddcp_app_transport_get(), axk_ddcp_app_reg_get(), buf, cap,
+                                     len) != AXK_OK) {
+            return AXK_ERROR;
+        }
+        return AXK_OK;
+    }
+    if (index <= 6U) {
+        uint8_t ch = (uint8_t)(index - 1U);
+        const axk_ch_slot_t *slot = axk_ch_ddcp_slot(ch);
+
+        *source = ch_names[ch];
+        if (axk_ddcp_cap_report_json_with_display(
+                axk_ch_ddcp_transport_get(ch), axk_ch_ddcp_reg_get(),
+                ((slot != NULL) && (slot->state == AXK_CH_DDCP_SLOT_READY)) ? &slot->manifest : NULL,
+                buf, cap, len) != AXK_OK) {
+            return AXK_ERROR;
+        }
+        return AXK_OK;
+    }
+    return AXK_ERROR;
+}
+
+/**
+ * @brief capability.report 分片泵：响应发送空闲时，逐片取 next 并走同一 0x02 发送状态机
+ *
+ * @return void
+ */
+static void axk_hc_report_pump(void)
+{
+    char *out = (char *)&s_axk_hc_resp[1];
+    uint32_t cap = (uint32_t)sizeof(s_axk_hc_resp) - 1U;
+    uint32_t len = 0U;
+    int32_t rc;
+
+    if (s_axk_hc_report_auto_pending != 0U) {
+        if (s_axk_hc.report_active != 0U) {
+            s_axk_hc_report_auto_pending = 0U;   /* 请求已触发枚举 → 不重复 start */
+        } else {
+            s_axk_hc_report_auto_pending = 0U;
+            if (axk_host_ctrl_start_capability_report(&s_axk_hc) == AXK_OK) {
+            AXK_LOGI("[w2] capability.report: auto start");
+            } else {
+                AXK_LOGW("[w2] capability.report: auto start failed");
+            }
+        }
+    }
+    if (s_axk_hc.report_active == 0U) {
+        return;
+    }
+    rc = axk_host_ctrl_next_capability_report(&s_axk_hc, out, cap, &len);
+    if (rc != AXK_OK) {
+        AXK_LOGW("[w2] capability.report next rc=%d", (int)rc);
+        return;
+    }
+    if (len == 0U) {
+        AXK_LOGI("[w2] capability.report done");
+        return;
+    }
+    if ((len + 1U) > cap) {
+        AXK_LOGW("[w2] capability.report chunk too big: %u", (unsigned)len);
+        return;
+    }
+    s_axk_hc_resp[0] = 0x02U;
+    s_axk_hc_resp_len = len + 1U;
+    s_axk_hc_resp_off = 0U;
+    s_axk_hc_resp_state = AXK_HC_RESP_BEGIN;
+    AXK_LOGI("[w2] capability.report chunk %u B", (unsigned)len);
+}
+
 /**
  * @brief 初始化 host-control 上下文（slot 来自 app_service 的现有槽实例）
  *
@@ -59,6 +185,12 @@ int32_t axk_host_ctrl_app_init(void)
     }
     s_axk_hc_ready = 1U;
     s_axk_hc_resp_state = AXK_HC_RESP_IDLE;
+    axk_host_ctrl_set_cap_invoke(&s_axk_hc, axk_hc_cap_invoke_cb, NULL);
+    axk_host_ctrl_set_cap_report(&s_axk_hc, axk_hc_report_provider, NULL);
+    if (axk_host_ctrl_set_report_buffer(&s_axk_hc, s_axk_hc_report_buf,
+                                        (uint32_t)sizeof(s_axk_hc_report_buf)) != AXK_OK) {
+        AXK_LOGW("[w2] capability.report buffer set failed");
+    }
     AXK_LOGI("[w2] host_ctrl ready (proto=%u json_max=%u)", (unsigned)AXK_HOST_CTRL_PROTO_VER,
              (unsigned)AXK_HOST_CTRL_JSON_MAX);
     return AXK_OK;
@@ -114,6 +246,10 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
     s_axk_hc_resp_len = out_len + 1U;
     s_axk_hc_resp_off = 0U;
     s_axk_hc_resp_state = AXK_HC_RESP_BEGIN;
+    if ((payload[0] == 0x02U) && (s_axk_hc_report_auto_done == 0U)) {
+        s_axk_hc_report_auto_done = 1U;
+        s_axk_hc_report_auto_pending = 1U;   /* 连接后自动上报一次 capability.report */
+    }
     AXK_LOGI("[w2] handle tag=0x%02x xfer=0x%04x len=%u -> resp %u B", (unsigned)payload[0],
              (unsigned)xfer_id, (unsigned)len, (unsigned)s_axk_hc_resp_len);
 }
@@ -128,7 +264,11 @@ void axk_host_ctrl_app_pump(void)
     axk_link_t *link = axk_link_app_handle();
     int32_t ret;
 
-    if ((s_axk_hc_ready == 0U) || (link == NULL) || (s_axk_hc_resp_state == AXK_HC_RESP_IDLE)) {
+    if ((s_axk_hc_ready == 0U) || (link == NULL)) {
+        return;
+    }
+    if (s_axk_hc_resp_state == AXK_HC_RESP_IDLE) {
+        axk_hc_report_pump();
         return;
     }
     if (s_axk_hc_resp_state == AXK_HC_RESP_BEGIN) {

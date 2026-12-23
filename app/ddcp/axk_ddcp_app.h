@@ -19,6 +19,9 @@
 
 #include <stdint.h>
 
+#include "axk/comm/axk_ddcp_transport.h"
+#include "axk/execution/axk_cap.h"
+
 /**
  * @brief 启动 DDCP 运行时（建任务后立即返回）
  *
@@ -135,3 +138,18 @@ int32_t axk_ddcp_app_stats(uint32_t *timeout, uint32_t *drop, uint32_t *stale, u
 int32_t axk_ddcp_app_call(uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out);
 
 #endif /* AXK_DDCP_APP_H */
+
+
+/**
+ * @brief 取 power DDCP 传输层实例（capability.report 生成用，只读快照）
+ *
+ * @return const axk_ddcp_transport_t* 实例（静态，永不为空）
+ */
+const axk_ddcp_transport_t *axk_ddcp_app_transport_get(void);
+
+/**
+ * @brief 取 power DDCP 能力注册表（capability.report 生成用，只读）
+ *
+ * @return const axk_cap_reg_t* 实例（静态，永不为空）
+ */
+const axk_cap_reg_t *axk_ddcp_app_reg_get(void);

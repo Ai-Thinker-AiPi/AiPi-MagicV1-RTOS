@@ -10,6 +10,8 @@
 #include <stdint.h>
 
 #include "axk/comm/axk_ddcp.h"
+#include "axk/comm/axk_ddcp_transport.h"
+#include "axk/execution/axk_cap.h"
 
 /** @brief 走 DDCP 的逻辑通道数（CH1~CH6；串口号用 axk_ch9438_channel_port() 换算） */
 #define AXK_CH_DDCP_NUM 6U
@@ -113,3 +115,19 @@ void axk_ch_ddcp_request_poll_ch(uint8_t ch);
 void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
 
 #endif /* AXK_CH_DDCP_H */
+
+
+/**
+ * @brief 取某通道 DDCP 传输层实例（capability.report 用）
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）
+ * @return const axk_ddcp_transport_t* 实例；ch 越界返回空
+ */
+const axk_ddcp_transport_t *axk_ch_ddcp_transport_get(uint8_t ch);
+
+/**
+ * @brief 取 CH 侧 DDCP 能力注册表（capability.report 用；当前 CH 共享一份）
+ *
+ * @return const axk_cap_reg_t* 静态实例
+ */
+const axk_cap_reg_t *axk_ch_ddcp_reg_get(void);
