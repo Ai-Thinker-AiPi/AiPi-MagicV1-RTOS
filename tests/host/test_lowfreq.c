@@ -27,6 +27,7 @@ static int s_checks;
 
 static uint32_t s_now;
 static int s_notify_cnt;
+static int s_task_create_cnt;
 
 uint32_t axk_board_time_ms(void) { return s_now; }
 void taskYIELD(void) {}
@@ -40,6 +41,7 @@ BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, voi
     if (out != NULL) {
         *out = (TaskHandle_t)(uintptr_t)1U;
     }
+    s_task_create_cnt++;
     (void)name;
     return pdPASS;
 }
@@ -97,6 +99,7 @@ static void reset_scheduler(void)
     s_lowfreq_task = NULL;
     s_stack_log_ms = 0U;
     s_notify_cnt = 0;
+    s_task_create_cnt = 0;
     s_now = 1000U;
     s_order_n = 0;
     s_tick_a = 0;
@@ -120,7 +123,8 @@ int main(void)
 
     reset_scheduler();
     CHECK(axk_lowfreq_start() == AXK_OK && s_lowfreq_task != NULL, "worker start creates task once");
-    CHECK(axk_lowfreq_start() == AXK_OK && s_notify_cnt == 0, "worker start is idempotent");
+    CHECK(axk_lowfreq_start() == AXK_OK && s_notify_cnt == 0 && s_task_create_cnt == 1,
+          "worker start is idempotent (no second xTaskCreate)");
 
     a = axk_lowfreq_register("a", 100U, tick_a, &s_tick_a);
     CHECK(a != NULL && a->state == AXK_LOWFREQ_STATE_WAITING && a->due_ms == 1100U,
@@ -182,8 +186,14 @@ int main(void)
     CHECK(axk_lowfreq_step(1250U) == 2U, "two jobs both due at 1250");
     CHECK(s_order_n == 2 && s_order[0] == 1 && s_order[1] == 2, "dispatch follows slot order");
     CHECK(a->late_count == 0U && b->late_count == 0U &&
-              a->due_ms == 1300U && b->due_ms == 1500U,
-          "both advance one period when lateness is below one period");
+              a->due_ms == 1350U && b->due_ms == 1500U,
+          "late<period advances from completion time (a done@1250 -> due1350)");
+    {
+        int tick_a_before = s_tick_a;
+
+        step_at(1300U);
+        CHECK(s_tick_a == tick_a_before, "late<period does not cause immediate back-to-back rerun");
+    }
     /* 拖到超过一个周期之后：只跑一次，下一次 due 从当前时间重新起算，不连续补拍 */
     s_now = 1800U;
     s_tick_b = 0;
@@ -191,6 +201,14 @@ int main(void)
     CHECK(a->late_count == 1U && b->late_count == 1U && s_tick_b == 1 &&
               a->due_ms == 1900U && b->due_ms == 2050U,
           "overdue jobs count late and drop debt, next due from now (no burst catch-up)");
+
+    /* 周期参数边界：0 与 >INT32_MAX 拒绝（signed diff 仅支持 <2^31） */
+    reset_scheduler();
+    CHECK(axk_lowfreq_register("zero", 0U, tick_a, &s_tick_a) == NULL,
+          "zero period rejected");
+    CHECK(axk_lowfreq_register("too-long", 0x80000000U, tick_a, &s_tick_a) == NULL,
+          "period > INT32_MAX rejected before signed-diff overflow");
+    CHECK(axk_lowfreq_job_count() == 0U, "invalid registrations leave no used slot");
 
     /* 槽位固定 8 个，不动态分配；超过返回 NULL */
     reset_scheduler();

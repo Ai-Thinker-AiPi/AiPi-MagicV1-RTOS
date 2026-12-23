@@ -126,8 +126,7 @@ static void axk_ch9438_lp_tick(void *ctx)
         return;
     }
     if (!s_ch_auto) {
-        (void)axk_lowfreq_suspend(s_ch_job);
-        return;
+        return;     /* CLI 的 auto off 已 suspend；这里不再自挂起，避免与 on 的 resume 竞态 */
     }
 
     if (lp->sleeping != 0U) {

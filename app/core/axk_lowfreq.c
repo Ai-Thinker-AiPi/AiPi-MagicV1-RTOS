@@ -22,6 +22,10 @@
 #define AXK_LOWFREQ_PRIO (tskIDLE_PRIORITY + 2U)
 /** @brief worker 栈高水位日志节流（ms） */
 #define AXK_LOWFREQ_STACK_LOG_MS 10000U
+/** @brief 允许注册的最大周期；保证 signed diff 时间比较成立（约24.8天） */
+#define AXK_LOWFREQ_MAX_PERIOD_MS 0x7FFFFFFFU
+/** @brief 单次最长睡眠；长时间 due 分段睡，避免 pdMS_TO_TICKS 在1kHz下 uint32 溢出 */
+#define AXK_LOWFREQ_MAX_SLEEP_MS 60000U
 
 static axk_lowfreq_job_t s_jobs[AXK_LOWFREQ_MAX_JOBS];
 static TaskHandle_t s_lowfreq_task;
@@ -96,7 +100,9 @@ static void axk_lowfreq_task(void *arg)
         if (wait_ms == AXK_LOWFREQ_NO_DEADLINE) {
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         } else if (wait_ms > 0U) {
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
+            uint32_t sleep_ms = (wait_ms > AXK_LOWFREQ_MAX_SLEEP_MS) ? AXK_LOWFREQ_MAX_SLEEP_MS : wait_ms;
+
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(sleep_ms));
         } else {
             taskYIELD();
         }
@@ -140,7 +146,7 @@ axk_lowfreq_job_t *axk_lowfreq_register(const char *name, uint32_t period_ms,
     uint32_t i;
     uint32_t now = axk_board_time_ms();
 
-    if ((name == NULL) || (period_ms == 0U) || (tick == NULL)) {
+    if ((name == NULL) || (period_ms == 0U) || (period_ms > AXK_LOWFREQ_MAX_PERIOD_MS) || (tick == NULL)) {
         return NULL;
     }
     taskENTER_CRITICAL();
@@ -279,12 +285,7 @@ uint32_t axk_lowfreq_step(uint32_t now_ms)
         after = axk_board_time_ms();
         taskENTER_CRITICAL();
         if (job->state == AXK_LOWFREQ_STATE_RUNNING) {
-            uint32_t next = due_ms + job->period_ms;
-
-            if ((int32_t)(after - next) >= 0) {
-                next = after + job->period_ms;   /* 落后超过周期就丢欠账，不连跑补拍 */
-            }
-            job->due_ms = next;
+            job->due_ms = after + job->period_ms;   /* 以本次完成为起点，任何迟到都不连跑补拍 */
             job->state = AXK_LOWFREQ_STATE_WAITING;
         }
         taskEXIT_CRITICAL();
