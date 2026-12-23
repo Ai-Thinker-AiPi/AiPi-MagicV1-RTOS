@@ -756,6 +756,21 @@ static lv_obj_t *gc_detail_button(lv_obj_t *p, int32_t x, int32_t y, int32_t w, 
 }
 
 /**
+ * @brief 清空详情可点击控件缓存指针（避免对象被删后下次 render 按压守卫误判）
+ *
+ * @return void
+ * @note 必须与 lv_obj_delete/lv_obj_clean 同步调用：悬空指针的 LV_STATE_PRESSED 可能为真，
+ *       会让下一次打开详情时的 gc_detail_render 直接 return，屏幕只剩半暗遮罩。
+ */
+static void gc_detail_reset_widgets(void)
+{
+    s_gc_detail_btn_close = NULL;
+    s_gc_detail_btn_refresh = NULL;
+    s_gc_detail_ctrl = NULL;
+    s_gc_detail_sw = NULL;
+}
+
+/**
  * @brief 关闭详情弹层并恢复实时卡面
  */
 static void gc_detail_close(void)
@@ -763,6 +778,7 @@ static void gc_detail_close(void)
     if (s_gc_detail != NULL) {
         lv_obj_delete(s_gc_detail);
         s_gc_detail = NULL;
+        gc_detail_reset_widgets();
     }
     if (s_gc_detail_ch != GC_NO_DETAIL) {
         AXK_LOGI("[ui] gcard detail CH%u closed", (unsigned)(s_gc_detail_ch + 1U));
@@ -1094,10 +1110,7 @@ static void gc_detail_render(void)
         ((s_gc_detail_sw != NULL) && lv_obj_has_state(s_gc_detail_sw, LV_STATE_PRESSED))) {
         return;
     }
-    s_gc_detail_btn_close = NULL;
-    s_gc_detail_btn_refresh = NULL;
-    s_gc_detail_ctrl = NULL;
-    s_gc_detail_sw = NULL;
+    gc_detail_reset_widgets();
     lv_obj_clean(s_gc_detail);
     panel = gc_box(s_gc_detail, 14, 42, 432, panel_h, 15,
                    (vstate == GC_S_WARN) ? 0x0B0A07U : ((vstate == GC_S_FAULT) ? 0x0B0708U : 0x0A0B0DU),
@@ -1362,6 +1375,7 @@ static void gc_detail_open(uint8_t ch)
     lv_obj_add_event_cb(mask, gc_detail_close_cb, LV_EVENT_CLICKED, NULL);
     s_gc_detail = mask;
     s_gc_detail_ch = ch;
+    gc_detail_reset_widgets();
     lv_obj_move_foreground(mask);
     gc_detail_render();
     axk_ch_ddcp_request_poll_all_ch(ch);
