@@ -50,6 +50,8 @@ extern const lv_font_t axk_set_font_num38;
 
 #define GC_W 214
 #define GC_H 101
+/** @brief 所有卡片主值/状态值统一的垂直起点（以温湿度 MULTI 卡主值为标准；只调 y） */
+#define GC_VALUE_TOP 34
 
 /** @brief 通用卡片视图模型（字段文本只在 gc_card 调用期间有效，LVGL 标签会复制文本） */
 typedef struct {
@@ -194,14 +196,15 @@ static lv_obj_t *gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
         /* 设计稿 r2 行：单值 46px 居中（无上方参数名），多值 38px 在左、次值在右下 */
         if (v->kind == GC_K_NUM1) {
             o = gc_lab(c, v->value, valuec, &axk_home_value50, 0, 0);
-            lv_obj_align(o, LV_ALIGN_CENTER, -8, 10);
+            /* 水平仍居中 -8；仅把顶边统一到 GC_VALUE_TOP，与温湿度/多值卡主值同高 */
+            lv_obj_align(o, LV_ALIGN_TOP_MID, -8, GC_VALUE_TOP);
             {
                 lv_obj_t *u = gc_lab(c, v->unit, unitc, &axk_set_font_body14, 0, 0);
 
                 lv_obj_align_to(u, o, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -1);
             }
         } else {
-            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, 34);
+            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, GC_VALUE_TOP);
             {
                 lv_obj_t *u = gc_lab(c, v->unit, unitc, &axk_set_font_body14, 0, 0);
 
@@ -245,10 +248,11 @@ static lv_obj_t *gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
                                                         v->state == GC_S_INVALID) ? 0x8A929EU : 0xFFFFFFU));
 
         o = gc_lab(c, v->value, stc, &axk_set_font_bold25, 0, 0);
-        lv_obj_align(o, LV_ALIGN_TOP_MID, 0, 24);
+        /* 状态型/开关型主值顶边与数值卡统一（原 24 偏高），只改 y */
+        lv_obj_align(o, LV_ALIGN_TOP_MID, 0, GC_VALUE_TOP);
         if ((v->sub_cnt > 0U) && (v->sl[0] != NULL)) {
             o = gc_lab(c, v->sl[0], (v->state == GC_S_WARN) ? 0xFFB020U : subc, &axk_set_font_small13, 0, 0);
-            lv_obj_align(o, LV_ALIGN_TOP_MID, 0, 59);
+            lv_obj_align(o, LV_ALIGN_TOP_MID, 0, GC_VALUE_TOP + 29);
         }
     }
 

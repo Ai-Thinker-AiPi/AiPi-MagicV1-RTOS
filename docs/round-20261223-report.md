@@ -160,3 +160,13 @@
   并稳定渲染数值型详情。
 - **主值高度**：按用户“还需往下调”的反馈，本次 NUM1 offset 6→10、MULTI 主值 top 27→34。
 - 当前设备运行 `abf3af3`（bank=1），CH2 AHT20 模拟器保持运行，详情页处于打开状态供目视确认。
+
+## 主值垂直位置统一（以温湿度卡为准；只调 y）
+
+- 参考：温湿度 AHT20 是 `GC_K_MULTI`，主值顶边 `y=34`，位置正确。其它主值类型统一到同一顶边
+  `GC_VALUE_TOP = 34`，不改字号、不改 x、不改颜色：
+  - `GC_K_NUM1`（单值数值）：`LV_ALIGN_CENTER(-8, 10)` → `LV_ALIGN_TOP_MID(-8, 34)`；
+  - `GC_K_MULTI/GC_K_VAR`：保持 `y=34`（标准）；
+  - `GC_K_STATE`（binary_sensor/occupancy）与 `GC_K_SWITCH`（switch/actuator）：状态词
+    `LV_ALIGN_TOP_MID(0, 24)` → `(0, 34)`，其可选副说明 `y=59` → `y=63`（跟随下移，避免压字）。
+- 仅改 `axk_gcard.c` 的 y 坐标/对齐；x、字号、颜色、文案与详情逻辑不变。
