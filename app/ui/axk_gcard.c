@@ -375,6 +375,7 @@ typedef struct {
 static lv_obj_t *s_gc_home;
 static lv_obj_t *s_gc_detail;
 static uint8_t s_gc_detail_ch = GC_NO_DETAIL;
+static volatile uint8_t s_gc_detail_req;   /* shell 调试入口：待 LVGL 定时器上下文消费的 CH 号(1..6) */
 
 static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
@@ -1305,7 +1306,18 @@ void axk_gcard_live_poll(uint8_t visible)
 {
     uint8_t ch;
 
-    if ((s_gc_root == NULL) || (visible == 0U)) {
+    if (s_gc_root == NULL) {
+        return;
+    }
+    if (s_gc_detail_req != 0U) {
+        uint8_t want = s_gc_detail_req;
+
+        s_gc_detail_req = 0U;
+        if ((want >= 1U) && (want <= AXK_CH_DDCP_NUM)) {
+            gc_detail_open((uint8_t)(want - 1U));
+        }
+    }
+    if (visible == 0U) {
         return;
     }
     if (s_gc_detail != NULL) {
@@ -1423,7 +1435,7 @@ static int gc_cmd(int argc, char **argv)
         int ch = atoi(argv[2]);
 
         if ((ch >= 1) && (ch <= 6) && (s_gc_root != NULL)) {
-            gc_detail_open((uint8_t)(ch - 1));
+            s_gc_detail_req = (uint8_t)ch;   /* 不在 shell 任务里碰 LVGL，交由 1s 定时器上下文消费 */
         }
     } else {
         AXK_LOGI("gcard preview | next | prev | close | detail <1-6>");
