@@ -7298,9 +7298,16 @@ static void axk_home_gesture_bubble(lv_obj_t *o)
 /**
  * @brief 主页 1s 刷新定时器：时钟/日期/WiFi 状态/DDCP 遥测/卡片数据
  */
+static uint8_t s_gc_autoshow_done;
+
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
+
+    if ((s_gc_autoshow_done == 0U) && (s_refresh_count >= 2U)) {
+        s_gc_autoshow_done = 1U;
+        axk_gcard_preview_request(1);   /* 开机后直接显示通用卡片预览（只覆盖卡片网格） */
+    }
     axk_gcard_preview_poll(s_home_screen);
     axk_ddcp_power_telemetry_t tel = {0};
     bool connected = false;
