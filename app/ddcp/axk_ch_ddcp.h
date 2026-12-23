@@ -19,7 +19,7 @@
 /** @brief 通道槽位状态：0 = 未接入/未 READY，1 = 已 READY（有插件） */
 #define AXK_CH_DDCP_SLOT_EMPTY 0U
 #define AXK_CH_DDCP_SLOT_READY 1U
-#define AXK_CH_DDCP_SLOT_FAULT 2U   /* 在位但握手/通信失败（不当作未接入） */
+#define AXK_CH_DDCP_SLOT_FAULT 2U   /* 曾 READY 后再次握手/通信失败（首次握手失败仍记 EMPTY） */
 
 /**
  * @brief 每通道槽位快照：实际插入插件的信息（UI 只读这个，不直接打 DDCP）

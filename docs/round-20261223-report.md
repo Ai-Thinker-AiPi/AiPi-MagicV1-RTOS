@@ -33,3 +33,19 @@
 - `make CHIP=bl618dg BOARD=board/magicv1 build` PASS；`make ota` PASS（3 次内），开机日志正常
   （`[ui] gcard preview opened (cards area only)`，chddcp 扫描照常）。
 - 真机当前无 CH 插件在线 → 只能看到 EMPTY 路径；FAULT/generic 未做到位实机验证。
+
+
+## 后续修复：主屏左滑回退 + CH2 误报故障（2026-12-23 15:07）
+
+- **左滑切 RGB 失效**：`axk_gcard` 叠加层在 `axk_home_gesture_bubble(s)` 之后创建，叠加层对象树没有
+  `LV_OBJ_FLAG_EVENT_BUBBLE` / `LV_OBJ_FLAG_GESTURE_BUBBLE`，按压缩在卡片上冒不到 screen 的
+  `axk_home_cc_press_cb` 手势状态机。`gc_box()` 创建的叠加层对象统一补冒泡标志。
+- **CH2 误报故障**：`cf15f72` 在握手失败时用 Power 电流推断的 `power_insert_mask` 决定 FAULT；该位只说明
+  “电流 >7mA 的负载在位”，不证明对面是 DDCP 插件。实测 CH2 有约 7mA 负载（`tel avg=0/7/0/0/0/0`，
+  事件 `1.2` 在 0/1 之间抖动），DDCP 无任何回包（`rx=0`），却被判红“故障”。改为只有上一状态为
+  `AXK_CH_DDCP_SLOT_READY` 的通道再次握手失败才置 FAULT；首次握手失败仍为 EMPTY（待接入）。
+  FAULT 语义 = 已确认过的 DDCP 会话再次失联，不再用电流在位直接判故障。
+- **验证**：产品 build rc=0；`make preflight` 通过；UART OTA `PASS ok bank=1`，重启
+  `fw bank=1 ... commit=e5972bd`、OTA meta `state=2`（已确认）；重启后 `[pwr] tel mask=0x01`
+  （CH1 有载）且 `[chddcp] ch1 FAIL rx=0`，UI `[ui] ch1 state=1`（EMPTY，待接入），不再显示 FAULT。
+  左滑是否恢复仍需用户在屏幕左滑确认（主机侧无法自动注入 CST820 触摸）。

@@ -75,6 +75,9 @@ static lv_obj_t *gc_box(lv_obj_t *p, int32_t x, int32_t y, int32_t w, int32_t h,
     lv_obj_t *o = lv_obj_create(p);
 
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    /* 叠加层只负责显示：按压必须沿父链冒泡到 screen，主页的左滑手势才能继续生效 */
+    lv_obj_add_flag(o, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_set_pos(o, x, y);
     lv_obj_set_size(o, w, h);
     lv_obj_set_style_radius(o, r, 0);

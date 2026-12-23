@@ -188,12 +188,14 @@ static void axk_ch_ddcp_task(void *arg)
                      (int)axk_ddcp_transport_error_code(&s_tp[ch]), (unsigned)s_rx_bytes[port]);
             {
                 uint32_t old_seq = s_slots[ch].seq;
-                uint8_t inserted = (uint8_t)((axk_ddcp_app_power_insert_mask() >> ch) & 1U);
+                uint8_t had_link = (s_slots[ch].state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
 
-                /* EMPTY/换插件：整槽清空（旧 title/manifest/value 不能残留） */
+                /* EMPTY/换插件：整槽清空（旧 title/manifest/value 不能残留）。
+                 * Power 的在位位图只是电流推断（>7mA 的负载也算在位），不能证明对面是
+                 * DDCP 插件；只有曾经握手成功的通道再次握手失败，才判为通信故障。 */
                 (void)memset(&s_slots[ch], 0, sizeof(s_slots[ch]));
-                s_slots[ch].state = (inserted != 0U) ? AXK_CH_DDCP_SLOT_FAULT
-                                                     : AXK_CH_DDCP_SLOT_EMPTY;
+                s_slots[ch].state = (had_link != 0U) ? AXK_CH_DDCP_SLOT_FAULT
+                                                      : AXK_CH_DDCP_SLOT_EMPTY;
                 s_slots[ch].seq = old_seq + 1U;
             }
         } else {
