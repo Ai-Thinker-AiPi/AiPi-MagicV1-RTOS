@@ -7309,6 +7309,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         axk_gcard_preview_request(1);   /* 开机后直接显示通用卡片预览（只覆盖卡片网格） */
     }
     axk_gcard_preview_poll(s_home_screen);
+    axk_gcard_live_poll();
     axk_ddcp_power_telemetry_t tel = {0};
     bool connected = false;
     bool usb_ready = false;

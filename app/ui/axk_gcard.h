@@ -31,6 +31,11 @@ void axk_gcard_preview_request(int on);
  */
 void axk_gcard_preview_poll(lv_obj_t *screen);
 
+/**
+ * @brief 预览打开时按 slot seq 变化刷新第 0 页（实时 slot 数据）
+ */
+void axk_gcard_live_poll(void);
+
 #ifdef __cplusplus
 }
 #endif
