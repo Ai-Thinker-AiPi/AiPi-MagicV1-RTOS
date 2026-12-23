@@ -19,6 +19,7 @@
 #include "axk_host_ctrl_app.h"
 #include "axk_app_service.h"
 #include "axk_ddcp_app.h"
+#include "axk_ch_ddcp.h"
 #include "axk_core_test.h"
 
 /** @brief 调度任务栈（字） */
@@ -65,6 +66,77 @@ static void axk_pr_update_runtime(void)
 
 static int32_t axk_pr_reload_do(void);
 
+/** @brief 该 CH 槽位是否是可安全读缓存值的传感器（AHT20 温度 / RD03 雷达） */
+static uint8_t axk_pr_ch_is_cached_sensor(const axk_ch_slot_t *slot)
+{
+    if (slot == NULL) {
+        return 0U;
+    }
+    return (uint8_t)((strstr(slot->name, "aht20") != NULL) || (strstr(slot->name, "rd03") != NULL));
+}
+
+/**
+ * @brief 从 CH 槽位缓存里取一个 READ 的 summary 值（cap + arg 对齐 manifest fields）
+ *
+ * @param[in]  slot    CH 槽位
+ * @param[in]  cap_id  能力号
+ * @param[in]  in      VM READ 的入参（固定 0；映射 manifest field.arg）
+ * @param[out] out     值
+ * @return uint8_t 1=命中并有效；0=未命中/无效
+ */
+static uint8_t axk_pr_ch_cache_read(const axk_ch_slot_t *slot, uint8_t cap_id, int16_t in, int16_t *out)
+{
+    uint32_t i;
+
+    if ((slot == NULL) || (out == NULL) || (slot->state != AXK_CH_DDCP_SLOT_READY) ||
+        (axk_pr_ch_is_cached_sensor(slot) == 0U)) {
+        return 0U;
+    }
+    for (i = 0U; i < slot->manifest.field_cnt; i++) {
+        const axk_ddcp_manifest_field_t *f = &slot->manifest.fields[i];
+
+        if ((f->cap == cap_id) && (f->arg == in) && (((slot->value_valid >> i) & 1U) != 0U)) {
+            *out = slot->value[i];
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+/**
+ * @brief 产品侧能力适配：READ/CALL 先覆盖 DDCP（Power + CH 外接插件），本地能力再走 core-test 胶水
+ *
+ * - Power 板（plugin 1）：走 axk_ddcp_app_call（与 host cap.invoke 同源）。
+ * - CH1..CH6（plugin 2=AHT20、4=RD03 等）READ：只读 CH 轮询缓存（3s，值与 manifest summary 字段对齐）。
+ *   **不在 VM 周期任务里调 axk_ch_ddcp_call**：它会在持总线的情况下重新握手（最多 500ms），
+ *   会把 1s 周期拖慢并让主机侧回读/报告请求长期得不到响应；缓存未就绪就返回 CAP_FAIL，下个周期再读。
+ * - 本地能力（led.power/led.fill、double 等）继续走 axk_core_test_invoke_cap。
+ *
+ * @note VM READ 固定 in=0；AHT20 manifest field cap=1/arg=0 即温度。当前一个 plugin_id 若插在多路 CH，
+ *       取第一个 READY 且匹配的通道；后续若需要按通道精确绑定，应在 cap_ref 携带通道/instance。
+ */
+static int32_t axk_pr_cap_adapter(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t in, int16_t *out)
+{
+    uint8_t ch;
+
+    if (plugin_id == 1U) {
+        return axk_ddcp_app_call(plugin_id, cap_id, in, out);
+    }
+    for (ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        const axk_ch_slot_t *slot = axk_ch_ddcp_slot(ch);
+
+        if ((slot == NULL) || (slot->state != AXK_CH_DDCP_SLOT_READY) ||
+            (slot->plugin_id != plugin_id)) {
+            continue;
+        }
+        if (axk_pr_ch_cache_read(slot, cap_id, in, out) != 0U) {
+            return AXK_OK;
+        }
+        return AXK_ERROR;
+    }
+    return axk_core_test_invoke_cap(ctx, plugin_id, cap_id, in, out);
+}
+
 /**
  * @brief 周期调度任务：按 axk_sched_next_deadline 睡眠，醒来 axk_sched_tick
  *
@@ -107,7 +179,7 @@ static void axk_pr_task(void *arg)
         if ((int32_t)(now - deadline) < 0) {
             continue;
         }
-        (void)axk_sched_tick(&s_axk_pr_sched, now, axk_core_test_invoke_cap, NULL);
+        (void)axk_sched_tick(&s_axk_pr_sched, now, axk_pr_cap_adapter, NULL);
     }
 }
 
