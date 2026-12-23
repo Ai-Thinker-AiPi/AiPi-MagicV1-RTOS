@@ -352,26 +352,9 @@ static void gc_nav_cb(lv_event_t *e)
     gc_page_show((uint8_t)n);
 }
 
-static void gc_close_cb(lv_event_t *e)
-{
-    (void)e;
-    axk_gcard_preview_request(0);
-}
-
 void axk_gcard_preview_request(int on)
 {
     s_gc_req = (uint8_t)(on ? 1U : 2U);
-}
-
-static lv_obj_t *gc_btn(lv_obj_t *root, int32_t x, int32_t w, const char *t, lv_event_cb_t cb, intptr_t d)
-{
-    lv_obj_t *b = gc_box(root, x, 8, w, 30, 8, 0x1A2230U, LV_OPA_COVER, 0x2A3340U, LV_OPA_COVER, 1);
-    lv_obj_t *l = gc_lab(b, t, 0xC6CCD4U, &axk_set_font_small13, 0, 0);
-
-    lv_obj_center(l);
-    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)d);
-    return b;
 }
 
 void axk_gcard_preview_poll(lv_obj_t *screen)
@@ -387,8 +370,12 @@ void axk_gcard_preview_poll(lv_obj_t *screen)
             lv_obj_delete(s_gc_root);
             s_gc_root = NULL;
             s_gc_content = NULL;
-            s_gc_ttl = NULL;
-            s_gc_pg = NULL;
+        }
+        return;
+    }
+    if ((r == 3U) || (r == 4U)) {
+        if (s_gc_root != NULL) {
+            gc_page_show((uint8_t)((s_gc_page + ((r == 3U) ? 1U : 5U)) % 6U));
         }
         return;
     }
@@ -396,21 +383,16 @@ void axk_gcard_preview_poll(lv_obj_t *screen)
         return;
     }
     {
-        lv_obj_t *root = gc_box(screen, 0, 0, 460, 460, 0, 0x050607U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-        lv_obj_t *sc;
+        /* 只覆盖 2×3 卡片网格区域（(11..449)×(66..388)）——主页其他元素不动 */
+        lv_obj_t *root = gc_box(screen, 0, 66, 460, 322, 0, 0x050607U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        lv_obj_t *sc = gc_box(root, 0, 0, 460, 322, 0, 0x050607U, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
 
-        s_gc_ttl = gc_lab(root, "通用插件卡片 · 预览", 0xFFFFFFU, &axk_set_font_body15, 14, 14);
-        (void)gc_btn(root, 162, 34, "‹", gc_nav_cb, -1);
-        (void)gc_btn(root, 200, 34, "›", gc_nav_cb, 1);
-        s_gc_pg = gc_lab(root, "1 / 6", 0x9AA2AEU, &axk_set_font_small13, 242, 14);
-        (void)gc_btn(root, 460 - 12 - 52, 52, "关闭", gc_close_cb, 0);
-        sc = gc_box(root, 0, 46, 460, 460 - 46, 0, 0x050607U, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
         s_gc_content = sc;
         s_gc_root = root;
         s_gc_page = 0U;
         lv_obj_move_foreground(root);
         gc_page_show(0U);
-        AXK_LOGI("[ui] gcard preview opened");
+        AXK_LOGI("[ui] gcard preview opened (cards area only)");
     }
 }
 
@@ -420,10 +402,14 @@ static int gc_cmd(int argc, char **argv)
         axk_gcard_preview_request(1);
     } else if ((argc >= 2) && (strcmp(argv[1], "close") == 0)) {
         axk_gcard_preview_request(0);
+    } else if ((argc >= 2) && (strcmp(argv[1], "next") == 0)) {
+        s_gc_req = 3U;
+    } else if ((argc >= 2) && (strcmp(argv[1], "prev") == 0)) {
+        s_gc_req = 4U;
     } else {
-        AXK_LOGI("gcard preview | gcard close");
+        AXK_LOGI("gcard preview | next | prev | close");
     }
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(gc_cmd, gcard, "Generic card preview: gcard preview | gcard close");
+SHELL_CMD_EXPORT_ALIAS(gc_cmd, gcard, "Generic card preview (cards area only): gcard preview | next | prev | close");

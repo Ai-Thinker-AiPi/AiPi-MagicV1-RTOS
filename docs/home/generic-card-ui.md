@@ -5,8 +5,8 @@
 
 ## 打开预览
 
-UART shell：`gcard preview` → 预览覆盖主页；`gcard close` → 关闭。
-顶栏有 `‹` `›` 翻页（6 页，每页一组 6 张卡片）：
+UART shell：`gcard preview` → **只覆盖 2×3 卡片网格区域**（(0,66,460,322)，主页其他元素不动）；`gcard next` / `gcard prev` 翻页；`gcard close` 关闭。
+6 页，每页一组 6 张卡片：
 
 1. PT0-A · 通用模板（6 类卡片骨架）
 2. PT0-B · 通用状态变体（6 种状态：正常/告警/故障/离线/待配对/空槽位）
