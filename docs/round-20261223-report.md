@@ -71,6 +71,7 @@
   `s_poll_req_mask`/`s_poll_all_mask` 在临界区读清，`s_power_probe_mask` 同；新增 `axk_ch_ddcp_slot_copy()`，
   UI 与 host_ctrl 全部迁移，不再裸指针持 `s_slots`。`axk_hc_state_provider` 同步改为逐字段 `value_ts_ms`/stale。
 - **验证**：`make CHIP=bl618dg BOARD=board/magicv1 PYTHON=python3 -j8` rc=0，改动文件无新增 warning；
-  `make ... CROSS_COMPILE=... preflight` 通过；UART OTA `PASS ok bank=1`，启动确认 `bank=1`、20s 日志无 panic；
+  `make ... CROSS_COMPILE=... preflight` 通过；UART OTA 最终 `PASS ok bank=0`，启动日志
+  `[boot] fw bank=0 ... commit=47aa1f7`（构建时 HEAD `47aa1f7`），`[ota] 启动已确认：bank=0`、24s 日志无 panic。
   当前实机无 DDCP 插件在线（6 路 `handshake FAIL rx=0`），因此 READY 下的 stale/详情/切换/多模板同屏仍需
   接 AHT20/RD03/generic 做 S5 实机验收。P1（产品 host 单测等）尚未补。
