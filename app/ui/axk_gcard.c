@@ -65,7 +65,6 @@ typedef struct {
     const char *status;  /**< 左下状态词（正常/告警/过期/无效…） */
     const char *right;   /**< 右下：查看 › / 控制 › / 最后 10:32... */
     int8_t sw;           /**< 开关型：-1 无；0 关；1 开；2 禁用关 */
-    const char *label;   /**< 主 summary 字段 label（静态样例可省略=0） */
 } gc_vm_t;
 
 static lv_obj_t *s_gc_root;
@@ -191,16 +190,8 @@ static lv_obj_t *gc_card(lv_obj_t *p, int32_t x, int32_t y, const gc_vm_t *v)
     }
 
     if ((v->kind == GC_K_NUM1) || (v->kind == GC_K_MULTI) || (v->kind == GC_K_VAR)) {
-        if ((v->label != NULL) && (v->label[0] != '\0')) {
-            /* 主值 label 放 r2 行内：避开 r1 的 CH/插件名，主值下移不遮 label 与底部状态行 */
-            (void)gc_lab(c, v->label, subc, &axk_set_font_small13, 17, 27);
-            o = gc_lab(c, v->value, valuec, &axk_set_font_num38, 17, 42);
-            {
-                lv_obj_t *u = gc_lab(c, v->unit, unitc, &axk_set_font_body14, 0, 0);
-
-                lv_obj_align_to(u, o, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -3);
-            }
-        } else if (v->kind == GC_K_NUM1) {
+        /* 设计稿 r2 行：单值 46px 居中（无上方参数名），多值 38px 在左、次值在右下 */
+        if (v->kind == GC_K_NUM1) {
             o = gc_lab(c, v->value, valuec, &axk_home_value50, 0, 0);
             lv_obj_align(o, LV_ALIGN_CENTER, -8, 6);
             {
@@ -589,7 +580,6 @@ static void gc_live_page_show(void)
         v.sw = -1;
         v.value = "";
         v.unit = "";
-        v.label = NULL;
 
         have = (axk_ch_ddcp_slot_copy(ch, &sl) == AXK_OK) ? 1U : 0U;
         if ((have != 0U) && (sl.state == AXK_CH_DDCP_SLOT_READY)) {
@@ -666,7 +656,6 @@ static void gc_live_page_show(void)
                     v.right = "查看 ›";
                 } else {
                     v.kind = (disp_cnt > 1U) ? GC_K_MULTI : GC_K_NUM1;
-                    v.label = gc_field_name(&m->fields[disp[0]]);
                     v.value = fv0.text;
                     v.unit = fv0.unit;
                     if (disp_cnt > 1U) {
