@@ -883,7 +883,6 @@ static void gc_detail_render(void)
     uint32_t now;
     uint32_t i;
     char title[64];
-    char unitbuf[24];
     char sub[96];
     char note[128];
     char hrtxt[40];
@@ -913,8 +912,8 @@ static void gc_detail_render(void)
 
     if (is_ready != 0U) {
         if (sl.manifest.field_cnt > 0U) {
-            mf = &sl.manifest.fields[0];
             disp_cnt = gc_pick_summary(&sl.manifest, disp);
+            mf = &sl.manifest.fields[disp[0]];
             gc_field_read(&sl, disp[0], now, &fv0);
             if (disp_cnt > 1U) {
                 gc_field_read(&sl, disp[1], now, &fv1);
@@ -1241,7 +1240,6 @@ static void gc_detail_render(void)
     /* 详情自己消费输入：清除整棵子树的冒泡标志，避免穿透到主页手势 */
     gc_clear_bubble(s_gc_detail);
     lv_obj_add_flag(s_gc_detail, LV_OBJ_FLAG_CLICKABLE);
-    (void)unitbuf;
 }
 /**
  * @brief 点击实时卡：打开该通道详情弹层
@@ -1421,8 +1419,14 @@ static int gc_cmd(int argc, char **argv)
         s_gc_req = 3U;
     } else if ((argc >= 2) && (strcmp(argv[1], "prev") == 0)) {
         s_gc_req = 4U;
+    } else if ((argc >= 3) && (strcmp(argv[1], "detail") == 0)) {
+        int ch = atoi(argv[2]);
+
+        if ((ch >= 1) && (ch <= 6) && (s_gc_root != NULL)) {
+            gc_detail_open((uint8_t)(ch - 1));
+        }
     } else {
-        AXK_LOGI("gcard preview | next | prev | close");
+        AXK_LOGI("gcard preview | next | prev | close | detail <1-6>");
     }
     return 0;
 }
