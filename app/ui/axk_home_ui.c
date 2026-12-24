@@ -6366,7 +6366,7 @@ static void axk_set_wlan_sw_cb(lv_event_t *e)
     axk_set_wlan_reload();
 }
 
-static uint8_t s_wlan_pull_armed;
+static uint8_t s_wlan_pull_sliding;
 static int32_t s_wlan_pull_y0;
 
 /** @brief 按下拉松手/触发后绘制刷新指示（HTML: .wl-pull top58 高42；spinner18 + 文字14px #8A929E） */
@@ -6398,7 +6398,7 @@ static void axk_set_wlan_show_refresh(lv_obj_t *scroll)
     lv_obj_set_height(scroll, 316);
 }
 
-/** @brief WLAN 列表下拉刷新：只在列表滚动区内且位于顶部时触发扫描 */
+/** @brief WLAN 列表下滑刷新：只在列表位于顶部时触发扫描（支持从行上起手） */
 static void axk_set_wlan_pull_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -6408,29 +6408,41 @@ static void axk_set_wlan_pull_cb(lv_event_t *e)
         lv_indev_t *indev = lv_indev_active();
         lv_point_t p;
 
-        s_wlan_pull_armed = 0U;
+        s_wlan_pull_sliding = 0U;
         if ((indev != NULL) && (lv_obj_get_scroll_top(scroll) <= 0)) {
             lv_indev_get_point(indev, &p);
             s_wlan_pull_y0 = p.y;
-            s_wlan_pull_armed = 1U;
+            s_wlan_pull_sliding = 1U;
         }
     } else if (code == LV_EVENT_PRESSING) {
         lv_indev_t *indev = lv_indev_active();
         lv_point_t p;
 
-        if ((s_wlan_pull_armed != 0U) && (indev != NULL)) {
+        if ((s_wlan_pull_sliding != 0U) && (indev != NULL)) {
             lv_indev_get_point(indev, &p);
             if ((p.y - s_wlan_pull_y0 >= 48) && (lv_obj_get_scroll_top(scroll) <= 0)) {
-                s_wlan_pull_armed = 0U;
+                s_wlan_pull_sliding = 0U;
                 if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
                     lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
-                    AXK_LOGI("[ui] wlan pull-to-refresh -> scan start, show indicator");
+                    AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
                     axk_set_wlan_show_refresh(scroll);
                 }
             }
         }
     } else if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
-        s_wlan_pull_armed = 0U;
+        if ((s_wlan_pull_sliding != 0U) && (code == LV_EVENT_RELEASED)) {
+            lv_indev_t *indev = lv_indev_active();
+            lv_point_t p;
+
+            if ((indev != NULL) && (lv_indev_get_point(indev, &p), (p.y - s_wlan_pull_y0 >= 48)) &&
+                (lv_obj_get_scroll_top(scroll) <= 0) && (s_wlan_refreshing == 0U) &&
+                (axk_wifi_scan_start() == 0)) {
+                lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
+                AXK_LOGI("[ui] wlan slide-down refresh (release) -> scan start, show indicator");
+                axk_set_wlan_show_refresh(scroll);
+            }
+        }
+        s_wlan_pull_sliding = 0U;
     }
 }
 
@@ -6475,7 +6487,8 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_add_event_cb(scroll, axk_set_wlan_pull_cb, LV_EVENT_ALL, scroll);
+    /* 挂到 page：子行已由 axk_home_gesture_bubble 设置 EVENT_BUBBLE，下滑从任意行开始都冒泡到这里 */
+    lv_obj_add_event_cb(pg, axk_set_wlan_pull_cb, LV_EVENT_ALL, scroll);
 
     card = axk_home_box(scroll, 16, 0, 428, has_cur ? 112 : 60, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
     lbl = axk_home_label(card, "无线局域网", AXK_SET_COL_TEXT, &axk_set_font_item19, 14, 0);
