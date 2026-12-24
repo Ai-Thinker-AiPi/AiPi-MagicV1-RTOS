@@ -37,6 +37,9 @@
 #define AXK_LO_RX_CAP          1024U
 #define AXK_LO_BLK_SIZE        2048U
 #define AXK_LO_HDR_MAX         400U
+/* lwIP recv callback → OTA task ring；回调只拷贝并立即 tcp_recved，Flash 写放回任务上下文 */
+#define AXK_LO_DL_RING_SIZE    65536U
+#define AXK_LO_DL_RING_MASK    (AXK_LO_DL_RING_SIZE - 1U)
 
 typedef struct {
     struct tcp_pcb *pcb;
@@ -65,6 +68,9 @@ typedef struct {
 static axk_lo_http_t s_lo_h;
 static char s_lo_req[240];
 static char s_lo_rx[AXK_LO_RX_CAP];
+static uint8_t s_lo_dl_ring[AXK_LO_DL_RING_SIZE];
+static volatile uint32_t s_lo_dl_ring_head;
+static volatile uint32_t s_lo_dl_ring_tail;
 
 static axk_lan_ota_manifest_t s_lo_manifest;
 static volatile axk_lan_ota_state_t s_lo_state;
@@ -240,21 +246,67 @@ static void axk_lo_dl_consume(axk_lo_http_t *c, const uint8_t *data, uint32_t le
             return;
         }
     }
-    while (len > 0U) {
-        uint32_t room = (uint32_t)sizeof(c->blk) - c->blk_len;
-        uint32_t n = (len < room) ? len : room;
+    if (len > 0U) {
+        uint32_t head = s_lo_dl_ring_head;
+        uint32_t used = head - s_lo_dl_ring_tail;
+        uint32_t space = AXK_LO_DL_RING_SIZE - used;
 
-        (void)memcpy(c->blk + c->blk_len, data, n);
+        if (len > space) {
+            c->dl_error = 1U;
+            c->done = -5;            /* ring 满：下一拍任务 drain 后会报错，不阻塞 TCP/IP 回调 */
+            return;
+        }
+        {
+            uint32_t pos = head & AXK_LO_DL_RING_MASK;
+            uint32_t first = AXK_LO_DL_RING_SIZE - pos;
+
+            if (first > len) {
+                first = len;
+            }
+            (void)memcpy(s_lo_dl_ring + pos, data, first);
+            if (first < len) {
+                (void)memcpy(s_lo_dl_ring, data + first, len - first);
+            }
+        }
+        __sync_synchronize();
+        s_lo_dl_ring_head = head + len;
+    }
+}
+
+/**
+ * @brief 在 OTA 任务上下文把 ring 数据搬进 2KB 块并写 Flash（不在 lwIP 回调内写）
+ *
+ * @param[in] c HTTP 下载上下文
+ * @return int32_t 0 成功；-1 Flash 写失败
+ * @note lwIP recv 回调已提前把数据拷进 ring 并 tcp_recved，TCP 窗口不再被 flash 写阻塞。
+ */
+static int32_t axk_lo_dl_ring_drain(axk_lo_http_t *c)
+{
+    while (s_lo_dl_ring_tail != s_lo_dl_ring_head) {
+        uint32_t tail = s_lo_dl_ring_tail;
+        uint32_t used = s_lo_dl_ring_head - tail;
+        uint32_t room = (uint32_t)sizeof(c->blk) - c->blk_len;
+        uint32_t n = (used < room) ? used : room;
+        uint32_t pos = tail & AXK_LO_DL_RING_MASK;
+        uint32_t first = AXK_LO_DL_RING_SIZE - pos;
+
+        if (first > n) {
+            first = n;
+        }
+        (void)memcpy(c->blk + c->blk_len, s_lo_dl_ring + pos, first);
+        if (first < n) {
+            (void)memcpy(c->blk + c->blk_len + first, s_lo_dl_ring, n - first);
+        }
+        __sync_synchronize();
+        s_lo_dl_ring_tail = tail + n;
         c->blk_len += n;
-        data += n;
-        len -= n;
         if (c->blk_len == (uint32_t)sizeof(c->blk)) {
             if (axk_lo_dl_flush(c) != 0) {
-                c->done = -5;
-                return;
+                return -1;
             }
         }
     }
+    return 0;
 }
 
 static err_t axk_lo_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err)
@@ -377,6 +429,9 @@ static int axk_lo_http_start(const char *url, uint8_t dl_mode, char *rx, uint32_
                    "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, hosthdr);
 
     (void)memset(&s_lo_h, 0, sizeof(s_lo_h));
+    __sync_synchronize();
+    s_lo_dl_ring_head = 0U;
+    s_lo_dl_ring_tail = 0U;
     s_lo_h.req = s_lo_req;
     s_lo_h.req_len = (uint32_t)strlen(s_lo_req);
     s_lo_h.rx = rx;
@@ -404,11 +459,20 @@ static int axk_lo_http_start(const char *url, uint8_t dl_mode, char *rx, uint32_
 
     t0 = axk_board_time_ms();
     while ((s_lo_h.done == 0) && ((uint32_t)(axk_board_time_ms() - t0) < timeout_ms)) {
+        if ((dl_mode != 0U) && (axk_lo_dl_ring_drain(&s_lo_h) != 0)) {
+            s_lo_h.dl_error = 1U;
+            s_lo_h.done = -5;
+            break;
+        }
         vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if ((dl_mode != 0U) && (axk_lo_dl_ring_drain(&s_lo_h) != 0)) {
+        s_lo_h.dl_error = 1U;
+        s_lo_h.done = -5;
     }
     if (s_lo_h.done == 0) {
         axk_lo_close();
-        AXK_LOGW("[lanota] http timeout");
+        AXK_LOGW("[lanota] http timeout (off=%u)", (unsigned)s_lo_h.dl_off);
         return -4;
     }
     axk_lo_close();
