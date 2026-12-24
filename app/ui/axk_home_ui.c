@@ -2909,6 +2909,7 @@ static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控�
 static lv_draw_buf_t s_set_home_snap_buf;
 static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static lv_draw_buf_t s_set_move_snap_buf;
+static uint32_t s_ui_snap_t0, s_ui_snap_frames, s_ui_snap_last_ms, s_ui_snap_maxgap;
 static uint8_t s_set_move_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static uint8_t s_rgb_snap_ready;
 static lv_timer_t *s_rgb_cleanup_timer;
@@ -4183,6 +4184,13 @@ static void axk_home_rgb_cover_hide(void)
 /** @brief 开合动画的 exec 回调：把 var 的 x 设为 v（s_rgb 的垫底一起移动） */
 static void axk_home_rgb_x_exec(void *var, int32_t v)
 {
+    if (((lv_obj_t *)var == s_rgb_snap_move_img) && (s_rgb_snap_move_img != NULL)) {
+        uint32_t now = bflb_mtimer_get_time_ms();
+        uint32_t gap = now - s_ui_snap_last_ms;
+        if (s_ui_snap_frames != 0U && gap > s_ui_snap_maxgap) s_ui_snap_maxgap = gap;
+        s_ui_snap_frames++;
+        s_ui_snap_last_ms = now;
+    }
     lv_obj_set_x((lv_obj_t *)var, v);
     if ((var == (void *)s_rgb) && (s_rgb_cover != NULL)) {
         lv_obj_set_x(s_rgb_cover, v);
@@ -4247,6 +4255,8 @@ static void axk_home_rgb_snap_done_cb(lv_anim_t *a)
     lv_anim_completed_cb_t done = s_rgb_snap_orig_done;
     lv_obj_t *parent = (s_rgb != NULL) ? lv_obj_get_parent(s_rgb) : NULL;
 
+    AXK_LOGI("[ui] rgb snap done frames=%u maxgap=%u ms total=%u ms", (unsigned)s_ui_snap_frames,
+             (unsigned)s_ui_snap_maxgap, (unsigned)(bflb_mtimer_get_time_ms() - s_ui_snap_t0));
     if (s_rgb_snap_move_img != NULL) { lv_obj_delete(s_rgb_snap_move_img); s_rgb_snap_move_img = NULL; }
     if (s_rgb_snap_home_img != NULL) { lv_obj_delete(s_rgb_snap_home_img); s_rgb_snap_home_img = NULL; }
     if (parent != NULL) {
@@ -4346,6 +4356,8 @@ static void axk_home_rgb_anim_x(int32_t to, lv_anim_completed_cb_t done)
             s_rgb_snap_move_img = move_img;
             s_rgb_snap_orig_done = done;
             s_rgb_snap_ready = 0U;
+            s_ui_snap_t0 = bflb_mtimer_get_time_ms();
+            s_ui_snap_frames = 0U; s_ui_snap_maxgap = 0U; s_ui_snap_last_ms = s_ui_snap_t0;
             lv_anim_init(&a);
             lv_anim_set_var(&a, move_img);
             lv_anim_set_values(&a, from, to);
@@ -7429,6 +7441,8 @@ static void axk_home_cc_snap_done_cb(lv_anim_t *a)
     lv_anim_completed_cb_t done = s_cc_snap_orig_done;
     lv_obj_t *parent = (s_cc != NULL) ? lv_obj_get_parent(s_cc) : NULL;
 
+    AXK_LOGI("[ui] cc snap done frames=%u maxgap=%u ms total=%u ms", (unsigned)s_ui_snap_frames,
+             (unsigned)s_ui_snap_maxgap, (unsigned)(bflb_mtimer_get_time_ms() - s_ui_snap_t0));
     if (s_cc_snap_move_img != NULL) { lv_obj_delete(s_cc_snap_move_img); s_cc_snap_move_img = NULL; }
     if (s_cc_snap_home_img != NULL) { lv_obj_delete(s_cc_snap_home_img); s_cc_snap_home_img = NULL; }
     if (parent != NULL) {
@@ -7474,6 +7488,13 @@ static void axk_home_cc_open(void)
 /** @brief 折叠动画：y 从当前值滑到 -460 */
 static void axk_home_cc_close_exec(void *var, int32_t v)
 {
+    if (((lv_obj_t *)var == s_cc_snap_move_img) && (s_cc_snap_move_img != NULL)) {
+        uint32_t now = bflb_mtimer_get_time_ms();
+        uint32_t gap = now - s_ui_snap_last_ms;
+        if (s_ui_snap_frames != 0U && gap > s_ui_snap_maxgap) s_ui_snap_maxgap = gap;
+        s_ui_snap_frames++;
+        s_ui_snap_last_ms = now;
+    }
     lv_obj_set_y((lv_obj_t *)var, v);
 }
 
@@ -7555,6 +7576,8 @@ static void axk_home_cc_close(void)
                 s_cc_snap_move_img = move_img;
                 s_cc_snap_orig_done = axk_home_cc_close_done;
                 s_cc_snap_ready = 0U;
+                s_ui_snap_t0 = bflb_mtimer_get_time_ms();
+                s_ui_snap_frames = 0U; s_ui_snap_maxgap = 0U; s_ui_snap_last_ms = s_ui_snap_t0;
                 lv_anim_init(&a);
                 lv_anim_set_var(&a, move_img);
                 lv_anim_set_values(&a, from, -460);
