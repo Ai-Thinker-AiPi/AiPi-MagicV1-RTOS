@@ -32,7 +32,7 @@
 /** @brief 渲染任务栈（字节）；xTaskCreate 的栈深单位是“字”，必须除以 sizeof(StackType_t) */
 #define AXK_LVGL_TASK_STACK_BYTES (32U * 1024U)
 #define AXK_LVGL_TASK_STACK_WORDS (AXK_LVGL_TASK_STACK_BYTES / sizeof(StackType_t))
-#define AXK_LVGL_MAX_SLEEP_MS 50U
+#define AXK_LVGL_MAX_SLEEP_MS 1000U
 
 #define AXK_LVGL_FRAME_BYTES ((AXK_LCD_WIDTH * AXK_LCD_HEIGHT * 2U + 63U) & ~63U)
 /** @brief 旋转过渡动画每 90° 的时长（毫秒）；180° 按角速度一致取 2 倍 */
