@@ -406,6 +406,9 @@ static lv_obj_t *s_gc_detail_btn_refresh;
 static lv_obj_t *s_gc_detail_ctrl;
 static lv_obj_t *s_gc_detail_sw;
 static lv_obj_t *s_gc_detail_sw_knob;
+/** @brief 乐观开关目标（0/1）；0xFF=无。真实回读匹配前，详情 render 不拿旧快照覆盖乐观视觉 */
+static uint8_t s_gc_detail_pending_sw = 0xFFU;
+static uint32_t s_gc_detail_pending_until;
 static lv_obj_t *s_gc_detail_value_lbl;
 static lv_obj_t *s_gc_detail_age_lbl;
 static lv_obj_t *s_gc_detail_current_lbl;
@@ -706,6 +709,7 @@ static void gc_detail_reset_widgets(void)
     s_gc_detail_value_lbl = NULL;
     s_gc_detail_age_lbl = NULL;
     s_gc_detail_current_lbl = NULL;
+    s_gc_detail_pending_sw = 0xFFU;
 }
 
 /**
@@ -801,12 +805,24 @@ static void gc_detail_toggle_cb(lv_event_t *e)
     if (fi < 0) {
         return;
     }
-    next = ((sl.value[fi] != 0) && (((sl.value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 0 : 1;
+    {
+        uint8_t cur_on = ((sl.value[fi] != 0) &&
+                          (((sl.value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 1U : 0U;
+
+        /* 连点：以仍有效的乐观目标为当前值，否则第二次点击会被旧快照算成同一个方向 */
+        if ((s_gc_detail_pending_sw != 0xFFU) &&
+            ((int32_t)(axk_board_time_ms() - s_gc_detail_pending_until) < 0)) {
+            cur_on = s_gc_detail_pending_sw;
+        }
+        next = (cur_on != 0U) ? 0 : 1;
+    }
     rc = axk_ch_ddcp_request_actuator(s_gc_detail_ch, sl.manifest.fields[fi].cap, next);
     AXK_LOGI("[ui] gcard detail CH%u toggle cap=%u -> %d rc=%d",
              (unsigned)(s_gc_detail_ch + 1U), (unsigned)sl.manifest.fields[fi].cap,
              (int)next, (int)rc);
     if ((rc == AXK_OK) && (s_gc_detail_sw != NULL) && (s_gc_detail_sw_knob != NULL)) {
+        s_gc_detail_pending_sw = (uint8_t)next;
+        s_gc_detail_pending_until = axk_board_time_ms() + 3000U;
         gc_detail_apply_switch_visual((uint8_t)next, (sl.manifest.fields[fi].options_count == 0U) ? 1U : 0U);
     }
     axk_ch_ddcp_request_poll_all_ch(s_gc_detail_ch);
@@ -966,6 +982,21 @@ static void gc_detail_render(void)
         vstate = GC_S_FAULT;
     } else {
         vstate = GC_S_OFFLINE;
+    }
+
+    if (s_gc_detail_pending_sw != 0xFFU) {
+        uint8_t actual_on = 0xFFU;
+
+        if ((is_ready != 0U) && (sl.manifest.field_cnt > 0U) && (disp_cnt > 0U)) {
+            actual_on = (sl.value[disp[0]] != 0) ? 1U : 0U;
+        }
+        if (actual_on == s_gc_detail_pending_sw) {
+            s_gc_detail_pending_sw = 0xFFU;      /* 回读已确认目标态，可以按真实快照重建 */
+        } else if ((int32_t)(now - s_gc_detail_pending_until) < 0) {
+            return;                              /* 回读尚未到达：保留乐观画面，不被旧快照打回 */
+        } else {
+            s_gc_detail_pending_sw = 0xFFU;      /* 超时：回退显示真实快照 */
+        }
     }
 
     switch (vstate) {
