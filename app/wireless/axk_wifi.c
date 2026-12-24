@@ -141,32 +141,16 @@ static void axk_wifi_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1000)); /* 无目标 SSID：每秒看是否通过配网 API 写入了凭据 */
             if ((s_axk_wifi_ssid_24g[0] != '\0') || (s_axk_wifi_ssid_5g[0] != '\0')) {
                 AXK_LOGI("[wifi] credentials set at runtime -> connect");
-                s_axk_wifi_quick = false;
+                /* 不要覆盖配网刚写入的 quick/channel：已知信道时直接走 SDK quickconnect。 */
                 break;
             }
         }
     }
 
-    /* 定向扫描一次目标 SSID 并打印列表（bring-up 诊断：确认加密方式/PMF/信道）
-     * 保存的凭据走 quickconnect → 不做扫描。 */
-    if (s_axk_wifi_quick) {
-        AXK_LOGI("[wifi] saved credentials -> quickconnect (skip scan)");
-    } else {
-        wifi_mgmr_scan_params_t scan = { 0 };
-        const char *probe_ssid = (s_axk_wifi_ssid_24g[0] != '\0') ? s_axk_wifi_ssid_24g : s_axk_wifi_ssid_5g;
-        uint8_t len = (uint8_t)strlen(probe_ssid);
-
-        if (len > 0U) {
-            memcpy(scan.ssid_array, probe_ssid, len);
-            scan.ssid_length = len;
-            /* 只扫目标 SSID（定向探测），不列全量 AP 列表 */
-            AXK_LOGI("[wifi] directed scan \"%s\"", probe_ssid);
-            (void)wifi_mgmr_sta_scan(&scan);
-            vTaskDelay(pdMS_TO_TICKS(3000));
-            (void)wifi_mgmr_sta_scanlist();
-        }
-    }
-
+    /* 不再在应用层额外做 3 秒 directed scan：SSID/密码/信道收到后直接交给
+     * wifi_mgmr_sta_connect/quickconnect；SDK 会在给定 freq（未知时按需全信道）
+     * 做自己的定向发现。保存凭据的 quickconnect 路径由 SDK 按 BSSID/freq 锁定。
+     * 配网是否带信道由 axk_wifi_prov_connect(..., channel) 决定。 */
     /* 频段跟随：先自动（跟随 AP），失败再 5G / 2.4G 各试一次；掉线自动重来 */
     for (;;) {
         uint8_t ch = 0U;
