@@ -71,6 +71,7 @@ static volatile bool s_axk_wifi_save_pending;   /* GOT IP 后由任务上下文�
 static bool s_axk_wifi_quick;                   /* 本轮凭据来自 Flash 保存 → 用 quickconnect 快连 */
 static uint16_t s_axk_wifi_quick_freq;          /* 保存的频率1 (MHz) */
 static uint16_t s_axk_wifi_quick_freq2;         /* 保存的频率2 (MHz) */
+static uint16_t s_axk_wifi_join_freq;           /* 配网本次已知信道→新连接 freq hint，不是已保存快连 */
 static uint16_t s_axk_wifi_got_freq;            /* GOT IP 时由信道换算的频率（保存用） */
 static uint8_t s_axk_wifi_bssid[6];             /* 上次成功连接并保存的 AP BSSID */
 static bool s_axk_wifi_bssid_valid;             /* true=可按保存的 BSSID 锁定接入 */
@@ -202,6 +203,11 @@ static void axk_wifi_task(void *arg)
                                        got_bssid) == 0) {
                     (void)memcpy(s_axk_wifi_bssid, got_bssid, sizeof(s_axk_wifi_bssid));
                     s_axk_wifi_bssid_valid = axk_wifi_bssid_is_valid(got_bssid);
+                    /* 本次已是成功连接信息：之后的断线重连才可以走 quickconnect。 */
+                    s_axk_wifi_quick = true;
+                    s_axk_wifi_quick_freq = s_axk_wifi_got_freq;
+                    s_axk_wifi_quick_freq2 = 0U;
+                    s_axk_wifi_join_freq = 0U;
                 }
             }
 #if AXK_WIFI_PS_ENABLE
@@ -449,6 +455,12 @@ static bool axk_wifi_begin(void)
         conn_param.ssid_len = (uint8_t)strlen(s_axk_wifi_ssid);
         conn_param.key_len = (uint8_t)strlen(s_axk_wifi_key);
         conn_param.listen_interval = s_axk_wifi_listen;
+        if (s_axk_wifi_join_freq != 0U) {
+            conn_param.freq1 = s_axk_wifi_join_freq;
+            conn_param.freq2 = 0U;
+            s_axk_wifi_join_freq = 0U;  /* 只用于本次新连接；失败后的band重试走自动扫描 */
+            AXK_LOGI("[wifi] new network connect freq hint=%u", (unsigned)conn_param.freq1);
+        }
         if (s_axk_wifi_bssid_valid) {
             char bstr[18];
 
@@ -740,6 +752,7 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
         (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
     }
     s_axk_wifi_quick = false;     /* 新凭据第一次普通 connect（定向扫描），成功后再存频率 */
+    s_axk_wifi_join_freq = 0U;   /* 新网络尚未有历史连接；不使用 quickconnect */
     (void)memset(s_axk_wifi_bssid, 0, sizeof(s_axk_wifi_bssid));
     s_axk_wifi_bssid_valid = false; /* 新网络不能沿用旧 AP 的 BSSID 锁定 */
     s_axk_wifi_error = false;
@@ -795,13 +808,15 @@ int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel
         return ret;
     }
     if (channel != 0U) {
-        /* 扫描结果里已知信道 → 直接 quickconnect，不再做一轮全信道扫描（会再次切信道/踢 AP 客户端） */
-        s_axk_wifi_quick = true;
-        s_axk_wifi_quick_freq = (channel <= 14U) ? (uint16_t)(2407U + 5U * channel)
-                                                 : (uint16_t)(5000U + 5U * channel);
+        /* 新/切换网络：不用 quickconnect（那是为已有连接信息准备的）。
+         * 把扫描已知信道作为普通 wifi_mgmr_sta_connect 的 freq 限定，避免全信道扫。 */
+        s_axk_wifi_quick = false;
+        s_axk_wifi_quick_freq = 0U;
         s_axk_wifi_quick_freq2 = 0U;
-        AXK_LOGI("[wifi] prov connect quickconnect \"%s\" ch=%u freq=%u", ssid,
-                 (unsigned)channel, (unsigned)s_axk_wifi_quick_freq);
+        s_axk_wifi_join_freq = (channel <= 14U) ? (uint16_t)(2407U + 5U * channel)
+                                                : (uint16_t)(5000U + 5U * channel);
+        AXK_LOGI("[wifi] prov connect new network \"%s\" ch=%u freq hint=%u", ssid,
+                 (unsigned)channel, (unsigned)s_axk_wifi_join_freq);
     }
     return 0;
 }
