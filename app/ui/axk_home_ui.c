@@ -6299,96 +6299,154 @@ static void axk_set_wlan_lock(lv_obj_t *row, int32_t x, int32_t cy, uint8_t on)
     (void)axk_home_box(row, x + 2, cy, 8, 9, 4, 0, LV_OPA_TRANSP, col, LV_OPA_COVER, 2);
 }
 
+static void axk_set_wlan_row_cb(lv_event_t *e)
+{
+    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
+    axk_wifi_cred_entry_t it;
+
+    if (!axk_home_click_is_tap(e) || !axk_wifi_cred_get((uint32_t)idx, &it)) return;
+    AXK_LOGI("[ui] wlan history connect ssid=\"%s\"", it.ssid);
+    (void)axk_wifi_prov_connect(it.ssid, it.key, 0U);
+}
+
 static void axk_set_wlan_row(lv_obj_t *card, int32_t y, const char *name, uint8_t bars,
-                             uint8_t locked, uint8_t off, uint8_t divider)
+                             uint8_t locked, uint8_t off, uint8_t divider, int32_t cred_idx)
 {
     lv_obj_t *row = axk_home_box(card, 0, y, 428, 54, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
-    lv_obj_t *nm = axk_home_label(row, name, off ? 0x5C6470U : AXK_SET_COL_TEXT, &axk_set_font_item19,
-                                  33, 0);
+    lv_obj_t *nm = axk_home_label(row, name, off ? 0x5C6470U : AXK_SET_COL_TEXT, &axk_set_font_item19, 33, 0);
 
     lv_obj_set_width(nm, 238);
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
     lv_obj_align(nm, LV_ALIGN_LEFT_MID, 33, 0);
     if (off != 0U) {
         lv_obj_t *ot = axk_home_label(row, "未检测到", 0x5C6470U, &axk_set_font_small13, 0, 0);
-
         lv_obj_align(ot, LV_ALIGN_RIGHT_MID, -57, 0);
     } else if (divider != 0U) {
         (void)axk_home_box(row, 14, 53, 400, 1, 0, 0x151B22U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     }
     axk_set_wlan_signal(row, 368, 19, bars);
-    if (locked != 0U) {
-        axk_set_wlan_lock(row, 400, 19, (off != 0U) ? 0U : 1U);
+    if (locked != 0U) axk_set_wlan_lock(row, 400, 19, (off != 0U) ? 0U : 1U);
+    if ((off == 0U) && (cred_idx >= 0)) {
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, axk_set_wlan_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)cred_idx);
     }
+}
+
+static void axk_set_page_wlan_create(lv_obj_t *pg);
+static void axk_set_page_ensure(uint8_t p);
+static void axk_set_wlan_reload(void)
+{
+    if ((s_set != NULL) && (s_set_cur == AXK_SET_P_WLAN) && (s_set_pg[AXK_SET_P_WLAN] != NULL)) {
+        axk_set_page_release(AXK_SET_P_WLAN);
+        axk_set_page_ensure(AXK_SET_P_WLAN);
+    }
+}
+
+static void axk_set_wlan_sw_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) return;
+    axk_wifi_set_enabled(!axk_wifi_is_enabled());
+    AXK_LOGI("[ui] wlan switch -> %s", axk_wifi_is_enabled() ? "on" : "off");
+    axk_set_wlan_reload();
+}
+
+static void axk_set_wlan_scan_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) return;
+    AXK_LOGI("[ui] wlan refresh -> scan start");
+    (void)axk_wifi_scan_start();
+}
+
+static uint8_t axk_set_wlan_bars(int8_t rssi)
+{
+    return (rssi >= -55) ? 4U : ((rssi >= -67) ? 3U : ((rssi >= -75) ? 2U : 1U));
 }
 
 static void axk_set_page_wlan_create(lv_obj_t *pg)
 {
-    static const char *const names_in[3] = {"AiPi-Office", "ChinaNet-5G", "TP-LINK_6A2C"};
-    static const char *const names_out[6] = {"MERCURY_8C21", "Xiaomi_AX3000", "HUAWEI-2F5A",
-                                             "CMCC-9K3X", "Guest_Office", "TP-LINK_Home"};
-    static const uint8_t bars_in[3] = {3U, 2U, 1U};
-    lv_obj_t *scroll;
-    lv_obj_t *card;
-    lv_obj_t *sw;
-    lv_obj_t *knob;
-    lv_obj_t *row;
-    lv_obj_t *lbl;
-    int32_t y = 0;
-    int32_t i;
+    axk_wifi_cred_entry_t hist[AXK_WIFI_CRED_MAX_HISTORY];
+    axk_wifi_cred_entry_t ent;
+    axk_wifi_scan_ap_t aps[32];
+    uint8_t bars[AXK_WIFI_CRED_MAX_HISTORY];
+    uint8_t locked[AXK_WIFI_CRED_MAX_HISTORY];
+    uint8_t inr[AXK_WIFI_CRED_MAX_HISTORY];
+    uint32_t n = axk_wifi_cred_count(), sn, i, j, nin = 0U, nout = 0U;
+    char cur[33] = "";
+    lv_obj_t *scroll, *card, *sw, *knob, *row, *lbl;
+    int32_t y = 0, idx;
+    uint8_t has_cur = (axk_wifi_current_ssid_get(cur, sizeof(cur)) == 0 && cur[0] != '\0') ? 1U : 0U;
+
+    if (n > AXK_WIFI_CRED_MAX_HISTORY) n = AXK_WIFI_CRED_MAX_HISTORY;
+    for (i = 0U; i < n; i++) {
+        if (!axk_wifi_cred_get(i, &hist[i])) { n = i; break; }
+    }
+    sn = axk_wifi_scan_results(aps, 32U);
+    for (i = 0U; i < n; i++) {
+        inr[i] = 0U; bars[i] = 0U; locked[i] = (hist[i].key[0] != '\0') ? 1U : 0U;
+        if (has_cur && strcmp(hist[i].ssid, cur) == 0) { inr[i] = 2U; continue; }
+        for (j = 0U; j < sn; j++) {
+            if (strcmp(hist[i].ssid, aps[j].ssid) == 0) {
+                inr[i] = 1U; bars[i] = axk_set_wlan_bars(aps[j].rssi); locked[i] = aps[j].lock;
+                break;
+            }
+        }
+        if (inr[i] == 1U) nin++; else nout++;
+    }
 
     (void)axk_set_back(pg, "无线局域网", axk_set_back_cb);
     {
-        lv_obj_t *scan = axk_home_box(pg, 402, 8, 44, 44, LV_RADIUS_CIRCLE, 0x0D1014U, LV_OPA_COVER,
-                                      0x2B313AU, LV_OPA_COVER, 1);
+        lv_obj_t *scan = axk_home_box(pg, 402, 8, 44, 44, LV_RADIUS_CIRCLE, 0x0D1014U, LV_OPA_COVER, 0x2B313AU, LV_OPA_COVER, 1);
         lv_obj_t *im = axk_home_pic(scan, &axk_set_icon_refresh, 12, 12);
-
         lv_obj_center(im);
+        lv_obj_add_flag(scan, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(scan, axk_set_wlan_scan_cb, LV_EVENT_CLICKED, NULL);
     }
     scroll = axk_home_box(pg, 0, 60, 460, 356, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_OFF);
 
-    card = axk_home_box(scroll, 16, 0, 428, 112, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
+    card = axk_home_box(scroll, 16, 0, 428, has_cur ? 112 : 60, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
     lbl = axk_home_label(card, "无线局域网", AXK_SET_COL_TEXT, &axk_set_font_item19, 14, 0);
     lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 14, -27);
-    sw = axk_home_box(card, 428 - 14 - 60, 12, 60, 34, LV_RADIUS_CIRCLE, 0x34C759U, LV_OPA_COVER,
-                      0, LV_OPA_TRANSP, 0);
-    knob = axk_home_box(sw, 29, 3, 28, 28, LV_RADIUS_CIRCLE, 0xFFFFFFU, LV_OPA_COVER, 0,
-                        LV_OPA_TRANSP, 0);
-    (void)knob;
-    (void)axk_home_box(card, 0, 58, 428, 1, 0, 0x151B22U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    row = axk_home_box(card, 0, 58, 428, 54, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     {
-        lv_obj_t *ck = axk_home_pic(row, &axk_set_icon_check, 14, 15);
-
-        lv_obj_center(ck);
+        uint8_t on = axk_wifi_is_enabled() ? 1U : 0U;
+        sw = axk_home_box(card, 428 - 14 - 60, 12, 60, 34, LV_RADIUS_CIRCLE,
+                          on ? 0x34C759U : 0x2A313AU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        knob = axk_home_box(sw, on ? 29 : 3, 3, 28, 28, LV_RADIUS_CIRCLE, on ? 0xFFFFFFU : 0x9AA2AEU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        (void)knob;
+        lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(sw, axk_set_wlan_sw_cb, LV_EVENT_CLICKED, NULL);
     }
-    lbl = axk_home_label(row, "FAE@Seahi", AXK_SET_COL_TEXT, &axk_set_font_item19, 47, 0);
-    lv_obj_set_width(lbl, 238);
-    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
-    lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 47, 0);
-    axk_set_wlan_signal(row, 368, 19, 4U);
-    axk_set_wlan_lock(row, 400, 19, 1U);
-    y = 112 + 12;
-
-    lbl = axk_home_label(scroll, "在范围内", 0x8A929EU, &axk_set_font_body15, 22, y);
-    (void)lbl;
-    y += 24;
-    card = axk_home_box(scroll, 16, y, 428, 162, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
-    for (i = 0; i < 3; i++) {
-        axk_set_wlan_row(card, i * 54, names_in[i], bars_in[i], 1U, 0U, (i < 2) ? 1U : 0U);
+    if (has_cur) {
+        (void)axk_home_box(card, 0, 58, 428, 1, 0, 0x151B22U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+        row = axk_home_box(card, 0, 58, 428, 54, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+        { lv_obj_t *ck = axk_home_pic(row, &axk_set_icon_check, 14, 15); lv_obj_center(ck); }
+        lbl = axk_home_label(row, cur, AXK_SET_COL_TEXT, &axk_set_font_item19, 47, 0);
+        lv_obj_set_width(lbl, 238); lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT); lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 47, 0);
+        axk_set_wlan_signal(row, 368, 19, 4U); axk_set_wlan_lock(row, 400, 19, 1U);
     }
-    y += 162 + 8;
+    y = (has_cur ? 112 : 60) + 12;
 
-    lbl = axk_home_label(scroll, "不在范围内", 0x8A929EU, &axk_set_font_body15, 22, y);
-    (void)lbl;
-    y += 24;
-    card = axk_home_box(scroll, 16, y, 428, 324, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
-    for (i = 0; i < 6; i++) {
-        axk_set_wlan_row(card, i * 54, names_out[i], 0U, (i == 4) ? 0U : 1U, 1U,
-                         (i < 5) ? 1U : 0U);
+    if (axk_wifi_is_enabled()) {
+        int32_t in_card_y = 0, out_card_y = 0;
+        if (nin > 0U) {
+            lbl = axk_home_label(scroll, "在范围内", 0x8A929EU, &axk_set_font_body15, 22, y); (void)lbl; y += 24;
+            in_card_y = y; card = axk_home_box(scroll, 16, y, 428, (int32_t)nin * 54, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
+            uint32_t k = 0U;
+            for (i = 0U; i < n; i++) if (inr[i] == 1U) { axk_set_wlan_row(card, (int32_t)k * 54, hist[i].ssid, bars[i], locked[i], 0U, (k + 1U < nin) ? 1U : 0U, (int32_t)i); k++; }
+            y += (int32_t)nin * 54 + 8; (void)in_card_y;
+        }
+        if (nout > 0U) {
+            lbl = axk_home_label(scroll, "不在范围内", 0x8A929EU, &axk_set_font_body15, 22, y); (void)lbl; y += 24;
+            out_card_y = y; card = axk_home_box(scroll, 16, y, 428, (int32_t)nout * 54, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
+            uint32_t k = 0U;
+            for (i = 0U; i < n; i++) if (inr[i] == 0U) { axk_set_wlan_row(card, (int32_t)k * 54, hist[i].ssid, 0U, locked[i], 1U, (k + 1U < nout) ? 1U : 0U, -1); k++; }
+            y += (int32_t)nout * 54; (void)out_card_y;
+        }
+        if (n == 0U) { lbl = axk_home_label(scroll, "暂无历史记录", AXK_SET_COL_DIM, &axk_set_font_body15, 32, y); (void)lbl; }
+    } else {
+        lbl = axk_home_label(scroll, "无线局域网已关闭", AXK_SET_COL_DIM, &axk_set_font_body15, 32, y); (void)lbl;
     }
     axk_set_edge(pg);
 }
@@ -6571,6 +6629,10 @@ static void axk_set_info_timer_cb(lv_timer_t *t)
     (void)t;
     if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_INFO)) {
         axk_set_info_refresh();
+    } else if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_WLAN) &&
+               axk_wifi_scan_ready()) {
+        axk_wifi_scan_ack();
+        axk_set_wlan_reload();
     }
 }
 

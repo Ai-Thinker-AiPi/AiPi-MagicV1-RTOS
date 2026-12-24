@@ -8,6 +8,19 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#define AXK_WIFI_CRED_MAX_HISTORY 10U
+
+/** @brief 一条历史 WiFi 凭据（按最近连接顺序返回值） */
+typedef struct {
+    char ssid[33]; char key[65]; uint8_t bssid[6]; uint16_t freq1; uint16_t freq2; uint32_t last_seq;
+} axk_wifi_cred_entry_t;
+
+/** @brief 历史 WiFi 条数（0..10） */
+uint32_t axk_wifi_cred_count(void);
+
+/** @brief 取第 index 条历史（0=最近连接），按 last_seq 降序 */
+bool axk_wifi_cred_get(uint32_t index, axk_wifi_cred_entry_t *out);
+
 /**
  * @brief 读取已保存的 WiFi 凭据
  *
