@@ -14,6 +14,13 @@ echo "== test_ch_ddcp =="
 $CC $CFLAGS $INC -o "$OUT/test_ch_ddcp" "$ROOT/tests/host/test_ch_ddcp.c"
 "$OUT/test_ch_ddcp"
 
+echo "== test_prog_routing =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -DconfigSTACK_DEPTH_TYPE=uint32_t -I"$ROOT/app" -I"$ROOT/app/host_ctrl" \
+    -I"$ROOT/app/service" -I"$ROOT/app/core" -I"$ROOT/app/capability" -I"$ROOT/board/magicv1" \
+    -o "$OUT/test_prog_routing" "$ROOT/tests/host/test_prog_routing.c"
+"$OUT/test_prog_routing"
+
 echo "== test_gcard_model =="
 # shellcheck disable=SC2086
 $CC $CFLAGS $INC -o "$OUT/test_gcard_model" "$ROOT/tests/host/test_gcard_model.c"

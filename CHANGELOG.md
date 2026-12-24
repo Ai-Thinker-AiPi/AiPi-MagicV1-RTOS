@@ -1,5 +1,19 @@
 # 变更记录
 
+## 未发布 — issue #4（2026-12-24）
+
+- **W2 程序运行时接入 CH DDCP**：`axk_prog_runtime` 改 `axk_sched_tick_ex` 扩展回调；READ/COMPUTE 读 CH
+  槽位缓存（manifest cap/arg + value_valid + 9s 时间戳；≥3s 由运行时非阻塞请求全字段 poll，不依赖 UI 可见），
+  CALL 经共享总线锁调用目标 CH 的 READY 会话 `tools/call`（`axk_ch_ddcp_call_ready`，不重新握手，
+  能力存在性同锁内校验）；连续 3 次 CALL 失败转 FAULT 交 5s 重试恢复。失败计入 `run.status faults/last_diag`。
+- **AXK-RUN v3 按通道绑定**：runfile caps 追加 `channel`（0=AUTO/本地、1..6=CH1..CH6、7=Power）；旧 v2
+  仍兼容但同 plugin_id 多路命中时报 CAP_FAIL（不取第一个、不误控）。详见
+  [docs/ddcp-program-routing.md](docs/ddcp-program-routing.md)。
+- **capability.report 每通道独立**：CH 侧 `s_reg` 拆成六份；capability.report 在 bus 锁内取该路 READY
+  快照的 transport/reg/manifest 生成（避免新旧会话拼接），空槽/FAULT 回 caps=0。`axk_ch_ddcp_call`
+  在 READY 时复用现有会话。
+- 主机单测：`test_ch_ddcp` 92、新增 `test_prog_routing` 45、`test_gcard_model` 19、`test_lowfreq` 40 全过。
+
 ## v0.2.6-beta（测试小版本）— 2026-12-24
 
 - **LAN OTA 回退 raw `.bin`**：`xz.ota` 在实机 5G 快速下载时解码失败，服务器切回原始 `.bin`（manifest `format:"raw"`），设备恢复原有 raw 写入路径；XZ 代码仅保留未启用。

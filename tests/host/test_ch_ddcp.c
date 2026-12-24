@@ -235,6 +235,32 @@ int32_t axk_ddcp_transport_server_info(const axk_ddcp_transport_t *tp, const cha
     return AXK_OK;
 }
 
+/* report 生成器桩：只记录传入的 tp/reg/manifest 指针，供 per-channel report 断言 */
+static int s_report_calls;
+static const axk_cap_reg_t *s_report_reg;
+static const axk_ddcp_manifest_t *s_report_manifest;
+static const axk_ddcp_transport_t *s_report_tp;
+
+int32_t axk_ddcp_cap_report_json_with_display(const axk_ddcp_transport_t *tp,
+                                               const axk_cap_reg_t *reg,
+                                               const axk_ddcp_manifest_t *manifest,
+                                               char *out, uint32_t cap, uint32_t *out_len)
+{
+    s_report_calls++;
+    s_report_reg = reg;
+    s_report_manifest = manifest;
+    s_report_tp = tp;
+    if ((out != NULL) && (cap >= 3U)) {
+        out[0] = '{';
+        out[1] = '}';
+        out[2] = '\0';
+    }
+    if (out_len != NULL) {
+        *out_len = 2U;
+    }
+    return AXK_OK;
+}
+
 int32_t axk_ddcp_transport_manifest_get(axk_ddcp_transport_t *tp, axk_ddcp_manifest_t *out,
                                         uint32_t timeout_ms)
 {
@@ -298,6 +324,7 @@ static void reset_world(void)
     memset(s_handshake_calls, 0, sizeof(s_handshake_calls));
     memset(s_manifest_gets, 0, sizeof(s_manifest_gets));
     memset(s_slots, 0, sizeof(s_slots));
+    memset(s_reg, 0, sizeof(s_reg));
     memset(s_power_evt_gen, 0, sizeof(s_power_evt_gen));
     memset(s_tp, 0, sizeof(s_tp));
     s_power_probe_mask = 0U;
@@ -307,8 +334,13 @@ static void reset_world(void)
     s_now_ms = 1000U;
     s_tick = 0;
     s_act_fail = 0;
+    s_plugin_id = 7U;
     s_force_value_enable = 0;
     s_call_cnt = 0;
+    s_report_calls = 0;
+    s_report_reg = NULL;
+    s_report_manifest = NULL;
+    s_report_tp = NULL;
     s_running = 0U;
     s_inited = 1U;
     s_first_scan_wait = 0U;
@@ -482,6 +514,88 @@ int main(void)
             CHECK(slot.value_ts_ms[0] == 5000U && slot.value_ts_ms[1] == 5000U,
                   "six-channel poll updates each channel's ts");
         }
+    }
+
+    /* 6c) v3 per-channel 能力注册表：不同型号分别保留；旧共享 s_reg 会串数据 */
+    reset_world();
+    s_plugin_id = 7U;
+    s_scenario[0] = SCEN_AHT_SENSOR;
+    run_scan_mask(0x01U);
+    s_plugin_id = 9U;
+    s_scenario[1] = SCEN_AHT_SENSOR;
+    run_scan_mask(0x02U);
+    CHECK(axk_ch_ddcp_reg_get(0U) != NULL && axk_ch_ddcp_reg_get(0U)->cnt == 1U &&
+              axk_ch_ddcp_reg_get(0U)->desc[0].plugin_id == 7U,
+          "CH1 capability registry keeps its own plugin 7");
+    CHECK(axk_ch_ddcp_reg_get(1U) != NULL && axk_ch_ddcp_reg_get(1U)->cnt == 1U &&
+              axk_ch_ddcp_reg_get(1U)->desc[0].plugin_id == 9U,
+          "CH2 capability registry keeps its own plugin 9");
+    CHECK(axk_ch_ddcp_reg_get(6U) == NULL, "reg_get out-of-range returns NULL");
+    {
+        char rep[16];
+        uint32_t rlen = 0U;
+
+        s_report_calls = 0;
+        CHECK(axk_ch_ddcp_cap_report_json(2U, rep, (uint32_t)sizeof(rep), &rlen) == AXK_OK,
+              "cap_report_json non-ready channel returns OK");
+        CHECK(s_report_calls == 1 && s_report_reg != NULL && s_report_reg->cnt == 0U &&
+                  s_report_manifest == NULL && s_report_tp == NULL,
+              "non-ready channel report uses empty reg and no tp/manifest");
+        s_report_calls = 0;
+        CHECK(axk_ch_ddcp_cap_report_json(0U, rep, (uint32_t)sizeof(rep), &rlen) == AXK_OK,
+              "cap_report_json READY channel returns OK");
+        CHECK(s_report_calls == 1 && s_report_reg == axk_ch_ddcp_reg_get(0U) &&
+                  s_report_manifest != NULL && s_report_tp == &s_tp[0U],
+              "READY channel report uses its own tp/reg/manifest snapshot");
+    }
+
+    /* 6d) VM CALL 快速路径：复用 READY 会话不重新握手；未 READY/插件不匹配明确失败 */
+    reset_world();
+    s_scenario[0] = SCEN_AHT_SENSOR;
+    run_scan_mask(0x01U);
+    clear_calls();
+    {
+        int hs_before = s_handshake_calls[0];
+        int16_t outv = 0;
+        uint8_t missing = 0U;
+
+        CHECK(axk_ch_ddcp_call_ready(0U, 7U, 1U, 1, &outv, &missing) == AXK_OK,
+              "call_ready READY session succeeds");
+        CHECK(outv == 250 && s_call_cnt == 1 && s_calls[0].plugin == 7U && s_calls[0].cap == 1U,
+              "call_ready issues tools/call with target plugin/cap/value");
+        CHECK(s_handshake_calls[0] == hs_before, "call_ready does not re-handshake");
+        CHECK(axk_ch_ddcp_call_ready(0U, 8U, 1U, 1, &outv, &missing) == AXK_ERROR,
+              "call_ready rejects plugin/channel mismatch");
+        CHECK(axk_ch_ddcp_call_ready(1U, 7U, 1U, 1, &outv, &missing) == AXK_ERROR,
+              "call_ready rejects empty channel");
+        missing = 0U;
+        CHECK(axk_ch_ddcp_call_ready(0U, 7U, 3U, 1, &outv, &missing) == AXK_ERROR &&
+                  (missing == 1U),
+              "call_ready reports missing capability via out flag");
+        CHECK(s_call_cnt == 1, "missing capability never issues tools/call");
+        clear_calls();
+        CHECK(axk_ch_ddcp_call(0U, 7U, 1U, 1, &outv) == AXK_OK,
+              "cap.invoke-style call reuses READY session");
+        CHECK(s_handshake_calls[0] == hs_before && s_call_cnt == 1,
+              "axk_ch_ddcp_call READY fast path does not re-handshake");
+        CHECK(axk_ch_ddcp_call(0U, 8U, 1U, 1, &outv) == AXK_ERROR,
+              "axk_ch_ddcp_call rejects wrong plugin on READY channel");
+        CHECK(s_handshake_calls[0] == hs_before,
+              "wrong plugin never re-handshakes/overwrites READY channel registry");
+
+        /* 连续 3 次 READY 会话 CALL 失败 → FAULT（交给既有 5s 重试重握手恢复） */
+        s_act_fail = 1;
+        CHECK(axk_ch_ddcp_call_ready(0U, 7U, 1U, 0, &outv, &missing) == AXK_ERROR, "call fail 1");
+        CHECK(axk_ch_ddcp_call_ready(0U, 7U, 1U, 1, &outv, &missing) == AXK_ERROR, "call fail 2");
+        CHECK(axk_ch_ddcp_call_ready(0U, 7U, 1U, 0, &outv, &missing) == AXK_ERROR, "call fail 3");
+        CHECK(axk_ch_ddcp_slot_copy(0U, &slot) == AXK_OK &&
+                  slot.state == AXK_CH_DDCP_SLOT_FAULT && slot.fail_cnt == 0U,
+              "3 consecutive CALL failures move channel to FAULT");
+        s_act_fail = 0;
+        run_scan_mask(0x01U);
+        CHECK(axk_ch_ddcp_slot_copy(0U, &slot) == AXK_OK &&
+                  slot.state == AXK_CH_DDCP_SLOT_READY,
+              "FAULT channel recovers READY after rescan");
     }
 
     /* 7) 拔出整槽清空；插入只置 probe（不直接动槽位） */

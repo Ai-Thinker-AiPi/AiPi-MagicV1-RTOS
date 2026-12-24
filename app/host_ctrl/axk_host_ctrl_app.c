@@ -115,17 +115,9 @@ static int32_t axk_hc_report_provider(void *user, uint16_t index, const char **s
     }
     if (index <= 6U) {
         uint8_t ch = (uint8_t)(index - 1U);
-        axk_ch_slot_t slot;
-        const axk_ddcp_manifest_t *manifest = NULL;
 
-        if ((axk_ch_ddcp_slot_copy(ch, &slot) == AXK_OK) &&
-            (slot.state == AXK_CH_DDCP_SLOT_READY)) {
-            manifest = &slot.manifest;
-        }
         *source = ch_names[ch];
-        if (axk_ddcp_cap_report_json_with_display(
-                axk_ch_ddcp_transport_get(ch), axk_ch_ddcp_reg_get(), manifest,
-                buf, cap, len) != AXK_OK) {
+        if (axk_ch_ddcp_cap_report_json(ch, buf, cap, len) != AXK_OK) {
             return AXK_ERROR;
         }
         return AXK_OK;

@@ -140,9 +140,6 @@ int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t value);
  */
 void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
 
-#endif /* AXK_CH_DDCP_H */
-
-
 /**
  * @brief 取某通道 DDCP 传输层实例（capability.report 用）
  *
@@ -152,8 +149,40 @@ void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted);
 const axk_ddcp_transport_t *axk_ch_ddcp_transport_get(uint8_t ch);
 
 /**
- * @brief 取 CH 侧 DDCP 能力注册表（capability.report 用；当前 CH 共享一份）
+ * @brief 取某通道 DDCP 能力注册表（capability.report 用；每路独立）
  *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）
  * @return const axk_cap_reg_t* 静态实例
+ * @note 该注册表只由本通道最近一次成功握手填充；空槽/FAULT 时调用方应按 caps=0 报告。
  */
-const axk_cap_reg_t *axk_ch_ddcp_reg_get(void);
+const axk_cap_reg_t *axk_ch_ddcp_reg_get(uint8_t ch);
+
+/**
+ * @brief VM CALL 专用：用已建立的 READY 会话调用能力，不重新握手
+ *
+ * @param[in]  ch        逻辑通道号 0..5（0=CH1）
+ * @param[in]  plugin_id 绑定插件编号（必须等于该通道当前离线插件）
+ * @param[in]  cap_id    能力编号
+ * @param[in]  value     tools/call 的 int16 入参
+ * @param[out] out_value 返回值，不可为空
+ * @param[out] missing   可为空；失败时 1=能力不在该路注册表（CAP_MISSING），0=其它失败（CAP_FAIL）
+ * @return int32_t AXK_OK 成功；AXK_ERROR 通道未 READY/插件不匹配/调用失败
+ * @note 与扫描、周期轮询、host cap.invoke 共用总线锁；成功后才登记按需 poll。
+ */
+int32_t axk_ch_ddcp_call_ready(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t value,
+                               int16_t *out_value, uint8_t *missing);
+
+/**
+ * @brief 原子生成某通道的 capability.report 原始 JSON（与扫描/握手共用总线锁）
+ *
+ * @param[in]  ch  逻辑通道 0..5（0=CH1）
+ * @param[out] buf 输出缓冲，不可为空
+ * @param[in]  cap 容量（含结尾 NUL）
+ * @param[out] len 输出长度，不可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法/容量不足/报告构建失败
+ * @note 在 s_bus_lock 内取 slot 快照 + 该路 tp/reg/manifest，避免扫描重握手改写 s_reg 时
+ *       report 拼出旧 manifest + 新 caps；空槽/FAULT 输出空注册表（caps=0，无 display）。
+ */
+int32_t axk_ch_ddcp_cap_report_json(uint8_t ch, char *buf, uint32_t cap, uint32_t *len);
+
+#endif /* AXK_CH_DDCP_H */

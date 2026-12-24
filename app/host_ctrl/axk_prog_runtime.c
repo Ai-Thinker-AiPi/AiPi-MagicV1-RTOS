@@ -19,6 +19,7 @@
 #include "axk_host_ctrl_app.h"
 #include "axk_app_service.h"
 #include "axk_ddcp_app.h"
+#include "axk_ch_ddcp.h"
 #include "axk_core_test.h"
 
 /** @brief 调度任务栈（字） */
@@ -37,6 +38,251 @@ static volatile uint8_t s_axk_pr_reload_req;
 /** @brief 热重载解码暂存（失败不覆盖正在跑的 s_axk_pr_prog） */
 static axk_prog_t s_axk_pr_prog_next;
 static uint8_t s_axk_pr_task_started;
+/** @brief 运行时能力路由的通道快照暂存（单任务使用，避免 1.3KB 大对象上 4KB 栈） */
+static axk_ch_slot_t s_axk_pr_slot;
+/** @brief CH 缓存超过此年龄视为无效（与 state.report stale 判据一致，ms） */
+#define AXK_PR_CACHE_STALE_MS   9000U
+/** @brief 缓存超过此年龄时主动请求全字段 poll（在 stale 前刷新，ms） */
+#define AXK_PR_CACHE_REFRESH_MS 3000U
+
+/**
+ * @brief 取单调毫秒时钟（与 CH 槽位 value_ts_ms 同源）
+ *
+ * @return uint32_t 当前毫秒；OSAL 未就绪时返回 0
+ */
+static uint32_t axk_pr_now_ms(void)
+{
+    if ((g_axk_osal == NULL) || (g_axk_osal->now_ms == NULL)) {
+        return 0U;
+    }
+    return g_axk_osal->now_ms();
+}
+
+/**
+ * @brief 调本地能力（core-test 注册表，plugin_id=0 约定）
+ *
+ * @param[in]  ref 能力引用
+ * @param[in]  in  入参
+ * @param[out] out 返回值
+ * @param[out] diag 诊断码输出
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 失败（diag=CAP_FAIL）
+ */
+static int32_t axk_pr_local_cap(const axk_cap_ref_t *ref, int16_t in, int16_t *out, axk_diag_t *diag)
+{
+    if (axk_core_test_invoke_cap(NULL, ref->plugin_id, ref->cap_id, in, out) != AXK_OK) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief v1/v2（channel=0）旧程序的自动来源解析：仅唯一匹配时放行
+ *
+ * @param[in]  ref     能力引用（plugin_id != 0）
+ * @param[out] channel 解析出的显式通道（1..7）
+ * @param[out] diag    诊断码输出
+ * @return     int32_t AXK_OK 唯一命中；AXK_ERROR 缺失(CAP_MISSING)或多实例歧义(CAP_FAIL)
+ * @note 多路同 plugin_id 必须用 v3 显式 channel；这里绝不“取第一个 READY”误控。
+ */
+static int32_t axk_pr_resolve_channel(const axk_cap_ref_t *ref, uint8_t *channel, axk_diag_t *diag)
+{
+    uint8_t found = 0U;
+    uint8_t picked = 0U;
+    uint8_t ch;
+
+    if (axk_ddcp_app_has_cap(ref->plugin_id, ref->cap_id) != 0U) {
+        found++;
+        picked = AXK_CAP_CH_POWER;
+    }
+    for (ch = 0U; ch < AXK_CH_DDCP_NUM; ch++) {
+        if (axk_ch_ddcp_slot_copy(ch, &s_axk_pr_slot) != AXK_OK) {
+            continue;
+        }
+        if ((s_axk_pr_slot.state == AXK_CH_DDCP_SLOT_READY) &&
+            (s_axk_pr_slot.plugin_id == ref->plugin_id)) {
+            found++;
+            picked = (uint8_t)(ch + 1U);
+        }
+    }
+    if (found == 0U) {
+        *diag = AXK_DIAG_CAP_MISSING;
+        return AXK_ERROR;
+    }
+    if (found > 1U) {
+        *diag = AXK_DIAG_CAP_FAIL;   /* 旧格式无法区分同 plugin_id 多路 → 明确失败，不猜通道 */
+        return AXK_ERROR;
+    }
+    *channel = picked;
+    return AXK_OK;
+}
+
+/**
+ * @brief CH 传感器 READ/COMPUTE：只读槽位缓存，不在 VM tick 内碰总线
+ *
+ * @param[in]  ch  逻辑通道 0..5
+ * @param[in]  ref 能力引用（plugin_id/cap_id 须匹配槽位 manifest）
+ * @param[in]  arg manifest field.arg（READ=0；湿度/有人等由 COMPUTE 传 arg）
+ * @param[out] out 返回原始值
+ * @param[out] diag 诊断码输出（未就绪/值无效=CAP_FAIL；能力不在 manifest=CAP_MISSING）
+ * @return     int32_t AXK_OK 命中有效缓存；否则 AXK_ERROR
+ */
+static int32_t axk_pr_ch_read(uint8_t ch, const axk_cap_ref_t *ref, int16_t arg, int16_t *out,
+                              axk_diag_t *diag)
+{
+    uint32_t now = axk_pr_now_ms();
+    uint32_t i;
+
+    if (axk_ch_ddcp_slot_copy(ch, &s_axk_pr_slot) != AXK_OK) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    if (s_axk_pr_slot.state != AXK_CH_DDCP_SLOT_READY) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    if (s_axk_pr_slot.plugin_id != ref->plugin_id) {
+        *diag = AXK_DIAG_CAP_MISSING;
+        return AXK_ERROR;
+    }
+    for (i = 0U; (i < s_axk_pr_slot.manifest.field_cnt) && (i < AXK_DDCP_MANIFEST_FIELDS_MAX); i++) {
+        const axk_ddcp_manifest_field_t *f = &s_axk_pr_slot.manifest.fields[i];
+
+        if ((f->cap == ref->cap_id) && (f->arg == arg)) {
+            uint32_t age;
+
+            if ((s_axk_pr_slot.value_valid & (uint8_t)(1U << i)) == 0U) {
+                axk_ch_ddcp_request_poll_all_ch(ch);
+                *diag = AXK_DIAG_CAP_FAIL;
+                return AXK_ERROR;
+            }
+            age = now - s_axk_pr_slot.value_ts_ms[i];
+            if (age > AXK_PR_CACHE_STALE_MS) {
+                /* value_valid 只表示“曾经读到”；长时间没刷新（如 UI 暂停轮询）不能拿去控继电器 */
+                axk_ch_ddcp_request_poll_all_ch(ch);
+                *diag = AXK_DIAG_CAP_FAIL;
+                return AXK_ERROR;
+            }
+            if (age >= AXK_PR_CACHE_REFRESH_MS) {
+                /* 在过期前主动刷新；本拍仍用当前新鲜值，poll 由独立任务完成不阻塞 VM */
+                axk_ch_ddcp_request_poll_all_ch(ch);
+            }
+            *out = s_axk_pr_slot.value[i];
+            return AXK_OK;
+        }
+    }
+    *diag = AXK_DIAG_CAP_MISSING;
+    return AXK_ERROR;
+}
+
+/**
+ * @brief CH 执行器 CALL：经总线锁走该通道 READY 会话的 tools/call（不重新握手）
+ *
+ * @param[in]  ch  逻辑通道 0..5
+ * @param[in]  ref 能力引用（plugin_id/cap_id）
+ * @param[in]  value int16 写入值
+ * @param[out] out 返回结果
+ * @param[out] diag 诊断码输出
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 失败（调度器计 faults）
+ */
+static int32_t axk_pr_ch_call(uint8_t ch, const axk_cap_ref_t *ref, int16_t value, int16_t *out,
+                              axk_diag_t *diag)
+{
+    uint8_t missing = 0U;
+
+    if (axk_ch_ddcp_slot_copy(ch, &s_axk_pr_slot) != AXK_OK) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    if (s_axk_pr_slot.state != AXK_CH_DDCP_SLOT_READY) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    if (s_axk_pr_slot.plugin_id != ref->plugin_id) {
+        *diag = AXK_DIAG_CAP_MISSING;
+        return AXK_ERROR;
+    }
+    if (axk_ch_ddcp_call_ready(ch, ref->plugin_id, ref->cap_id, value, out, &missing) != AXK_OK) {
+        *diag = (missing != 0U) ? AXK_DIAG_CAP_MISSING : AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief 显式 Power 通道：经产品现有 Power DDCP 能力调用
+ *
+ * @param[in]  ref 能力引用
+ * @param[in]  in  入参
+ * @param[out] out 返回结果
+ * @param[out] diag 诊断码输出
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 未就绪/无能力/调用失败
+ */
+static int32_t axk_pr_power_call(const axk_cap_ref_t *ref, int16_t in, int16_t *out,
+                                 axk_diag_t *diag)
+{
+    if (axk_ddcp_app_has_cap(ref->plugin_id, ref->cap_id) == 0U) {
+        *diag = AXK_DIAG_CAP_MISSING;
+        return AXK_ERROR;
+    }
+    if (axk_ddcp_app_call(ref->plugin_id, ref->cap_id, in, out) != AXK_OK) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief W2 程序运行时能力分派：显式通道 + 操作码 -> 本地/Power/CH
+ *
+ * @param[in]  ctx 未使用
+ * @param[in]  req op/ref/in 调用请求
+ * @param[out] out 返回值
+ * @param[out] diag 诊断码输出
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 失败（CAP_MISSING/CAP_FAIL）
+ * @note channel=0 为 v1/v2 兼容路径：plugin_id=0 走本地，其余仅唯一来源时自动解析；
+ *       多路同 plugin_id 的旧程序返回 CAP_FAIL（不误控），v3 显式 channel 可精准定位。
+ */
+static int32_t axk_pr_cap_dispatch(void *ctx, const axk_vm_cap_req_t *req, int16_t *out,
+                                   axk_diag_t *diag)
+{
+    uint8_t channel;
+
+    (void)ctx;
+    if ((req == NULL) || (req->ref == NULL) || (out == NULL) || (diag == NULL)) {
+        return AXK_ERROR;
+    }
+    if ((req->op != AXK_OP_READ) && (req->op != AXK_OP_COMPUTE) && (req->op != AXK_OP_CALL)) {
+        *diag = AXK_DIAG_CAP_FAIL;
+        return AXK_ERROR;
+    }
+    channel = req->ref->channel;
+    if (channel > AXK_CAP_CH_MAX) {
+        *diag = AXK_DIAG_CAP_MISSING;
+        return AXK_ERROR;
+    }
+    if (channel == AXK_CAP_CH_AUTO) {
+        if (req->ref->plugin_id == 0U) {
+            return axk_pr_local_cap(req->ref, req->in, out, diag);
+        }
+        if (axk_pr_resolve_channel(req->ref, &channel, diag) != AXK_OK) {
+            return AXK_ERROR;
+        }
+    }
+    if (channel == AXK_CAP_CH_POWER) {
+        return axk_pr_power_call(req->ref, req->in, out, diag);
+    }
+    if (channel >= AXK_CAP_CH_CH1 && channel <= AXK_CAP_CH_CH6) {
+        uint8_t ch = (uint8_t)(channel - AXK_CAP_CH_CH1);
+
+        if (req->op == AXK_OP_CALL) {
+            return axk_pr_ch_call(ch, req->ref, req->in, out, diag);
+        }
+        return axk_pr_ch_read(ch, req->ref, req->in, out, diag);
+    }
+    *diag = AXK_DIAG_CAP_MISSING;
+    return AXK_ERROR;
+}
 
 /**
  * @brief 把调度器统计写入 host-control 的 run.status 运行态快照
@@ -107,7 +353,7 @@ static void axk_pr_task(void *arg)
         if ((int32_t)(now - deadline) < 0) {
             continue;
         }
-        (void)axk_sched_tick(&s_axk_pr_sched, now, axk_core_test_invoke_cap, NULL);
+        (void)axk_sched_tick_ex(&s_axk_pr_sched, now, axk_pr_cap_dispatch, NULL);
     }
 }
 

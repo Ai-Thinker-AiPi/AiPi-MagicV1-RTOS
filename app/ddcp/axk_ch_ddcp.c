@@ -22,6 +22,7 @@
 #include <stdio.h>
 
 #include "axk/comm/axk_ddcp_transport.h"
+#include "axk/comm/axk_cap_report.h"
 #include "axk/execution/axk_cap.h"
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
@@ -69,7 +70,8 @@ static void axk_ch_ddcp_bus_give(void)
 }
 
 static axk_ddcp_transport_t s_tp[AXK_CH_DDCP_NUM];
-static axk_cap_reg_t s_reg;
+/** @brief 每路独立的 DDCP 能力注册表（由该路最近一次成功握手填充） */
+static axk_cap_reg_t s_reg[AXK_CH_DDCP_NUM];
 /** @brief transport 是否已初始化 */
 static volatile uint8_t s_inited;
 /** @brief 扫描任务是否在跑 */
@@ -279,11 +281,11 @@ static void axk_ch_ddcp_task(void *arg)
 
         s_active_port = port;
         (void)axk_ddcp_transport_reset(&s_tp[ch]);
-        (void)memset(&s_reg, 0, sizeof(s_reg));
+        (void)memset(&s_reg[ch], 0, sizeof(s_reg[ch]));
         (void)memset(work, 0, sizeof(*work));
 
         AXK_LOGI("[chddcp] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
-        ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
+        ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg[ch], &cap_count, &dropped,
                                             AXK_CH_DDCP_TIMEOUT_MS);
         if (ret != AXK_OK) {
             AXK_LOGW("[chddcp] ch%u FAIL ret=%d reason=%d err=%d rx=%u",
@@ -295,7 +297,7 @@ static void axk_ch_ddcp_task(void *arg)
             work->state = ((old_state == AXK_CH_DDCP_SLOT_READY) || (old_state == AXK_CH_DDCP_SLOT_FAULT))
                               ? AXK_CH_DDCP_SLOT_FAULT : AXK_CH_DDCP_SLOT_EMPTY;
         } else {
-            uint8_t plugin_id = (s_reg.cnt > 0U) ? s_reg.desc[0].plugin_id : 0U;
+            uint8_t plugin_id = (s_reg[ch].cnt > 0U) ? s_reg[ch].desc[0].plugin_id : 0U;
             uint32_t fi;
 
             (void)axk_ddcp_transport_server_info(&s_tp[ch], &sname, &sver);
@@ -303,10 +305,10 @@ static void axk_ch_ddcp_task(void *arg)
                      (unsigned)cap_count, (unsigned)dropped);
             AXK_LOGI("[chddcp] ch%u server=%s/%s", (unsigned)(ch + 1U),
                      (sname != NULL) ? sname : "?", (sver != NULL) ? sver : "?");
-            for (uint32_t i = 0U; (i < s_reg.cnt) && (i < AXK_DESC_MAX); i++) {
+            for (uint32_t i = 0U; (i < s_reg[ch].cnt) && (i < AXK_DESC_MAX); i++) {
                 AXK_LOGI("[chddcp] ch%u cap %u.%u %s", (unsigned)(ch + 1U),
-                         (unsigned)s_reg.desc[i].plugin_id, (unsigned)s_reg.desc[i].cap_id,
-                         s_reg.desc[i].name);
+                         (unsigned)s_reg[ch].desc[i].plugin_id, (unsigned)s_reg[ch].desc[i].cap_id,
+                         s_reg[ch].desc[i].name);
             }
 
             work->plugin_id = plugin_id;
@@ -910,6 +912,94 @@ int32_t axk_ch_ddcp_start(void)
 }
 
 /**
+ * @brief 在已持有的总线锁内用现成会话调用一个能力（不重置、不握手）
+ *
+ * @param[in]  ch        逻辑通道号 0..5（0=CH1）
+ * @param[in]  plugin_id 插件编号
+ * @param[in]  cap_id    能力编号
+ * @param[in]  value     入参 value
+ * @param[out] out_value 返回值，不可为空
+ * @return int32_t AXK_OK 成功；否则 transport 返回的错误
+ * @note 调用方必须已经持有 s_bus_lock；本函数只设置 active_port 并在返回前恢复 NONE。
+ */
+static int32_t axk_ch_ddcp_session_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id,
+                                        int16_t value, int16_t *out_value)
+{
+    uint8_t port = axk_ch9438_channel_port(ch);
+    int32_t ret;
+
+    if (port >= AXK_CH9438_PORTS) {
+        return AXK_ERROR;
+    }
+    s_active_port = port;
+    *out_value = 0;
+    ret = axk_ddcp_transport_call(&s_tp[ch], plugin_id, cap_id, value, out_value, 500U);
+    AXK_LOGI("[chcall] ch%u call %u.%u v=%d ret=%d out=%d", (unsigned)(ch + 1U),
+             (unsigned)plugin_id, (unsigned)cap_id, (int)value, (int)ret, (int)(*out_value));
+    s_active_port = AXK_CH_DDCP_NONE;
+    return ret;
+}
+
+/**
+ * @brief 读取某通道当前 READY 插件编号（短锁）
+ *
+ * @param[in]  ch         逻辑通道号 0..5（0=CH1）
+ * @param[out] out_plugin 插件编号，不可为空
+ * @return     uint8_t    1 = 通道 READY 且插件编号有效；0 = 未就绪
+ */
+static uint8_t axk_ch_ddcp_ready_plugin(uint8_t ch, uint8_t *out_plugin)
+{
+    uint8_t ready = 0U;
+
+    axk_ch_ddcp_slot_lock();
+    if (s_slots[ch].state == AXK_CH_DDCP_SLOT_READY) {
+        *out_plugin = s_slots[ch].plugin_id;
+        ready = 1U;
+    }
+    axk_ch_ddcp_slot_unlock();
+    return ready;
+}
+
+/**
+ * @brief 记录一次 VM/cap.invoke 同步 CALL 的结果，连续 3 次失败把通道转 FAULT
+ *
+ * @param[in] ch 逻辑通道 0..5（0=CH1）
+ * @param[in] ok 1=调用成功；0=调用失败
+ * @return    void
+ * @note 必须在持有 s_bus_lock 时调用，内部只取短 slot 锁；成功后清零 fail_cnt，
+ *       失败累计到 3 次后置 FAULT 并 seq+1，由既有 5s FAULT 重试机制重新握手恢复。
+ */
+static void axk_ch_ddcp_note_call_result(uint8_t ch, uint8_t ok)
+{
+    uint8_t faulted = 0U;
+    uint16_t fail_cnt = 0U;
+
+    axk_ch_ddcp_slot_lock();
+    if (s_slots[ch].state == AXK_CH_DDCP_SLOT_READY) {
+        if (ok != 0U) {
+            s_slots[ch].fail_cnt = 0U;
+        } else {
+            if (s_slots[ch].fail_cnt < 0xFFFFU) {
+                s_slots[ch].fail_cnt++;
+            }
+            if (s_slots[ch].fail_cnt >= 3U) {
+                s_slots[ch].state = AXK_CH_DDCP_SLOT_FAULT;
+                s_slots[ch].fail_cnt = 0U;
+                s_slots[ch].seq++;
+                faulted = 1U;
+            }
+            fail_cnt = s_slots[ch].fail_cnt;
+        }
+    }
+    axk_ch_ddcp_slot_unlock();
+    if (faulted != 0U) {
+        AXK_LOGW("[chddcp] ch%u call failed 3 rounds -> FAULT", (unsigned)(ch + 1U));
+    } else if ((ok == 0U) && (fail_cnt != 0U)) {
+        AXK_LOGW("[chddcp] ch%u call failed (fail_cnt=%u)", (unsigned)(ch + 1U), (unsigned)fail_cnt);
+    }
+}
+
+/**
  * @brief 对指定 CH 做一次 DDCP 握手并调用一个能力（tools/call）
  *
  * @param[in]  ch        逻辑通道号 0..5（0=CH1）
@@ -918,11 +1008,14 @@ int32_t axk_ch_ddcp_start(void)
  * @param[in]  value     入参 value
  * @param[out] out_value 返回值
  * @return int32_t AXK_OK 成功；否则失败
+ * @note 通道已 READY 且插件编号一致时复用现有会话，不再重置/握手（避免打断轮询）；
+ *       否则保持旧行为：reset → handshake → call。全程持 bus 锁与扫描/轮询/cap.invoke 串行。
  */
 int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t value,
                          int16_t *out_value)
 {
     uint8_t port;
+    uint8_t ready_plugin = 0U;
     uint32_t cap_count = 0U;
     uint32_t dropped = 0U;
     const char *sname = NULL;
@@ -932,19 +1025,31 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     if ((ch >= AXK_CH_DDCP_NUM) || (out_value == NULL) || (s_inited == 0U)) {
         return AXK_ERROR;
     }
-    /* 与自动轮询/扫描串行：整个 chread（reset→handshake→call）独占 transport */
     axk_ch_ddcp_bus_take();
     port = axk_ch9438_channel_port(ch);
     if (port >= AXK_CH9438_PORTS) {
         axk_ch_ddcp_bus_give();
         return AXK_ERROR;
     }
+    if (axk_ch_ddcp_ready_plugin(ch, &ready_plugin) != 0U) {
+        if (ready_plugin != plugin_id) {
+            axk_ch_ddcp_bus_give();
+            return AXK_ERROR;   /* READY 通道的插件已被占用：不能为错 plugin 重握手覆盖其注册表 */
+        }
+        ret = axk_ch_ddcp_session_call(ch, plugin_id, cap_id, value, out_value);
+        axk_ch_ddcp_note_call_result(ch, (ret == AXK_OK) ? 1U : 0U);
+        axk_ch_ddcp_bus_give();
+        if (ret == AXK_OK) {
+            axk_ch_ddcp_request_poll_ch(ch);
+        }
+        return ret;
+    }
 
     s_active_port = port;
     (void)axk_ddcp_transport_reset(&s_tp[ch]);
-    (void)memset(&s_reg, 0, sizeof(s_reg));
+    (void)memset(&s_reg[ch], 0, sizeof(s_reg[ch]));
     AXK_LOGI("[chcall] ch%u (uart%u) handshake start", (unsigned)(ch + 1U), (unsigned)port);
-    ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg, &cap_count, &dropped,
+    ret = axk_ddcp_transport_handshake(&s_tp[ch], &s_reg[ch], &cap_count, &dropped,
                                         AXK_CH_DDCP_TIMEOUT_MS);
     if (ret != AXK_OK) {
         AXK_LOGW("[chcall] ch%u FAIL ret=%d reason=%d rx=%u", (unsigned)(ch + 1U), (int)ret,
@@ -956,13 +1061,61 @@ int32_t axk_ch_ddcp_call(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t 
     (void)axk_ddcp_transport_server_info(&s_tp[ch], &sname, &sver);
     AXK_LOGI("[chcall] ch%u READY server=%s/%s caps=%u", (unsigned)(ch + 1U),
              (sname != NULL) ? sname : "?", (sver != NULL) ? sver : "?", (unsigned)cap_count);
-
-    *out_value = 0;
-    ret = axk_ddcp_transport_call(&s_tp[ch], plugin_id, cap_id, value, out_value, 500U);
-    AXK_LOGI("[chcall] ch%u call %u.%u v=%d ret=%d out=%d", (unsigned)(ch + 1U),
-             (unsigned)plugin_id, (unsigned)cap_id, (int)value, (int)ret, (int)(*out_value));
-    s_active_port = AXK_CH_DDCP_NONE;
+    ret = axk_ch_ddcp_session_call(ch, plugin_id, cap_id, value, out_value);
     axk_ch_ddcp_bus_give();
+    return ret;
+}
+
+/**
+ * @brief VM CALL 专用：只用已建立的 READY 会话调用，不重新握手
+ *
+ * @param[in]  ch        逻辑通道号 0..5（0=CH1）
+ * @param[in]  plugin_id 绑定插件编号（必须等于该通道当前离线插件）
+ * @param[in]  cap_id    能力编号
+ * @param[in]  value     tools/call 的 int16 入参
+ * @param[out] out_value 返回值，不可为空
+ * @return int32_t AXK_OK 成功；AXK_ERROR 通道未 READY/插件不匹配/调用失败
+ * @note 与扫描、周期轮询、host cap.invoke 共用 s_bus_lock；成功后只登记一次按需 poll，
+ *       由 poll 任务下一拍回读新鲜值。失败由 VM 调度器计入 faults/last_diag。
+ */
+int32_t axk_ch_ddcp_call_ready(uint8_t ch, uint8_t plugin_id, uint8_t cap_id, int16_t value,
+                               int16_t *out_value, uint8_t *missing)
+{
+    uint8_t ready_plugin = 0U;
+    uint8_t present = 0U;
+    uint32_t i;
+    int32_t ret;
+
+    if (missing != NULL) {
+        *missing = 0U;
+    }
+    if ((ch >= AXK_CH_DDCP_NUM) || (out_value == NULL) || (s_inited == 0U)) {
+        return AXK_ERROR;
+    }
+    axk_ch_ddcp_bus_take();
+    if ((axk_ch_ddcp_ready_plugin(ch, &ready_plugin) == 0U) || (ready_plugin != plugin_id)) {
+        axk_ch_ddcp_bus_give();
+        return AXK_ERROR;
+    }
+    for (i = 0U; (i < s_reg[ch].cnt) && (i < AXK_DESC_MAX); i++) {
+        if ((s_reg[ch].desc[i].plugin_id == plugin_id) && (s_reg[ch].desc[i].cap_id == cap_id)) {
+            present = 1U;
+            break;
+        }
+    }
+    if (present == 0U) {
+        if (missing != NULL) {
+            *missing = 1U;
+        }
+        axk_ch_ddcp_bus_give();
+        return AXK_ERROR;
+    }
+    ret = axk_ch_ddcp_session_call(ch, plugin_id, cap_id, value, out_value);
+    axk_ch_ddcp_note_call_result(ch, (ret == AXK_OK) ? 1U : 0U);
+    axk_ch_ddcp_bus_give();
+    if (ret == AXK_OK) {
+        axk_ch_ddcp_request_poll_ch(ch);
+    }
     return ret;
 }
 
@@ -982,11 +1135,49 @@ const axk_ddcp_transport_t *axk_ch_ddcp_transport_get(uint8_t ch)
 }
 
 /**
- * @brief 取 CH 侧 DDCP 能力注册表（capability.report 用）
+ * @brief 取某通道 DDCP 能力注册表（capability.report 用）
  *
- * @return const axk_cap_reg_t* 静态实例
+ * @param[in] ch 逻辑通道 0..5（0=CH1）
+ * @return const axk_cap_reg_t* 该通道最近一次成功握手的注册表；ch 越界返回空
  */
-const axk_cap_reg_t *axk_ch_ddcp_reg_get(void)
+const axk_cap_reg_t *axk_ch_ddcp_reg_get(uint8_t ch)
 {
-    return &s_reg;
+    if (ch >= AXK_CH_DDCP_NUM) {
+        return NULL;
+    }
+    return &s_reg[ch];
+}
+
+/**
+ * @brief 原子生成某通道的 capability.report 原始 JSON（持 bus 锁取快照）
+ *
+ * @param[in]  ch  逻辑通道 0..5（0=CH1）
+ * @param[out] buf 输出缓冲，不可为空
+ * @param[in]  cap 容量（含结尾 NUL）
+ * @param[out] len 输出长度，不可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法/容量不足/报告构建失败
+ * @note 持 s_bus_lock 期间复制 slot 快照并引用该路 tp/reg/manifest，扫描/重握手不能
+ *       在同一报告期间改写 s_tp[ch]/s_reg[ch]；空槽/FAULT 用空注册表（caps=0，无 display）。
+ */
+int32_t axk_ch_ddcp_cap_report_json(uint8_t ch, char *buf, uint32_t cap, uint32_t *len)
+{
+    static const axk_cap_reg_t s_empty_reg;
+    axk_ch_slot_t slot;
+    const axk_ddcp_transport_t *tp = NULL;
+    const axk_cap_reg_t *reg = &s_empty_reg;
+    const axk_ddcp_manifest_t *manifest = NULL;
+    int32_t rc;
+
+    if ((ch >= AXK_CH_DDCP_NUM) || (buf == NULL) || (len == NULL)) {
+        return AXK_ERROR;
+    }
+    axk_ch_ddcp_bus_take();
+    if ((axk_ch_ddcp_slot_copy(ch, &slot) == AXK_OK) && (slot.state == AXK_CH_DDCP_SLOT_READY)) {
+        tp = &s_tp[ch];
+        reg = &s_reg[ch];
+        manifest = &slot.manifest;
+    }
+    rc = axk_ddcp_cap_report_json_with_display(tp, reg, manifest, buf, cap, len);
+    axk_ch_ddcp_bus_give();
+    return rc;
 }

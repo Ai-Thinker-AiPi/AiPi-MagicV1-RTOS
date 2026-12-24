@@ -39,3 +39,15 @@
 - 实测（COM9）：`state.request` → `{"accepted":true}` + 6 条 `event:"state.report"`（CH1..CH6，report_id 1..6，
   total 1，total_len 78，raw=`{"ver":1,"plugin_id":0,"seq":0,"boot_id":2779061113,"ts_ms":19014,"fields":[]}`）
   — 当前无 CH 插件在线 → plugin_id 0 / fields 空。
+
+## issue #4：per-channel 注册表与运行时路由（2026-12-24，分支 `feat/ddcp-runtime-routing`）
+
+- `axk_ch_ddcp.c` 的共享 `s_reg` 拆为 `s_reg[6]`（每路只保留该路成功握手的能力表），
+  `axk_ch_ddcp_reg_get(ch)` 按通道取；provider 调 `axk_ch_ddcp_cap_report_json()` 在 bus 锁内取该路
+  slot + transport + reg + manifest 生成，空槽/FAULT 使用空注册表（caps=0），不会再拿“最近一次握手”
+  的 caps/display，也不会把两次会话拼在一起。
+- `axk_ch_ddcp_call()` 在 READY 且 plugin_id 匹配时复用现有会话（不再每次 reset → handshake → call）；
+  新增 `axk_ch_ddcp_call_ready()` 给 VM CALL 用（bus 锁内 tools/call，不握手）。
+- `axk_prog_runtime.c` 改用 `axk_sched_tick_ex` + 扩展回调：READ/COMPUTE 只读 CH 槽位缓存（按 manifest
+  cap/arg + value_valid），CALL 走目标通道 READY 会话；v1/v2 缺通道时仅唯一来源放行，多实例返回
+  CAP_FAIL，不误控。完整说明与待真机项见 [ddcp-program-routing.md](ddcp-program-routing.md)。
