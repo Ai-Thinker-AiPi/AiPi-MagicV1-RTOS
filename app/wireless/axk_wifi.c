@@ -92,6 +92,12 @@ static volatile uint8_t s_axk_wifi_scan_state;
 static wifi_mgmr_scan_item_t s_axk_wifi_scan_items[AXK_WIFI_SCAN_MAX_ITEMS];
 /** @brief 保护 s_axk_wifi_scan_items：tcpip 回调里拼 JSON 与 LVGL poll 查信道会并发写它 */
 static SemaphoreHandle_t s_axk_wifi_scan_lock;
+#define AXK_WIFI_SCAN_TARGET_MAX 10U
+static char s_axk_wifi_scan_targets[AXK_WIFI_SCAN_TARGET_MAX][33];
+static uint8_t s_axk_wifi_scan_target_count;
+static uint8_t s_axk_wifi_scan_target_idx;
+
+
 /** @brief ssid_lock_get 的上一份结果缓存（tcpip 回调 try-lock 失败时兜底，不阻塞） */
 static char s_axk_wifi_lock_cache_ssid[33];
 static int8_t s_axk_wifi_lock_cache_val = -1;
@@ -577,6 +583,46 @@ static bool axk_wifi_sta_netif_has_ip(void)
 }
 
 /**
+ * @brief 对扫描队列中的单个 SSID 发起定向扫描
+ *
+ * @param[in] idx 队列下标
+ * @return int32_t 0 成功；-1 失败
+ */
+static int32_t axk_wifi_scan_target_call(uint32_t idx)
+{
+    wifi_mgmr_scan_params_t scan;
+    size_t sl = strlen(s_axk_wifi_scan_targets[idx]);
+
+    if ((sl == 0U) || (sl > 32U)) return -1;
+    memset(&scan, 0, sizeof(scan));
+    scan.ssid_length = (uint8_t)sl;
+    memcpy(scan.ssid_array, s_axk_wifi_scan_targets[idx], sl);
+    scan.probe_cnt = 1U;
+    scan.duration = 45U;
+    return wifi_mgmr_sta_scan(&scan);
+}
+
+/** @brief SCAN_DONE 后启动队列下一个 SSID；全部完成才置“结果就绪” */
+static void axk_wifi_scan_target_advance(void)
+{
+    if (s_axk_wifi_scan_target_count == 0U) {
+        s_axk_wifi_scan_state = 2U;
+        return;
+    }
+    if ((uint8_t)(s_axk_wifi_scan_target_idx + 1U) < s_axk_wifi_scan_target_count) {
+        s_axk_wifi_scan_target_idx++;
+        if (axk_wifi_scan_target_call(s_axk_wifi_scan_target_idx) == 0) {
+            AXK_LOGI("[wifi] target scan -> next %u/%u", (unsigned)(s_axk_wifi_scan_target_idx + 1U),
+                     (unsigned)s_axk_wifi_scan_target_count);
+            return;
+        }
+        AXK_LOGW("[wifi] target scan next failed idx=%u", (unsigned)s_axk_wifi_scan_target_idx);
+    }
+    s_axk_wifi_scan_target_count = 0U;
+    s_axk_wifi_scan_state = 2U;
+}
+
+/**
  * @brief WiFi 事件处理
  *
  * @param[in] ev  事件
@@ -608,7 +654,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             AXK_LOGI("[wifi] scan done");
             (void)wifi_mgmr_sta_scanlist();
             if (s_axk_wifi_scan_state == 1U) {
-                s_axk_wifi_scan_state = 2U;   /* 门户 /api/wifi/scan 的结果就绪 */
+                axk_wifi_scan_target_advance();   /* 定向队列未完成就继续下一个 SSID；全量扫描立即就绪 */
             }
             break;
 
@@ -1022,6 +1068,7 @@ int32_t axk_wifi_scan_start(void)
     if (s_axk_wifi_scan_state == 1U) {
         return 0;       /* 已在扫描，等 SCAN_DONE */
     }
+    s_axk_wifi_scan_target_count = 0U;
     memset(&scan, 0, sizeof(scan));   /* 全信道 active scan */
     scan.probe_cnt = 1U;
     scan.duration = 45U;              /* 45 TU≈46ms/信道：约 1.2s 扫完（默认 110ms → ~4.5s），缩短切信道对 AP 的干扰 */
@@ -1033,6 +1080,42 @@ int32_t axk_wifi_scan_start(void)
         return -1;
     }
     AXK_LOGI("[wifi] portal scan started");
+    return 0;
+}
+
+/**
+ * @brief 只对当前 WiFi 历史列表中的 SSID 逐个发起定向扫描（不下发全信道扫描）
+ *
+ * @return int32_t 0 已开始；-1 无历史目标或启动失败
+ * @note 每个 SSID 的 SCAN_DONE 后由事件处理继续下一个；全部完成才置 scan_ready。
+ */
+int32_t axk_wifi_scan_start_targets(void)
+{
+    uint32_t n, i;
+    axk_wifi_cred_entry_t ent;
+
+    if (s_axk_wifi_scan_state == 1U) return 0;
+    n = axk_wifi_cred_count();
+    if (n > AXK_WIFI_SCAN_TARGET_MAX) n = AXK_WIFI_SCAN_TARGET_MAX;
+    memset(s_axk_wifi_scan_targets, 0, sizeof(s_axk_wifi_scan_targets));
+    for (i = 0U; i < n; i++) {
+        if (!axk_wifi_cred_get(i, &ent)) break;
+        (void)snprintf(s_axk_wifi_scan_targets[i], sizeof(s_axk_wifi_scan_targets[i]), "%s", ent.ssid);
+    }
+    if (i == 0U) {
+        AXK_LOGW("[wifi] targeted scan: no history targets");
+        return -1;
+    }
+    s_axk_wifi_scan_target_count = (uint8_t)i;
+    s_axk_wifi_scan_target_idx = 0U;
+    s_axk_wifi_scan_state = 1U;
+    if (axk_wifi_scan_target_call(0U) != 0) {
+        s_axk_wifi_scan_target_count = 0U;
+        s_axk_wifi_scan_state = 0U;
+        AXK_LOGW("[wifi] targeted scan start failed");
+        return -1;
+    }
+    AXK_LOGI("[wifi] targeted scan started: %u saved SSID(s), only list targets", (unsigned)i);
     return 0;
 }
 

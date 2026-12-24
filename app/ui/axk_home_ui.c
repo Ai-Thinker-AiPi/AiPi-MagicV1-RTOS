@@ -4670,6 +4670,8 @@ static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".ps
 static lv_obj_t *s_set_close_move_img;
 static lv_draw_buf_t s_set_move_snap_buf;
 static uint8_t s_set_move_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
+static uint32_t s_set_close_t0, s_set_close_t1, s_set_close_t2;
+static uint32_t s_set_close_frames, s_set_close_last_ms, s_set_close_maxgap;
 static uint8_t s_set_cur = AXK_SET_P_MAIN;
 static uint8_t s_set_drag;              /* 主页上滑候选 */
 static uint8_t s_set_drag_shown;        /* 设置页已随手指滑入 */
@@ -6427,7 +6429,7 @@ static void axk_set_wlan_pull_cb(lv_event_t *e)
             lv_indev_get_point(indev, &p);
             if (p.y - s_wlan_pull_y0 >= 48) {
                 s_wlan_pull_sliding = 0U;
-                if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
+                if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start_targets() == 0)) {
                     lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
                     AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
                     axk_set_wlan_show_refresh(scroll);
@@ -6440,7 +6442,7 @@ static void axk_set_wlan_pull_cb(lv_event_t *e)
             lv_point_t p;
 
             if ((indev != NULL) && (lv_indev_get_point(indev, &p), (p.y - s_wlan_pull_y0 >= 48)) &&
-                (s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
+                (s_wlan_refreshing == 0U) && (axk_wifi_scan_start_targets() == 0)) {
                 lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
                 AXK_LOGI("[ui] wlan slide-down refresh (release) -> scan start, show indicator");
                 axk_set_wlan_show_refresh(scroll);
@@ -6734,6 +6736,13 @@ static void axk_set_info_timer_cb(lv_timer_t *t)
 /* ---------------- 上滑切页：与左滑同一套阈值/跟手/350ms ease-in-out 平移动画 ---------------- */
 static void axk_set_y_exec(void *var, int32_t v)
 {
+    if (((lv_obj_t *)var == s_set_close_move_img) && (s_set_close_move_img != NULL)) {
+        uint32_t now = bflb_mtimer_get_time_ms();
+        uint32_t gap = now - s_set_close_last_ms;
+        if (s_set_close_frames != 0U && gap > s_set_close_maxgap) s_set_close_maxgap = gap;
+        s_set_close_frames++;
+        s_set_close_last_ms = now;
+    }
     lv_obj_set_y((lv_obj_t *)var, v);
 }
 
@@ -6958,6 +6967,8 @@ static void axk_set_close_snap_done_cb(lv_anim_t *a)
             }
         }
     }
+    AXK_LOGI("[ui] close snap done frames=%u maxgap=%u ms total=%u ms", (unsigned)s_set_close_frames,
+             (unsigned)s_set_close_maxgap, (unsigned)(bflb_mtimer_get_time_ms() - s_set_close_t0));
     s_set_close_snap_active = 0U;
     s_set_close_snap_done = NULL;
     if (done != NULL) done(a);
@@ -6973,15 +6984,19 @@ static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
     if ((to == 460) && (s_set_animating != 0U) && (s_set_close_snap_img == NULL)) {
         lv_obj_t *parent = lv_obj_get_parent(s_set);
         uint32_t n = lv_obj_get_child_count(parent), i;
+        s_set_close_t0 = bflb_mtimer_get_time_ms();
+        s_set_close_frames = 0U; s_set_close_maxgap = 0U; s_set_close_last_ms = s_set_close_t0;
         bool move_ok = (lv_draw_buf_init(&s_set_move_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
                                          s_set_move_snap_mem, (uint32_t)sizeof(s_set_move_snap_mem)) == LV_RESULT_OK) &&
                        (lv_snapshot_take_to_draw_buf(s_set, LV_COLOR_FORMAT_RGB565, &s_set_move_snap_buf) == LV_RESULT_OK);
+        s_set_close_t1 = bflb_mtimer_get_time_ms();
 
         /* 先截设置页（它可见），再隐藏它截主页背景。两张都用 PSRAM 静态缓冲，不占 LVGL 堆。 */
         lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
         if (lv_draw_buf_init(&s_set_home_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
                              s_set_home_snap_mem, (uint32_t)sizeof(s_set_home_snap_mem)) == LV_RESULT_OK &&
             lv_snapshot_take_to_draw_buf(parent, LV_COLOR_FORMAT_RGB565, &s_set_home_snap_buf) == LV_RESULT_OK) {
+            s_set_close_t2 = bflb_mtimer_get_time_ms();
             lv_obj_t *home_img = lv_image_create(parent);
             lv_obj_t *move_img = (move_ok && (home_img != NULL)) ? lv_image_create(parent) : NULL;
 
@@ -7015,8 +7030,9 @@ static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
                 lv_anim_set_exec_cb(&a, axk_set_y_exec);
                 lv_anim_set_completed_cb(&a, axk_set_close_snap_done_cb);
                 (void)lv_anim_start(&a);
-                AXK_LOGI("[ui] set close two-snapshot %d->%d dur=%u ms (move=%u)", (int)from, (int)to,
-                         (unsigned)dur, (unsigned)(move_img != NULL));
+                AXK_LOGI("[ui] set close two-snapshot %d->%d dur=%u ms (move=%u) snap1=%u ms snap2=%u ms",
+                         (int)from, (int)to, (unsigned)dur, (unsigned)(move_img != NULL),
+                         (unsigned)(s_set_close_t1 - s_set_close_t0), (unsigned)(s_set_close_t2 - s_set_close_t1));
                 return;
             }
             if (home_img != NULL) lv_obj_delete(home_img);
@@ -7782,7 +7798,7 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         if ((s_wlan_pull_sliding != 0U) && (s_wlan_scroll != NULL) &&
             (lv_obj_get_scroll_top(s_wlan_scroll) <= 0) && (p.y - s_wlan_pull_y0 >= 48)) {
             s_wlan_pull_sliding = 0U;
-            if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
+            if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start_targets() == 0)) {
                 lv_obj_scroll_to_y(s_wlan_scroll, 0, LV_ANIM_OFF);
                 AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
                 axk_set_wlan_show_refresh(s_wlan_scroll);

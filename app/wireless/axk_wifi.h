@@ -145,6 +145,9 @@ int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len);
  */
 int32_t axk_wifi_scan_start(void);
 
+/** @brief 只扫描当前 WiFi 历史列表内的 SSID（定向逐个扫描，非全信道） */
+int32_t axk_wifi_scan_start_targets(void);
+
 /**
  * @brief 扫描是否已完成（结果可读）
  *
