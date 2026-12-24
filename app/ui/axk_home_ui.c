@@ -139,21 +139,6 @@ static const char *const s_port_name[6] = {
 /** @brief 遥测电流显示单位（毫安） */
 #define AXK_HOME_PORT_UNIT "mA"
 
-static const int16_t s_card_x[2] = {11, 236};
-/* 网格整体下移（顶部状态栏 0..29、提示栏 36..59，留呼吸）；恢复原行高 + 8px 行间距，底部不碰时间区 (396) */
-static const int16_t s_card_y[3] = {66, 176, 285};
-static const int16_t s_card_h[3] = {102, 101, 103};
-/* 逐卡位置（相对卡片，460 空间实测）：大读数、单位、状态点/状态字、右下 3 段小条 */
-static const int16_t s_value_rel_x[6] = {57, 57, 57, 57, 57, 57};
-static const int16_t s_value_rel_y[6] = {35, 35, 35, 35, 35, 35};
-static const int16_t s_unit_rel_x[6] = {160, 160, 160, 160, 160, 160};
-static const int16_t s_unit_rel_y[6] = {53, 53, 53, 53, 53, 53};
-static const int16_t s_dot_rel_x[6] = {16, 15, 16, 15, 16, 16};
-static const uint8_t s_dot_rel_y[6] = {79, 79, 76, 75, 78, 79};
-static const uint8_t s_dot_w[6] = {16, 16, 16, 16, 15, 15};
-static const uint8_t s_dot_h[6] = {16, 16, 16, 15, 16, 15};
-static const uint8_t s_status_rel_x[6] = {38, 38, 39, 38, 38, 38};
-static const uint8_t s_status_rel_y[6] = {79, 78, 75, 73, 77, 77};
 static lv_obj_t *s_home_screen;
 /** @brief 当前固件版本（优先已安装 manifest.version；未 OTA 过回退 axk_sys_version()） */
 static const char *axk_ui_fw_ver(void)
@@ -201,21 +186,8 @@ static lv_obj_t *s_week_label;
 static lv_obj_t *s_wifi_dot;
 static lv_obj_t *s_usb_dot;
 
-static lv_obj_t *s_card[6];
-static lv_obj_t *s_card_accent[6];
-static lv_obj_t *s_card_name[6];
-static lv_obj_t *s_card_value[6];
-static lv_obj_t *s_card_unit[6];
-/** @brief 次参数标签（summary 字段 >= 2 时显示在卡片右下角，原三段横杆的位置） */
-static lv_obj_t *s_card_sec[6];
-static lv_obj_t *s_card_badge[6];
-static lv_obj_t *s_card_dot[6];
-static lv_obj_t *s_card_status[6];
+/** @brief 通道状态（提示栏/异常汇总的状态来源；卡面显示由 axk_gcard 实时页负责） */
 static uint8_t s_card_state[6];
-/** @brief 卡片大读数当前文本（安培字符串；避免重复刷同一文本） */
-static char s_card_value_text[6][12];
-/** @brief 双值卡面当前文本缓存（变化检测/日志） */
-static char s_card_dual_text[6][48];
 
 static int32_t s_last_hour = -1;
 static int32_t s_last_minute = -1;
@@ -2219,21 +2191,6 @@ static void axk_home_card_modal_open(uint32_t idx)
 }
 
 /**
- * @brief 主页通道卡片点击：进入对应通道详情弹层
- */
-static void axk_home_card_click_cb(lv_event_t *e)
-{
-    if (!axk_home_click_is_tap(e)) {
-        return;
-    }
-    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
-
-    AXK_LOGI("[ui] home card click CH%u state=%u", (unsigned)idx,
-             (unsigned)s_card_state[idx - 1U]);
-    axk_home_card_modal_open((uint32_t)(idx - 1U));
-}
-
-/**
  * @brief 画填充矩形（静态装饰）
  */
 static void axk_home_draw_rect(lv_layer_t *layer, const lv_draw_rect_dsc_t *base,
@@ -2244,28 +2201,6 @@ static void axk_home_draw_rect(lv_layer_t *layer, const lv_draw_rect_dsc_t *base
     lv_area_t a;
 
     d.bg_color = lv_color_hex(color);
-    d.radius = radius;
-    a.x1 = x;
-    a.y1 = y;
-    a.x2 = x + w - 1;
-    a.y2 = y + h - 1;
-    lv_draw_rect(layer, &d, &a);
-}
-
-/**
- * @brief 画圆角边框（正常态卡片的实线外框）
- */
-static void axk_home_draw_frame(lv_layer_t *layer, int32_t x, int32_t y, int32_t w, int32_t h,
-                                int32_t radius, uint32_t color, int32_t width)
-{
-    lv_draw_rect_dsc_t d;
-    lv_area_t a;
-
-    lv_draw_rect_dsc_init(&d);
-    d.bg_opa = LV_OPA_TRANSP;
-    d.border_width = width;
-    d.border_color = lv_color_hex(color);
-    d.border_opa = LV_OPA_COVER;
     d.radius = radius;
     a.x1 = x;
     a.y1 = y;
@@ -2303,13 +2238,12 @@ static void axk_home_draw_dashed_frame(lv_layer_t *layer, const lv_draw_rect_dsc
 }
 
 /**
- * @brief 静态装饰：卡片边框、点阵引线、待机态预留位方格（由 state 决定画哪套）
+ * @brief 静态装饰：时钟冒号等（2×3 卡片区域由 axk_gcard 实时页绘制）
  */
 static void axk_home_decor_draw_cb(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_draw_rect_dsc_t base;
-    uint32_t i;
 
     lv_draw_rect_dsc_init(&base);
     base.bg_opa = LV_OPA_COVER;
@@ -2317,33 +2251,9 @@ static void axk_home_decor_draw_cb(lv_event_t *e)
     base.shadow_width = 0;
     base.outline_width = 0;
 
-    /* CH2 卡片下沿的横线 (252,164)（SVG #2a2a2a）；底部蓝条与 y=379 分隔线按用户要求删除 */
-    axk_home_draw_rect(layer, &base, 252, 168, 168, 1, 0x2A2A2AU, 0);
-
     /* 时钟冒号：SVG 实测上下两点 (84,405)-(91,412) / (84,422)-(91,428)，主题色 */
     axk_home_draw_rect(layer, &base, 84, 405, 8, 8, AXK_HOME_COLOR_ACCENT, 2);
     axk_home_draw_rect(layer, &base, 84, 422, 8, 7, AXK_HOME_COLOR_ACCENT, 2);
-
-    for (i = 0; i < 6U; i++) {
-        int32_t col = (int32_t)(i % 2U);
-        int32_t row = (int32_t)(i / 2U);
-        int32_t cx = s_card_x[col];
-        int32_t cy = s_card_y[row];
-        int32_t ch = s_card_h[row];
-
-        if (s_card_state[i] == AXK_HOME_PORT_NORMAL) {
-            axk_home_draw_frame(layer, cx, cy, 213, ch, 10, AXK_HOME_COLOR_LINE, 2);
-        } else if (s_card_state[i] == AXK_HOME_PORT_ABNORMAL) {
-            axk_home_draw_frame(layer, cx, cy, 213, ch, 10, AXK_HOME_COLOR_DANGER, 2);
-        } else if (s_card_state[i] == AXK_HOME_PORT_WARNING) {
-            axk_home_draw_frame(layer, cx, cy, 213, ch, 10, AXK_HOME_COLOR_WARN, 2);
-        } else {
-            axk_home_draw_dashed_frame(layer, &base, cx, cy, 213, ch,
-                                       ((s_card_state[i] == AXK_HOME_PORT_STANDBY) ||
-                                        (s_card_state[i] == AXK_HOME_PORT_OFF)) ? AXK_HOME_COLOR_TILE
-                                                                                   : AXK_HOME_COLOR_UNKNOWN);
-        }
-    }
 }
 
 /**
@@ -2453,178 +2363,6 @@ static void axk_home_bottom(lv_obj_t *s)
     }
     s_date_label = axk_home_label(s, "12月16日", AXK_HOME_COLOR_DIM, &axk_home_font18, 368, 394);
     s_week_label = axk_home_label(s, "星期三", AXK_HOME_COLOR_DIM, &axk_home_font18, 388, 419);
-}
-
-/**
- * @brief 应用一张卡片的状态（正常/待机/未知）：改颜色/显隐，装饰由 decor 重画
- */
-static void axk_home_card_apply(uint32_t idx, uint8_t state)
-{
-    lv_obj_t *dot = s_card_dot[idx];
-    uint32_t accent;
-    const char *text;
-    uint32_t namecolor;
-
-    s_card_state[idx] = state;
-    if (state == AXK_HOME_PORT_NORMAL) {
-        text = "正常";
-        accent = AXK_HOME_COLOR_ACCENT;
-        namecolor = AXK_HOME_COLOR_TEXT;
-    } else if (state == AXK_HOME_PORT_STANDBY) {
-        text = "无设备";
-        accent = AXK_HOME_COLOR_GRAY;
-        namecolor = AXK_HOME_COLOR_DIM2;
-    } else if (state == AXK_HOME_PORT_OFF) {
-        text = "关闭";
-        accent = AXK_HOME_COLOR_GRAY;
-        namecolor = AXK_HOME_COLOR_DIM2;
-    } else if (state == AXK_HOME_PORT_ABNORMAL) {
-        text = "故障";
-        accent = AXK_HOME_COLOR_DANGER;
-        namecolor = AXK_HOME_COLOR_TEXT;
-    } else if (state == AXK_HOME_PORT_WARNING) {
-        text = "偏高";
-        accent = AXK_HOME_COLOR_WARN;
-        namecolor = AXK_HOME_COLOR_TEXT;
-    } else {
-        text = "未知";
-        accent = AXK_HOME_COLOR_UNKNOWN;
-        namecolor = AXK_HOME_COLOR_UNKNOWN;
-    }
-
-    /* 通用卡片状态配色（底色 / 边框 / 名称），按设计稿 */
-    {
-        uint32_t cbg = 0x07080AU, cbd = 0x262B33U, cname = 0x98A0ACU;
-
-        if (state == AXK_HOME_PORT_NORMAL) {
-            cbg = 0x08090BU; cbd = 0x262B33U; cname = 0xFFFFFFU; accent = 0x1F8BFFU;
-        } else if (state == AXK_HOME_PORT_WARNING) {
-            cbg = 0x0D0B05U; cbd = 0xFFB020U; cname = 0xFFD28AU;
-        } else if (state == AXK_HOME_PORT_ABNORMAL) {
-            cbg = 0x0F0708U; cbd = 0xFF5F61U; cname = 0xFFB7B8U;
-        } else if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
-            cbg = 0x030405U; cbd = 0x343A43U; cname = 0x6D7581U;
-        }
-        lv_obj_set_style_bg_color(s_card[idx], lv_color_hex(cbg), 0);
-        lv_obj_set_style_bg_opa(s_card[idx], LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(s_card[idx], lv_color_hex(cbd), 0);
-        lv_obj_set_style_border_opa(s_card[idx], LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(s_card[idx], 1, 0);
-        namecolor = cname;
-    }
-    lv_obj_set_style_bg_color(s_card_accent[idx], lv_color_hex(accent), 0);
-    if ((state == AXK_HOME_PORT_NORMAL) || (state == AXK_HOME_PORT_ABNORMAL) ||
-        (state == AXK_HOME_PORT_WARNING)) {
-        lv_obj_remove_flag(s_card_accent[idx], LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_card_accent[idx], LV_OBJ_FLAG_HIDDEN);
-    }
-    lv_obj_set_style_text_color(s_card_name[idx], lv_color_hex(namecolor), 0);
-    lv_obj_set_style_text_color(s_card_status[idx], lv_color_hex(accent), 0);
-    lv_label_set_text(s_card_status[idx], text);
-
-    /* 读数颜色随状态；读数始终可见（无有效采样时显示 --）。无设备不再用 000 占位位图。 */
-    {
-        uint32_t valuecolor = AXK_HOME_COLOR_TEXT;
-
-        if (state == AXK_HOME_PORT_WARNING) {
-            valuecolor = AXK_HOME_COLOR_WARN;
-        } else if (state == AXK_HOME_PORT_ABNORMAL) {
-            valuecolor = AXK_HOME_COLOR_DANGER;
-        } else if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
-            valuecolor = AXK_HOME_COLOR_DIM;
-        } else if (state == AXK_HOME_PORT_UNKNOWN) {
-            valuecolor = AXK_HOME_COLOR_UNKNOWN;
-        }
-        lv_obj_set_style_text_color(s_card_value[idx], lv_color_hex(valuecolor), 0);
-        if (s_card_unit[idx] != NULL) {
-            lv_obj_set_style_text_color(s_card_unit[idx], lv_color_hex(valuecolor), 0);
-        }
-    }
-    /* 无设备 / 已关闭的端口不显示任何读数（大数值与单位都隐藏）；其它状态显示（无效时文本为 --） */
-    if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
-        lv_obj_add_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
-        if (s_card_unit[idx] != NULL) {
-            lv_obj_add_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
-        }
-    } else {
-        lv_obj_remove_flag(s_card_value[idx], LV_OBJ_FLAG_HIDDEN);
-        if (s_card_unit[idx] != NULL) {
-            lv_obj_remove_flag(s_card_unit[idx], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-
-    if ((state == AXK_HOME_PORT_STANDBY) || (state == AXK_HOME_PORT_OFF)) {
-        lv_obj_set_style_bg_opa(dot, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(dot, 2, 0);
-        lv_obj_set_style_border_color(dot, lv_color_hex(AXK_HOME_COLOR_GRAY), 0);
-        lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
-    } else {
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(dot, lv_color_hex(accent), 0);
-        lv_obj_set_style_border_width(dot, 0, 0);
-    }
-
-    /* 异常/警告改用参考图的组合样式（图标+文字位图），隐藏原来的圆点与文字标签 */
-    if ((state == AXK_HOME_PORT_ABNORMAL) || (state == AXK_HOME_PORT_WARNING)) {
-        lv_image_set_src(s_card_badge[idx], (state == AXK_HOME_PORT_ABNORMAL)
-                                                ? &axk_home_icon_fault : &axk_home_icon_high);
-        lv_obj_remove_flag(s_card_badge[idx], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_card_status[idx], LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_card_badge[idx], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(s_card_status[idx], LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-/**
- * @brief 一张舒展的宽卡片（213 x h）
- */
-static void axk_home_card(lv_obj_t *s, uint32_t idx)
-{
-    uint32_t col = idx % 2U;
-    uint32_t row = idx / 2U;
-    int32_t x = s_card_x[col];
-    int32_t y = s_card_y[row];
-    int32_t h = s_card_h[row];
-    char num[4];
-    lv_obj_t *card;
-    uint32_t b;
-
-    card = axk_home_box(s, x, y, 213, h, 12, 0x08090BU, LV_OPA_COVER, 0x262B33U, LV_OPA_COVER, 1);   /* 通用卡片样式：底色+描边+圆角12 */
-    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(card, axk_home_card_click_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)(idx + 1U));
-    axk_home_press_feedback(card, 0x101820U, 0U);
-    s_card[idx] = card;
-
-    s_card_accent[idx] = axk_home_box(card, 0, 7, 5, h - 14, 4, 0x1F8BFFU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);   /* 左色条 5px */
-
-    (void)snprintf(num, sizeof(num), "CH%u", (unsigned)(idx + 1U));
-    (void)axk_home_label(card, num, 0x9AA2AEU, &axk_home_font16, 17, 7);
-    s_card_name[idx] = axk_home_label(card, s_port_name[idx], AXK_HOME_COLOR_TEXT, &axk_home_font18, 0, 0);
-    lv_obj_align(s_card_name[idx], LV_ALIGN_TOP_RIGHT, -11, 7);
-
-    s_card_value[idx] = axk_home_label(card, "--", AXK_HOME_COLOR_TEXT, &axk_home_value50,
-                                       s_value_rel_x[idx], s_value_rel_y[idx]);
-    s_card_unit[idx] = axk_home_label(card, AXK_HOME_PORT_UNIT, AXK_HOME_COLOR_TEXT, &axk_home_unit24,
-                                      s_unit_rel_x[idx], s_unit_rel_y[idx]);
-
-    s_card_dot[idx] = axk_home_box(card, s_dot_rel_x[idx], s_dot_rel_y[idx], s_dot_w[idx], s_dot_h[idx],
-                                   LV_RADIUS_CIRCLE, AXK_HOME_COLOR_ACCENT, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-    s_card_status[idx] = axk_home_label(card, "未知", AXK_HOME_COLOR_UNKNOWN, &axk_home_font16,
-                                        s_status_rel_x[idx], s_status_rel_y[idx]);
-    /* 参考图样式：圆X「故障」45x13 / 三角!「偏高」43x12（按圆点位置的左缘对齐、垂直居中） */
-    s_card_badge[idx] = axk_home_pic(card, &axk_home_icon_fault, s_dot_rel_x[idx], s_dot_rel_y[idx] + 1);
-    lv_obj_add_flag(s_card_badge[idx], LV_OBJ_FLAG_HIDDEN);
-
-    /* 次参数：卡片右下角（原三段横杆的位置），summary 字段 >= 2 时显示 */
-    s_card_sec[idx] = axk_home_label(card, "", AXK_HOME_COLOR_DIM, &axk_home_font16, 0, 0);
-    lv_obj_align(s_card_sec[idx], LV_ALIGN_TOP_RIGHT, -10, 76);
-    lv_obj_add_flag(s_card_sec[idx], LV_OBJ_FLAG_HIDDEN);
-
-    s_card_state[idx] = AXK_HOME_PORT_UNKNOWN;
 }
 
 /**
@@ -8491,17 +8229,11 @@ static void axk_home_gesture_bubble(lv_obj_t *o)
 /**
  * @brief 主页 1s 刷新定时器：时钟/日期/WiFi 状态/DDCP 遥测/卡片数据
  */
-static uint8_t s_gc_autoshow_done;
-
 static void axk_home_refresh_cb(lv_timer_t *t)
 {
     axk_rtc_time_t tm;
     uint8_t gc_visible;
 
-    if ((s_gc_autoshow_done == 0U) && (s_refresh_count >= 2U)) {
-        s_gc_autoshow_done = 1U;
-        axk_gcard_preview_request(1);   /* 开机后直接显示通用卡片预览（只覆盖卡片网格） */
-    }
     axk_gcard_preview_poll(s_home_screen);
     gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
                   (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
@@ -8641,108 +8373,12 @@ static void axk_home_refresh_cb(lv_timer_t *t)
                               : ((ready != 0U) ? (uint8_t)AXK_HOME_PORT_NORMAL
                                                : ((fault != 0U) ? (uint8_t)AXK_HOME_PORT_ABNORMAL
                                                                 : (uint8_t)AXK_HOME_PORT_STANDBY));
-            const char *nm = "N/C";
 
-            if (((ready != 0U) || (pwr_off != 0U))) {
-                /* READY 或“关闭”（通道电源被关）：都保留原设备名，不显示 N/C */
-                nm = (slot.manifest.title[0] != '\0') ? slot.manifest.title
-                     : ((slot.name[0] != '\0') ? slot.name : nm);
-            }
-            const char *unit = "";
-            char vb[16];
-            char logval[48];
-            uint8_t name_changed;
-            uint8_t value_changed;
-            uint32_t sf[2] = {0U, 0U};
-            uint32_t sfc = 0U;
-            uint32_t j;
-
-            /* summary 字段（按 manifest 顺序，最多存 2 个用于卡面） */
-            if (ready != 0U) {
-                for (j = 0U; j < slot.manifest.field_cnt; j++) {
-                    const axk_ddcp_manifest_field_t *f = &slot.manifest.fields[j];
-
-                    if (((f->has_summary != 0U) ? f->summary : 1U) != 0U) {
-                        if (sfc < 2U) {
-                            sf[sfc] = j;
-                        }
-                        sfc++;
-                    }
-                }
-            }
-
-            /* 卡面名称：无设备/未 READY → N/C；READY → 实际插件名 serverInfo.name */
-            if ((ready != 0U) && (nm[0] == '\0')) {
-                nm = "?";
-            }
-            name_changed = (strcmp(lv_label_get_text(s_card_name[i]), nm) != 0) ? 1U : 0U;
-            if (name_changed != 0U) {
-                lv_label_set_text(s_card_name[i], nm);
-            }
+            /* 卡面由 axk_gcard 实时页绘制；这里只维护状态给提示栏/异常汇总用 */
             if (state != s_card_state[i]) {
-                axk_home_card_apply(i, state);
+                s_card_state[i] = state;
                 AXK_LOGI("[ui] ch%u state=%u", (unsigned)(i + 1U), (unsigned)state);
                 diff = 1U;
-            }
-
-            vb[0] = '\0';
-            logval[0] = '\0';
-            {
-                int32_t fi = ((ready != 0U) && (sfc >= 1U)) ? (int32_t)sf[0] : -1;
-                uint8_t prim_ok = ((fi >= 0) &&
-                                   (((slot.value_valid >> (uint32_t)fi) & 1U) != 0U)) ? 1U : 0U;
-
-                if (prim_ok != 0U) {
-                    axk_home_plugin_fmt_value(&slot, (uint32_t)fi, vb, sizeof(vb));
-                    unit = slot.manifest.fields[fi].unit_of_measurement;
-                    lv_obj_remove_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_remove_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
-                } else {
-                    /* 没有有效值 → 什么都不显示（不显示 -- 占位） */
-                    vb[0] = '\0';
-                    unit = "";
-                    lv_obj_add_flag(s_card_value[i], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_add_flag(s_card_unit[i], LV_OBJ_FLAG_HIDDEN);
-                }
-                value_changed = (strcmp(vb, s_card_value_text[i]) != 0) ? 1U : 0U;
-                if (value_changed != 0U) {
-                    (void)snprintf(s_card_value_text[i], sizeof(s_card_value_text[i]), "%s", vb);
-                    lv_label_set_text(s_card_value[i], vb);
-                }
-                axk_home_label_set_if_changed(s_card_unit[i], unit);
-                (void)snprintf(logval, sizeof(logval), "%s%s", vb, unit);
-
-                /* 次参数：卡片右下角（原三段横杆的位置），不占主读数位 */
-                if ((ready != 0U) && (sfc >= 2U) &&
-                    (((slot.value_valid >> (uint32_t)sf[1]) & 1U) != 0U)) {
-                    const axk_ddcp_manifest_field_t *f2 = &slot.manifest.fields[sf[1]];
-                    char sv[16];
-                    char stext[48];
-                    const char *su = "";
-
-                    axk_home_plugin_fmt_value(&slot, sf[1], sv, sizeof(sv));
-                    su = f2->unit_of_measurement;
-                    (void)snprintf(stext, sizeof(stext), "%s %s%s%s", f2->key, sv,
-                                   (su[0] != '\0') ? " " : "", su);
-                    axk_home_label_set_if_changed(s_card_sec[i], stext);
-                    lv_obj_remove_flag(s_card_sec[i], LV_OBJ_FLAG_HIDDEN);
-                    {
-                        size_t ln = strlen(logval);
-                        (void)snprintf(logval + ln, sizeof(logval) - ln, " %s", stext);
-                    }
-                } else {
-                    lv_obj_add_flag(s_card_sec[i], LV_OBJ_FLAG_HIDDEN);
-                }
-            }
-            {
-                uint8_t log_changed = (strcmp(logval, s_card_dual_text[i]) != 0) ? 1U : 0U;
-
-                if (log_changed != 0U) {
-                    (void)snprintf(s_card_dual_text[i], sizeof(s_card_dual_text[i]), "%s", logval);
-                }
-                if ((name_changed != 0U) || (value_changed != 0U) || (log_changed != 0U)) {
-                    AXK_LOGI("[ui] ch%u card=%s value=%s", (unsigned)(i + 1U), nm, logval);
-                }
             }
         }
         if (s_ins_pending_mask != 0U) {
@@ -8983,10 +8619,6 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_ins_hint_text[0] = '\0';
     s_ins_pending_mask = 0U;
     s_ins_pending_until = 0U;
-    for (uint32_t vi = 0U; vi < 6U; vi++) {
-        s_card_value_text[vi][0] = '\0';
-        s_card_dual_text[vi][0] = '\0';
-    }
 
     lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s, 460, 460);
@@ -8998,16 +8630,10 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     axk_home_decor_create(s);
     axk_home_header(s);
     axk_home_bottom(s);
-    for (uint32_t i = 0; i < 6U; i++) {
-        axk_home_card(s, i);
-    }
     axk_home_alert_create(s);
     /* s_cc 控制中心 / s_rgb 氛围灯页：改为「按需构建、隐藏即释放」（见 axk_home_cc_ensure / axk_home_rgb_ensure） */
     axk_home_set_create(s);
 
-    for (uint32_t i = 0; i < 6U; i++) {
-        axk_home_card_apply(i, AXK_HOME_PORT_UNKNOWN);
-    }
     axk_home_gesture_bubble(s);
     lv_obj_add_event_cb(s, axk_home_gesture_cb, LV_EVENT_GESTURE, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESSED, NULL);
@@ -9041,6 +8667,9 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
         lv_timer_delete(s_ota_watch_timer);
     }
     s_ota_watch_timer = lv_timer_create(axk_ui_ota_done_watch_cb, 200U, NULL);
+    /* gcard 实时页是主页唯一卡面：初始化时立即建好，避免旧卡面/N/C 闪现 */
+    axk_gcard_preview_request(1);
+    axk_gcard_preview_poll(s);
     axk_home_refresh_cb(NULL);
     AXK_LOGI("[ui] home built (V7 narrow clock / stretched cards, blue)");
     return s;
