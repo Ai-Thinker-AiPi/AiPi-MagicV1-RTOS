@@ -4636,7 +4636,7 @@ static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
 static uint8_t s_wlan_refreshing;       /* WLAN 扫描刷新中：显示下拉刷新指示并对列表下移 40px */
-#define AXK_WLAN_REFRESH_TIMEOUT_MS 15000U
+#define AXK_WLAN_REFRESH_TIMEOUT_MS 60000U   /* 定向队列最多 10 个 SSID，每轮要等下一拍 service（1s）+ 扫描 ~1s */
 static uint32_t s_wlan_refresh_t0;      /* 刷新开始时刻（超时兜底，避免扫描丢事件永远挂刷新态） */
 static uint8_t s_wlan_pull_sliding;
 static int32_t s_wlan_pull_y0;
@@ -6454,9 +6454,11 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     uint8_t has_cur = 0U;
     uint8_t wifi_enabled = axk_wifi_is_enabled() ? 1U : 0U;
     bool wifi_connected = false;
-    int wifi_rssi = 0;
+    int wifi_rssi = -90;   /* get 失败时为弱信号（1格），不是满格 */
     uint8_t cur_locked = 0U;
 
+    /* 先记签名再读快照：若之后状态又变，下一拍比较会不等 → 重建收敛（避免用新签名配旧快照） */
+    s_wlan_state_sig = axk_set_wlan_state_sig();
     if (n > AXK_WIFI_CRED_MAX_HISTORY) n = AXK_WIFI_CRED_MAX_HISTORY;
     for (i = 0U; i < n; i++) {
         if (!axk_wifi_cred_get(i, &hist[i])) { n = i; break; }
@@ -6547,7 +6549,6 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     } else {
         lbl = axk_home_label(scroll, "无线局域网已关闭", AXK_SET_COL_DIM, &axk_set_font_body15, 32, y); (void)lbl;
     }
-    s_wlan_state_sig = axk_set_wlan_state_sig();
     axk_set_edge(pg);
 }
 
@@ -6656,7 +6657,7 @@ static void axk_set_show_page(uint8_t p)
         axk_set_main_wlan_ssid_refresh();
     }
     /* 进 WLAN 页自动做一次历史 SSID 定向扫描（此前只有下拉才扫，SDK scanlist 15s 过期后全是"不在范围"） */
-    if ((p == AXK_SET_P_WLAN) && (s_set_open != 0U) &&
+    if ((p == AXK_SET_P_WLAN) && (s_set_open != 0U) && (axk_wifi_is_enabled() != 0) &&
         (axk_wifi_scan_start_targets() == 0) && (s_wlan_scroll != NULL)) {
         axk_set_wlan_show_refresh(s_wlan_scroll);
     }
@@ -6749,6 +6750,7 @@ static void axk_set_info_refresh(void)
 static void axk_set_info_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    (void)axk_wifi_scan_service();   /* SCAN_DONE 事件在 vTaskSuspendAll 里不能取锁 → 延到这里(dump+合并+下一目标) */
     if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_INFO)) {
         axk_set_info_refresh();
     } else if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_MAIN)) {
@@ -8636,6 +8638,13 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_rgb_cardtop = NULL;
     s_rgb_cardglow = NULL;
     s_decor = NULL;
+    s_wlan_scroll = NULL;
+    s_wlan_refreshing = 0U;
+    s_wlan_refresh_t0 = 0U;
+    s_wlan_pull_sliding = 0U;
+    s_wlan_pull_armed = 0U;
+    s_wlan_pull_y0 = 0;
+    s_wlan_state_sig = 0U;
     s_set = NULL;
     s_set_cover = NULL;
     s_set_pg_pending_release = 0U;

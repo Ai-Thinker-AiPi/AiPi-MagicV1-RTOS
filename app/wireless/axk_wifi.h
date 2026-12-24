@@ -187,6 +187,12 @@ uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max);
 uint32_t axk_wifi_scan_results_cached(axk_wifi_scan_ap_t *out, uint32_t max);
 
 /**
+ * @brief 在任务上下文处理挂起的 SCAN_DONE（dump 本轮并入累积 + 发下一目标）
+ * @return int32_t 1=处理了一次；0=无挂起
+ */
+int32_t axk_wifi_scan_service(void);
+
+/**
  * @brief 同 axk_wifi_scan_results，但不阻塞：中转缓冲被占用时返回 false（tcpip 回调里用）
  *
  * @param[out] out   输出数组

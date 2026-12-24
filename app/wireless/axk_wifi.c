@@ -99,6 +99,8 @@ static SemaphoreHandle_t s_axk_wifi_scan_lock;
 static char s_axk_wifi_scan_targets[AXK_WIFI_SCAN_TARGET_MAX][33];
 static uint8_t s_axk_wifi_scan_target_count;
 static uint8_t s_axk_wifi_scan_target_idx;
+/** @brief SCAN_DONE(事件回调在 vTaskSuspendAll 的 timer daemon 里)只置位；dump+合并+下一轮由任务上下文的 scan_service 做 */
+static uint8_t s_axk_wifi_scan_round_pending;
 
 
 /** @brief ssid_lock_get 的上一份结果缓存（tcpip 回调 try-lock 失败时兜底，不阻塞） */
@@ -698,8 +700,13 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             AXK_LOGI("[wifi] scan done");
             (void)wifi_mgmr_sta_scanlist();
             if (s_axk_wifi_scan_state == 1U) {
-                axk_wifi_scan_accumulate();        /* 每轮 SCAN_DONE 先把结果并进应用层累积（SDK 缓存会被下一轮清/15s 过期） */
-                axk_wifi_scan_target_advance();   /* 定向队列未完成就继续下一个 SSID；全量扫描立即就绪 */
+                if (s_axk_wifi_scan_target_count != 0U) {
+                    /* 事件回调跑在 vTaskSuspendAll 的 timer daemon 里：不能 xSemaphoreTake(非0)/mutex，会命中
+                     * freeRTOS configASSERT。只置 pending；由任务上下文的 axk_wifi_scan_service() 做 dump→合并→下一轮。 */
+                    s_axk_wifi_scan_round_pending = 1U;
+                } else {
+                    s_axk_wifi_scan_state = 2U;   /* 全量扫描：SDK scanlist 立即可读（无需应用层累积） */
+                }
             }
             break;
 
@@ -760,6 +767,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
  */
 int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *key)
 {
+    axk_wifi_cred_init();   /* 尽早建锁：后面凭据读取会懒初始化兜底，这里提前一次更稳 */
     memset(s_axk_wifi_ssid_24g, 0, sizeof(s_axk_wifi_ssid_24g));
     memset(s_axk_wifi_ssid_5g, 0, sizeof(s_axk_wifi_ssid_5g));
     memset(s_axk_wifi_key, 0, sizeof(s_axk_wifi_key));
@@ -815,7 +823,6 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
     if (s_axk_wifi_scan_lock == NULL) {
         s_axk_wifi_scan_lock = xSemaphoreCreateMutex();
     }
-    axk_wifi_cred_init();
     if (xTaskCreate(axk_wifi_task, "axk_wifi", (4U * 1024U) / sizeof(StackType_t), NULL, tskIDLE_PRIORITY + 3U,
                     &s_axk_wifi_task) != pdPASS) {
         s_axk_wifi_task = NULL;
@@ -1141,6 +1148,7 @@ int32_t axk_wifi_scan_start_targets(void)
     uint32_t n, i;
     axk_wifi_cred_entry_t ent;
 
+    if (!s_axk_wifi_enabled) return -1;   /* 关了 WiFi 不要起扫描 */
     if (s_axk_wifi_scan_state == 1U) return 0;
     n = axk_wifi_cred_count();
     if (n > AXK_WIFI_SCAN_TARGET_MAX) n = AXK_WIFI_SCAN_TARGET_MAX;
@@ -1193,6 +1201,25 @@ void axk_wifi_scan_ack(void)
 void axk_wifi_scan_reset(void)
 {
     s_axk_wifi_scan_state = 0U;
+    s_axk_wifi_scan_target_count = 0U;
+    s_axk_wifi_scan_target_idx = 0U;
+    s_axk_wifi_scan_round_pending = 0U;
+}
+
+/**
+ * @brief 在任务上下文（非事件回调）处理挂起的 SCAN_DONE：dump 本轮结果并入累积，然后发下一个目标/置 ready
+ *
+ * @return int32_t 1=处理了一次；0=无挂起
+ * @note 事件回调运行在 vTaskSuspendAll 里，那时不能取 mutex；所以由 LVGL 1s 定时器每拍调用（可阻塞）。
+ */
+int32_t axk_wifi_scan_service(void)
+{
+    if (s_axk_wifi_scan_round_pending == 0U) return 0;
+    s_axk_wifi_scan_round_pending = 0U;
+    if (s_axk_wifi_scan_state != 1U) return 0;   /* 已被 reset/abort：丢弃 */
+    axk_wifi_scan_accumulate();                   /* 任务上下文：可 xSemaphoreTake(portMAX_DELAY) */
+    axk_wifi_scan_target_advance();               /* 还有目标→发下一轮；否则 state=2 */
+    return 1;
 }
 
 /**
