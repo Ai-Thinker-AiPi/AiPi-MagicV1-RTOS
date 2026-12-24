@@ -409,9 +409,6 @@ static lv_obj_t *s_gc_detail_sw_knob;
 static lv_obj_t *s_gc_detail_value_lbl;
 static lv_obj_t *s_gc_detail_age_lbl;
 static lv_obj_t *s_gc_detail_current_lbl;
-/** @brief 详情页结构数据签名：签名未变时每秒只改龄期文字，不整树清理重建 */
-static uint32_t s_gc_detail_sig;
-static uint8_t s_gc_detail_sig_valid;
 
 static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
@@ -720,7 +717,6 @@ static void gc_detail_close(void)
         lv_obj_delete(s_gc_detail);
         s_gc_detail = NULL;
         gc_detail_reset_widgets();
-        s_gc_detail_sig_valid = 0U;
     }
     if (s_gc_detail_ch != GC_NO_DETAIL) {
         AXK_LOGI("[ui] gcard detail CH%u closed", (unsigned)(s_gc_detail_ch + 1U));
@@ -780,7 +776,6 @@ static void gc_detail_apply_switch_visual(uint8_t on, uint8_t plain)
     if ((plain != 0U) && (s_gc_detail_value_lbl != NULL)) {
         lv_label_set_text(s_gc_detail_value_lbl, (on != 0U) ? "已开启" : "已关闭");
     }
-    s_gc_detail_sig_valid = 0U;    /* 下一次真实快照无论是否等于旧值都重建成真实状态 */
 }
 
 /**
@@ -908,7 +903,6 @@ static void gc_detail_render(void)
     int32_t act_y;
     uint32_t now;
     uint32_t i;
-    uint32_t detail_sig;
     char title[64];
     char sub[96];
     char note[128];
@@ -932,8 +926,6 @@ static void gc_detail_render(void)
     (void)memset(row_muted, 0, sizeof(row_muted));
 
     now = axk_board_time_ms();
-    /* 结构签名不含 age/遥测：它们每秒会变，单独原地更新标签，避免整树 rebuild */
-    detail_sig = gc_live_slot_hash(2166136261U, &sl, 0U);
     is_ready = (sl.state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
     is_switch = gc_is_switch_card(sl.manifest.card);
     is_state = gc_is_state_card(sl.manifest.card);
@@ -1001,7 +993,6 @@ static void gc_detail_render(void)
         break;
     }
 
-    detail_sig = (detail_sig ^ (uint32_t)vstate) * 16777619U;
     /* 标题：CHn · manifest.title（无 title 用插件名 / N/C） */
     if (is_ready != 0U) {
         title_text = (sl.manifest.title[0] != '\0') ? sl.manifest.title
@@ -1164,28 +1155,6 @@ static void gc_detail_render(void)
     } else {
         (void)snprintf(hrtxt, sizeof(hrtxt), "无数据");
     }
-    if ((s_gc_detail_sig_valid != 0U) && (s_gc_detail_sig == detail_sig)) {
-        /* 仅年龄文本可能变化：原地改标签；其它显示数据没变时不再整树清理/重建 */
-        if ((s_gc_detail_age_lbl != NULL) &&
-            (strcmp(lv_label_get_text(s_gc_detail_age_lbl), hrtxt) != 0)) {
-            lv_label_set_text(s_gc_detail_age_lbl, hrtxt);
-        }
-        if (s_gc_detail_current_lbl != NULL) {
-            axk_ddcp_power_telemetry_t ts = {0};
-            char cur[24];
-
-            (void)axk_ddcp_app_power_telemetry(&ts);
-            if (((ts.avg_valid >> s_gc_detail_ch) & 1U) != 0U) {
-                (void)snprintf(cur, sizeof(cur), "%d mA", (int)ts.avg_ma[s_gc_detail_ch]);
-            } else {
-                (void)snprintf(cur, sizeof(cur), "%s", "—");
-            }
-            if (strcmp(lv_label_get_text(s_gc_detail_current_lbl), cur) != 0) {
-                lv_label_set_text(s_gc_detail_current_lbl, cur);
-            }
-        }
-        return;
-    }
     if (sub[0] != '\0') {
         (void)gc_lab(panel, sub, 0xD7DCE3U, &axk_set_font_body14, 17, sub_y);
     }
@@ -1332,8 +1301,6 @@ static void gc_detail_render(void)
     /* 详情自己消费输入：清除整棵子树的冒泡标志，避免穿透到主页手势 */
     gc_clear_bubble(s_gc_detail);
     lv_obj_add_flag(s_gc_detail, LV_OBJ_FLAG_CLICKABLE);
-    s_gc_detail_sig = detail_sig;
-    s_gc_detail_sig_valid = 1U;
 }
 /**
  * @brief 点击实时卡：打开该通道详情弹层
@@ -1389,7 +1356,6 @@ static void gc_detail_open(uint8_t ch)
     s_gc_detail = mask;
     s_gc_detail_ch = ch;
     gc_detail_reset_widgets();
-    s_gc_detail_sig_valid = 0U;
     lv_obj_move_foreground(mask);
     gc_detail_render();
     axk_ch_ddcp_request_poll_all_ch(ch);
