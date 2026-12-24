@@ -350,13 +350,9 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
                         src_off += AXK_LCD_WIDTH * 2U;
                         dst_off += AXK_LCD_WIDTH * 2U;
                     }
-                    /* 原地更新当前扫描缓冲：不能再调 axk_lvgl_submit_out(dst)——它会在 cur==out 时
-                     * 空等 3×20ms 的“等缓冲空闲”循环（上一版 busy 168–239ms 的根因）。
-                     * 这里直接把本次视为已提交：DPU 下一扫描行会读到更新后的像素。 */
-                    s_cnt_stuck = 0U;
-                    s_cnt_flip_ok++;
-                    s_last_submit = dst;
-                    s_last_rc = 0;
+                    if (axk_lvgl_submit_out(dst) != 0) {
+                        lv_display_flush_ready(disp);
+                    }
                     return;
                 }
             }
