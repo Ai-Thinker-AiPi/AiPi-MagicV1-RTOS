@@ -1,5 +1,12 @@
 # 变更记录
 
+## v0.2.6-beta（测试小版本）— 2026-12-24
+
+- **LAN OTA 回退 raw `.bin`**：`xz.ota` 在实机 5G 快速下载时解码失败，服务器切回原始 `.bin`（manifest `format:"raw"`），设备恢复原有 raw 写入路径；XZ 代码仅保留未启用。
+- **修复 5G 快速下载断流**：HTTP recv 回调在 ring 剩余空间不足时不吞包；返回 `ERR_MEM` 让 lwIP `refused_data` 重试，避免丢弃约 256KB 后的数据（XZ 的 `DATA_ERROR` / raw 的 `rc=-9` 同一根因）。
+- **更新进度界面**：更新包/进度按实际下载大小；XZ 模式进度按压缩流进度（raw 时等于固件大小）。
+- **提示栏**：在 U3 点击「稍后」后关闭当前版本的更新提示，新版本再重新提示。
+
 ## v0.2.5-beta（测试小版本）— 2026-12-24
 
 - **LAN OTA XZ 流式解压**：设备端用 SDK `xz_dec_run()` 解压 `.xz.ota`，按解压后的裸镜像写 bank/校验；OTA 包从约 2.76MB 降到约 1.34MB，HTTP 120s 内可完成。服务器支持 `.xz.ota`，manifest 增加 `download_size`/`format`。
