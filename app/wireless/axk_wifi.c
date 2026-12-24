@@ -58,8 +58,11 @@ static volatile bool s_axk_wifi_enabled = true;
 static volatile bool s_axk_wifi_ps;
 /** @brief 收到 GOT IP 后置位，由 WiFi 任务在任务上下文里进入 PS */
 static volatile bool s_axk_wifi_ps_wanted;
+/** @brief 显式关闭 PS 的偏好（axk_wifi_ps_set(false) 设置；GOT IP 不自动覆盖） */
+static volatile bool s_axk_wifi_ps_hold_off;
 
 static bool axk_wifi_begin(void);
+static void axk_wifi_clear_quick(const char *why);
 static void axk_wifi_mark_got_ip(const char *why);
 static void axk_wifi_prov_fail(const char *why);
 static bool axk_wifi_sta_netif_has_ip(void);
@@ -77,6 +80,7 @@ static uint8_t s_axk_wifi_bssid[6];             /* 上次成功连接并保存�
 static bool s_axk_wifi_bssid_valid;             /* true=可按保存的 BSSID 锁定接入 */
 static volatile bool s_axk_wifi_switch_req;   /* 新提交了凭据：打断当前连接/等待，重新连 */
 static volatile bool s_axk_wifi_switching;    /* 主动断旧连接中：那一次 DISCONNECT 事件不算失败 */
+static volatile bool s_axk_wifi_associated;  /* 本次尝试已收到 CONNECTED（用于 GOT_IP 事件丢失兜底） */
 static volatile uint32_t s_axk_wifi_switch_expire; /* switching 的失效 tick */
 
 /** @brief 配网流程状态（axk_wifi_prov_state_t）；IDLE 表示不是配网触发的连接 */
@@ -151,7 +155,7 @@ static void axk_wifi_task(void *arg)
     /* 不再在应用层额外做 3 秒 directed scan：SSID/密码/信道收到后直接交给
      * wifi_mgmr_sta_connect/quickconnect；SDK 会在给定 freq（未知时按需全信道）
      * 做自己的定向发现。保存凭据的 quickconnect 路径由 SDK 按 BSSID/freq 锁定。
-     * 配网是否带信道由 axk_wifi_prov_connect(..., channel) 决定。 */
+     * 配网是否带信道由 axk_wifi_prov_connect(..., channel) 作为新连接的 freq 提示。 */
     /* 频段跟随：先自动（跟随 AP），失败再 5G / 2.4G 各试一次；掉线自动重来 */
     for (;;) {
         uint8_t ch = 0U;
@@ -217,7 +221,15 @@ static void axk_wifi_task(void *arg)
             if (s_axk_wifi_ps_wanted && !s_axk_wifi_ps) {
                 if (wifi_mgmr_sta_ps_enter() == 0) {
                     s_axk_wifi_ps = true;
-                    AXK_LOGI("[wifi] PS on (DTIM), listen_interval=%u", (unsigned)s_axk_wifi_listen);
+                    /* 进入 PS 期间若 OTA/用户已把 wanted 清掉，立即退出，避免卡在 PS-on。 */
+                    if (!s_axk_wifi_ps_wanted) {
+                        if (wifi_mgmr_sta_ps_exit() == 0) {
+                            s_axk_wifi_ps = false;
+                            AXK_LOGI("[wifi] PS off (cancelled while entering)");
+                        }
+                    } else {
+                        AXK_LOGI("[wifi] PS on (DTIM), listen_interval=%u", (unsigned)s_axk_wifi_listen);
+                    }
                 } else {
                     AXK_LOGW("[wifi] PS enter failed");
                 }
@@ -245,11 +257,11 @@ static void axk_wifi_task(void *arg)
                     break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 15s */
                 }
                 vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
-                if (!s_axk_wifi_ip && (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP) &&
-                    axk_wifi_sta_netif_has_ip()) {
-                    /* 只在已经 associated（OBTAINING_IP）后才信 netif 的 IP：密码错时 4way
+                if (!s_axk_wifi_ip && s_axk_wifi_associated && axk_wifi_sta_netif_has_ip()) {
+                    /* 只在本次尝试已经 associated 后才信 netif 的 IP：密码错时 4way
                      * 握手失败不会来 CODE_WIFI_ON_CONNECTED，此时 netif 上可能还留着上一次
-                     * 成功连接的旧 IP，不做这个限定就会误判 GOT IP → 错密码也显示 G4。 */
+                     * 成功连接的旧 IP。用 associated 标志而不是 prov_state，重连时
+                     * prov_state 已是 OK，不能因此让同 IP quick 重连的 GOT_IP 兜底失效。 */
                     axk_wifi_mark_got_ip("poll");   /* GOT_IP 事件被 SDK 吞掉时兜底 */
                     break;
                 }
@@ -279,9 +291,13 @@ static void axk_wifi_task(void *arg)
                 axk_wifi_prov_fail("timeout waiting for IP");
                 break;
             }
-            if (!s_axk_wifi_ip && s_axk_wifi_bssid_valid) {
-                s_axk_wifi_bssid_valid = false;
-                AXK_LOGW("[wifi] bssid-locked connect failed -> fallback SSID-only");
+            if (!s_axk_wifi_ip) {
+                /* 快连（含 BSSID 锁定）失败后回退普通连接；否则下一 band 仍用旧频点。 */
+                axk_wifi_clear_quick("connect timeout");
+                if (s_axk_wifi_bssid_valid) {
+                    s_axk_wifi_bssid_valid = false;
+                    AXK_LOGW("[wifi] bssid-locked connect failed -> fallback SSID-only");
+                }
             }
             (void)wifi_sta_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -361,9 +377,26 @@ static void axk_wifi_bssid_to_str(const uint8_t bssid[6], char out[18])
 }
 
 /**
+ * @brief 清除保存的 quick 连接信息，回退普通 SSID 扫描连接
+ *
+ * @param[in] why 回退原因（用于日志）
+ * @return void
+ * @note AP 换 BSSID/信道或 quick 连接失败后调用，避免 band 重试继续使用旧频点。
+ */
+static void axk_wifi_clear_quick(const char *why)
+{
+    if (s_axk_wifi_quick || (s_axk_wifi_quick_freq != 0U) || (s_axk_wifi_quick_freq2 != 0U)) {
+        s_axk_wifi_quick = false;
+        s_axk_wifi_quick_freq = 0U;
+        s_axk_wifi_quick_freq2 = 0U;
+        AXK_LOGW("[wifi] clear quick reconnect info (%s) -> normal connect", why);
+    }
+}
+
+/**
  * @brief 发起连接
  *
- * @return void
+ * @return bool true 已发起连接；false 未发起或驱动拒绝
  */
 static bool axk_wifi_begin(void)
 {
@@ -392,6 +425,7 @@ static bool axk_wifi_begin(void)
 
     s_axk_wifi_connecting = true;
     s_axk_wifi_error = false;
+    s_axk_wifi_associated = false;
 
     if (s_axk_wifi_quick) {
         int32_t qret;
@@ -421,6 +455,7 @@ static bool axk_wifi_begin(void)
                 s_axk_wifi_error = true;
                 AXK_LOGE("[wifi] wifi_mgmr_sta_connect(bssid=%s) FAILED ret=%d", bstr, (int)qret);
                 axk_wifi_prov_fail("connect bssid negative return");
+                axk_wifi_clear_quick("bssid-locked connect failed");
                 return false;
             }
             AXK_LOGI("[wifi] connect(bssid) ok");
@@ -433,6 +468,7 @@ static bool axk_wifi_begin(void)
             s_axk_wifi_error = true;
             AXK_LOGE("[wifi] wifi_mgmr_sta_quickconnect FAILED ret=%d", (int)qret);
             axk_wifi_prov_fail("quickconnect negative return");
+            axk_wifi_clear_quick("quickconnect failed");
             return false;
         }
         AXK_LOGI("[wifi] quickconnect ok \"%s\" freq=%u/%u", s_axk_wifi_ssid,
@@ -510,8 +546,11 @@ static void axk_wifi_mark_got_ip(const char *why)
     s_axk_wifi_got_freq = (ch <= 14U) ? (uint16_t)(2407U + 5U * ch) : (uint16_t)(5000U + 5U * ch);
     s_axk_wifi_save_pending = true;
 #if AXK_WIFI_PS_ENABLE
-    /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS */
-    s_axk_wifi_ps_wanted = true;
+    /* 事件回调上下文受限：这里只置标志，由 WiFi 任务真正调驱动进入 PS。
+     * 用户/OTA 显式关过 PS 时不能被 GOT IP 重新打开。 */
+    if (!s_axk_wifi_ps_hold_off) {
+        s_axk_wifi_ps_wanted = true;
+    }
 #endif
     /* 每次上电/联网成功（GOT IP，含事件与 netif 轮询兜底）→ 触发一次 SNTP 对时。
      * 只 give 信号量：真正的 DNS/UDP/RTC 写在 sntp 任务里，不阻塞本回调。 */
@@ -575,6 +614,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
 
         case CODE_WIFI_ON_CONNECTED:
             AXK_LOGI("[wifi] associated");
+            s_axk_wifi_associated = true;
             if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
                 (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {
                 s_axk_wifi_prov_state = AXK_WIFI_PROV_OBTAINING_IP;
@@ -608,6 +648,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             }
             s_axk_wifi_ip = false;
             s_axk_wifi_connecting = false;
+            s_axk_wifi_associated = false;
             if (!expected &&
                 ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
                  (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP))) {
@@ -751,7 +792,7 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     if (key != NULL) {
         (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
     }
-    s_axk_wifi_quick = false;     /* 新凭据第一次普通 connect（定向扫描），成功后再存频率 */
+    s_axk_wifi_quick = false;     /* 新凭据先普通 connect，成功后才保存 connection info 供快连 */
     s_axk_wifi_join_freq = 0U;   /* 新网络尚未有历史连接；不使用 quickconnect */
     (void)memset(s_axk_wifi_bssid, 0, sizeof(s_axk_wifi_bssid));
     s_axk_wifi_bssid_valid = false; /* 新网络不能沿用旧 AP 的 BSSID 锁定 */
@@ -785,15 +826,20 @@ void axk_wifi_prov_reset(void)
     s_axk_wifi_prov_state = AXK_WIFI_PROV_IDLE;
 }
 
-/**
- * @brief 配网用：已知信道 → quickconnect，否则普通 connect
- */
 /** @brief 信道是否合法：2.4G 1..14 或 5G 36..165（0 表示「未知」由调用方另行处理） */
 static bool axk_wifi_channel_valid(uint8_t channel)
 {
     return ((channel >= 1U) && (channel <= 14U)) || ((channel >= 36U) && (channel <= 165U));
 }
 
+/**
+ * @brief 配网用：新/切换网络普通连接；已知信道只作 freq hint，不走 quickconnect
+ *
+ * @param[in] ssid    SSID
+ * @param[in] key     密码（可空）
+ * @param[in] channel 目标 2.4G/5G 信道（1..14 / 36..165）；0=未知（全信道发现）
+ * @return int32_t 0 成功；-1 参数/写入失败
+ */
 int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel)
 {
     int32_t ret;
@@ -1258,7 +1304,9 @@ int32_t axk_wifi_ps_set(bool on)
 {
     int32_t ret;
 
-    /* 期望态也要记录：否则 WiFi 任务空闲循环看到 wanted 仍为 true 会重新进入 PS。 */
+    /* 期望态也要记录：否则 WiFi 任务空闲循环看到 wanted 仍为 true 会重新进入 PS。
+     * hold_off 记住显式关闭，GOT IP 的默认开 PS 不能覆盖用户/OTA 的选择。 */
+    s_axk_wifi_ps_hold_off = !on;
     s_axk_wifi_ps_wanted = on;
     if (on == s_axk_wifi_ps) {
         return 0;

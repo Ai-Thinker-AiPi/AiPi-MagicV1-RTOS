@@ -94,12 +94,12 @@ axk_wifi_prov_state_t axk_wifi_prov_state_get(void);
 void axk_wifi_prov_reset(void);
 
 /**
- * @brief 配网用：用已知的目标信道直接 quickconnect（跳过扫描）
+ * @brief 配网用：新/切换网络普通连接；已知信道只作 freq hint（不走 quickconnect）
  *
  * @param[in] ssid    SSID
  * @param[in] key     密码（可空）
- * @param[in] channel 目标 2.4G/5G 信道（1..14 / 36..165）；0=未知（走普通连接）
- * @return int32_t 0 成功；-1 失败
+ * @param[in] channel 目标 2.4G/5G 信道（1..14 / 36..165）；0=未知（全信道发现）
+ * @return int32_t 0 成功；-1 参数/写入失败
  */
 int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel);
 
