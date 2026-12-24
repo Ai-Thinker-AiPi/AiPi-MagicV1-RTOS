@@ -27,7 +27,7 @@
 #include "axk_orient.h"
 
 /** @brief 采样周期（毫秒） */
-#define AXK_ORIENT_PERIOD_MS 50U
+#define AXK_ORIENT_PERIOD_MS 500U
 /** @brief 连续同象限采样数（去抖） */
 #define AXK_ORIENT_STABLE_N 2U
 /** @brief 候选稳定后再等这么久才应用（毫秒）：避免 0→180 途中在 90° 提前落脚、分成两段动画 */
