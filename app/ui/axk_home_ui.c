@@ -2801,6 +2801,7 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
 static uint8_t s_cc_snap_ready;
+static lv_timer_t *s_cc_cleanup_timer;
 static lv_timer_t *s_cc_prep_timer;
 static lv_obj_t *s_cc_snap_home_img, *s_cc_snap_move_img;
 static lv_anim_completed_cb_t s_cc_snap_orig_done;
@@ -2910,6 +2911,7 @@ static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".ps
 static lv_draw_buf_t s_set_move_snap_buf;
 static uint8_t s_set_move_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static uint8_t s_rgb_snap_ready;
+static lv_timer_t *s_rgb_cleanup_timer;
 static lv_timer_t *s_rgb_prep_timer;
 static lv_obj_t *s_rgb_snap_home_img, *s_rgb_snap_move_img;
 static lv_anim_completed_cb_t s_rgb_snap_orig_done;
@@ -4262,6 +4264,18 @@ static void axk_home_rgb_snap_done_cb(lv_anim_t *a)
     if (done != NULL) done(a);
 }
 
+static void axk_home_rgb_cleanup_cb(lv_timer_t *t)
+{
+    s_rgb_cleanup_timer = NULL;
+    lv_timer_delete(t);
+    if ((s_rgb == NULL) || (s_rgb_open != 0U) || (s_rgb_closing != 0U) || (s_rgb_animating != 0U) ||
+        (s_rgb_drag != 0U) || (s_rgb_drag_shown != 0U) || (s_rgb_close_drag != 0U) ||
+        (s_rgb_close_shown != 0U)) return;
+    axk_home_rgb_led_stop();
+    axk_home_rgb_release();
+    AXK_LOGI("[ui] rgb released deferred (cleanup done)");
+}
+
 /** @brief 关闭动画完成：隐藏页面、复位 x=-460、清 closing/animating */
 static void axk_home_rgb_close_done(lv_anim_t *a)
 {
@@ -4275,9 +4289,10 @@ static void axk_home_rgb_close_done(lv_anim_t *a)
     s_rgb_animating = 0U;
     axk_home_rgb_snap_cancel();
     axk_home_rgb_cover_hide();
-    axk_home_rgb_led_stop();           /* 离开 RGB 页 → 删掉 WS2812 worker */
-    axk_home_rgb_release();            /* 关闭动画完成 → 释放整页对象（懒建：下次横滑再建） */
-    AXK_LOGI("[ui] rgb closed + released");
+    if (s_rgb_cleanup_timer != NULL) { lv_timer_delete(s_rgb_cleanup_timer); s_rgb_cleanup_timer = NULL; }
+    s_rgb_cleanup_timer = lv_timer_create(axk_home_rgb_cleanup_cb, 60U, NULL);
+    if (s_rgb_cleanup_timer == NULL) { axk_home_rgb_led_stop(); axk_home_rgb_release(); }
+    AXK_LOGI("[ui] rgb closed (cleanup deferred 60ms)");
 }
 
 /** @brief 打开动画完成：吸附 x=0、整页重绘、清 animating */
@@ -4366,6 +4381,7 @@ static void axk_home_rgb_open(void)
     if (s_rgb_open != 0U) {
         return;
     }
+    if (s_rgb_cleanup_timer != NULL) { lv_timer_delete(s_rgb_cleanup_timer); s_rgb_cleanup_timer = NULL; }
     axk_home_rgb_ensure();             /* 懒创建（长按磁贴等非拖路径也要能建） */
     if (s_rgb == NULL) {
         return;
@@ -7439,6 +7455,7 @@ static void axk_home_cc_open(void)
         (s_set_open != 0U) || (s_set_closing != 0U) || (s_set_animating != 0U) || (s_upd_active != 0U)) {
         return;
     }
+    if (s_cc_cleanup_timer != NULL) { lv_timer_delete(s_cc_cleanup_timer); s_cc_cleanup_timer = NULL; }
     s_cc_open = 1U;
     s_cc_closing = 0U;
     s_cc_drag = 0U;
@@ -7460,6 +7477,17 @@ static void axk_home_cc_close_exec(void *var, int32_t v)
     lv_obj_set_y((lv_obj_t *)var, v);
 }
 
+static void axk_home_cc_cleanup_cb(lv_timer_t *t)
+{
+    s_cc_cleanup_timer = NULL;
+    lv_timer_delete(t);
+    if ((s_cc == NULL) || (s_cc_open != 0U) || (s_cc_closing != 0U) ||
+        (s_cc_drag != 0U) || (s_cc_drag_shown != 0U) || (s_cc_drag_up != 0U) ||
+        (s_cc_drag_up_shown != 0U)) return;
+    axk_home_cc_release();
+    AXK_LOGI("[ui] cc released deferred (cleanup done)");
+}
+
 /**
  * @brief 控制中心收起动画完成回调：隐藏并清标志
  */
@@ -7473,8 +7501,10 @@ static void axk_home_cc_close_done(lv_anim_t *a)
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
     s_cc_closing = 0U;
     axk_home_cc_snap_cancel();
-    axk_home_cc_release();          /* 收起动画完成 → 释放整页对象（懒建：下次下拉再建） */
-    AXK_LOGI("[ui] cc closed + released");
+    if (s_cc_cleanup_timer != NULL) { lv_timer_delete(s_cc_cleanup_timer); s_cc_cleanup_timer = NULL; }
+    s_cc_cleanup_timer = lv_timer_create(axk_home_cc_cleanup_cb, 60U, NULL);
+    if (s_cc_cleanup_timer == NULL) axk_home_cc_release();
+    AXK_LOGI("[ui] cc closed (cleanup deferred 60ms)");
 }
 
 /**
