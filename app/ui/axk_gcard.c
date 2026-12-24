@@ -405,6 +405,12 @@ static lv_obj_t *s_gc_detail_btn_close;
 static lv_obj_t *s_gc_detail_btn_refresh;
 static lv_obj_t *s_gc_detail_ctrl;
 static lv_obj_t *s_gc_detail_sw;
+static lv_obj_t *s_gc_detail_sw_knob;
+static lv_obj_t *s_gc_detail_value_lbl;
+static lv_obj_t *s_gc_detail_age_lbl;
+/** @brief 详情页结构数据签名：签名未变时每秒只改龄期文字，不整树清理重建 */
+static uint32_t s_gc_detail_sig;
+static uint8_t s_gc_detail_sig_valid;
 
 static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
@@ -698,6 +704,10 @@ static void gc_detail_reset_widgets(void)
     s_gc_detail_btn_refresh = NULL;
     s_gc_detail_ctrl = NULL;
     s_gc_detail_sw = NULL;
+    s_gc_detail_sw_knob = NULL;
+    s_gc_detail_value_lbl = NULL;
+    s_gc_detail_age_lbl = NULL;
+    s_gc_detail_sig_valid = 0U;
 }
 
 /**
@@ -748,6 +758,30 @@ static void gc_detail_refresh_cb(lv_event_t *e)
 }
 
 /**
+ * @brief 点击开关后立即绘制目标态（乐观 UI）；真实回读到达后由 gc_detail_render 校准
+ *
+ * @param[in] on 目标开关状态 0/1
+ * @return void
+ * @note 只改现有控件样式/位置，不清理整棵详情树；签名置无效以便下一次真实快照必重建。
+ */
+static void gc_detail_apply_switch_visual(uint8_t on, uint8_t plain)
+{
+    if (s_gc_detail_sw != NULL) {
+        lv_obj_set_style_bg_color(s_gc_detail_sw,
+                                  lv_color_hex((on != 0U) ? 0x1F8BFFU : 0x252B33U), 0);
+    }
+    if (s_gc_detail_sw_knob != NULL) {
+        lv_obj_set_style_bg_color(s_gc_detail_sw_knob,
+                                  lv_color_hex((on != 0U) ? 0xFFFFFFU : 0x9AA2AEU), 0);
+        lv_obj_set_pos(s_gc_detail_sw_knob, (on != 0U) ? 29 : 3, 3);
+    }
+    if ((plain != 0U) && (s_gc_detail_value_lbl != NULL)) {
+        lv_label_set_text(s_gc_detail_value_lbl, (on != 0U) ? "已开启" : "已关闭");
+    }
+    s_gc_detail_sig_valid = 0U;    /* 下一次真实快照无论是否等于旧值都重建成真实状态 */
+}
+
+/**
  * @brief 详情弹层电源开关控制条：非阻塞把目标开关值交给 DDC poll 任务
  *
  * @param[in] e LVGL 事件
@@ -775,6 +809,9 @@ static void gc_detail_toggle_cb(lv_event_t *e)
     AXK_LOGI("[ui] gcard detail CH%u toggle cap=%u -> %d rc=%d",
              (unsigned)(s_gc_detail_ch + 1U), (unsigned)sl.manifest.fields[fi].cap,
              (int)next, (int)rc);
+    if ((rc == AXK_OK) && (s_gc_detail_sw != NULL) && (s_gc_detail_sw_knob != NULL)) {
+        gc_detail_apply_switch_visual((uint8_t)next, (sl.manifest.fields[fi].options_count == 0U) ? 1U : 0U);
+    }
     axk_ch_ddcp_request_poll_all_ch(s_gc_detail_ch);
 }
 
@@ -865,6 +902,7 @@ static void gc_detail_render(void)
     int32_t act_y;
     uint32_t now;
     uint32_t i;
+    uint32_t detail_sig;
     char title[64];
     char sub[96];
     char note[128];
@@ -888,6 +926,14 @@ static void gc_detail_render(void)
     (void)memset(row_muted, 0, sizeof(row_muted));
 
     now = axk_board_time_ms();
+    detail_sig = gc_live_slot_hash(2166136261U, &sl, now);
+    {
+        axk_ddcp_power_telemetry_t tel_s = {0};
+
+        (void)axk_ddcp_app_power_telemetry(&tel_s);
+        detail_sig = (detail_sig ^ ((tel_s.avg_valid >> s_gc_detail_ch) & 1U)) * 16777619U;
+        detail_sig = (detail_sig ^ (uint32_t)(uint16_t)tel_s.avg_ma[s_gc_detail_ch]) * 16777619U;
+    }
     is_ready = (sl.state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
     is_switch = gc_is_switch_card(sl.manifest.card);
     is_state = gc_is_state_card(sl.manifest.card);
@@ -1083,7 +1129,10 @@ static void gc_detail_render(void)
             (void)snprintf(stword, sizeof(stword), "%s", "--");
             stc = 0x6D7580U;
         }
-        (void)gc_lab(panel, stword, stc, &axk_set_font_bold25, 17, y);
+        lbl = gc_lab(panel, stword, stc, &axk_set_font_bold25, 17, y);
+        if (is_switch != 0U) {
+            s_gc_detail_value_lbl = lbl;
+        }
         gc_detail_chip(panel, 432 - 17 - 74, 13, chip_text, chip_col, chip_bg, chip_bd, chip_ring);
     }
 
@@ -1114,12 +1163,21 @@ static void gc_detail_render(void)
     } else {
         (void)snprintf(hrtxt, sizeof(hrtxt), "无数据");
     }
+    if ((s_gc_detail_sig_valid != 0U) && (s_gc_detail_sig == detail_sig)) {
+        /* 仅年龄文本可能变化：原地改标签；其它显示数据没变时不再整树清理/重建 */
+        if ((s_gc_detail_age_lbl != NULL) &&
+            (strcmp(lv_label_get_text(s_gc_detail_age_lbl), hrtxt) != 0)) {
+            lv_label_set_text(s_gc_detail_age_lbl, hrtxt);
+        }
+        return;
+    }
     if (sub[0] != '\0') {
         (void)gc_lab(panel, sub, 0xD7DCE3U, &axk_set_font_body14, 17, sub_y);
     }
     if (hrtxt[0] != '\0') {
         lbl = gc_lab(panel, hrtxt, 0x7D8590U, &axk_set_font_small13, 0, sub_y);
         lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, -17, sub_y);
+        s_gc_detail_age_lbl = lbl;
     }
 
     /* hero-note：正常范围（若有）或数据来源/版本；开关模板按 DP2 不显示 */
@@ -1169,6 +1227,7 @@ static void gc_detail_render(void)
         dot = gc_box(sw, on ? 29 : 3, 3, 32, 32, 16, on ? 0xFFFFFFU : 0x9AA2AEU,
                      LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+        s_gc_detail_sw_knob = dot;
         lv_obj_add_event_cb(ctrl, gc_detail_toggle_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_add_event_cb(sw, gc_detail_toggle_cb, LV_EVENT_CLICKED, NULL);
     }
@@ -1255,6 +1314,8 @@ static void gc_detail_render(void)
     /* 详情自己消费输入：清除整棵子树的冒泡标志，避免穿透到主页手势 */
     gc_clear_bubble(s_gc_detail);
     lv_obj_add_flag(s_gc_detail, LV_OBJ_FLAG_CLICKABLE);
+    s_gc_detail_sig = detail_sig;
+    s_gc_detail_sig_valid = 1U;
 }
 /**
  * @brief 点击实时卡：打开该通道详情弹层
