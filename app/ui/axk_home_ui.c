@@ -4230,6 +4230,10 @@ static void axk_home_rgb_prep_timer_cb(lv_timer_t *t)
     s_rgb_prep_timer = NULL;
     lv_timer_delete(t);
     if ((s_rgb != NULL) && (s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U)) {
+        if (axk_touch_is_active()) {
+            axk_home_rgb_snap_schedule();
+            return;
+        }
         axk_home_rgb_snap_prepare();
     }
 }
@@ -7085,6 +7089,10 @@ static void axk_set_close_prep_timer_cb(lv_timer_t *t)
     lv_timer_delete(t);
     if ((s_set == NULL) || (s_set_open == 0U) || (s_set_closing != 0U) || (s_set_animating != 0U) ||
         (s_upd_active != 0U) || (s_upd_animating != 0U) || (s_set_cur != AXK_SET_P_MAIN)) return;
+    if (axk_touch_is_active() || (s_set_close_drag != 0U) || (s_set_close_shown != 0U)) {
+        axk_set_close_snap_schedule();
+        return;
+    }
     axk_set_close_snap_prepare();
 }
 
@@ -7622,7 +7630,13 @@ static void axk_home_cc_prep_timer_cb(lv_timer_t *t)
 {
     s_cc_prep_timer = NULL;
     lv_timer_delete(t);
-    if ((s_cc != NULL) && (s_cc_open != 0U) && (s_cc_closing == 0U)) axk_home_cc_snap_prepare();
+    if ((s_cc != NULL) && (s_cc_open != 0U) && (s_cc_closing == 0U)) {
+        if (axk_touch_is_active() || (s_cc_drag_up != 0U) || (s_cc_drag_up_shown != 0U)) {
+            axk_home_cc_snap_schedule();
+            return;
+        }
+        axk_home_cc_snap_prepare();
+    }
 }
 
 static void axk_home_cc_snap_schedule(void)
