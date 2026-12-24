@@ -4660,6 +4660,7 @@ static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
 static uint8_t s_wlan_refreshing;       /* WLAN 扫描刷新中：显示下拉刷新指示并对列表下移 40px */
+static lv_obj_t *s_wlan_scroll;        /* 当前 WLAN 列表滚动容器（下滑刷新用） */
 /* 折叠动画：主页整页静态快照（PSRAM 静态缓冲，不占 LVGL 堆），动画时隐藏主页控件树只画快照。 */
 static uint8_t s_set_close_snap_active;
 static lv_obj_t *s_set_close_snap_img;
@@ -6061,6 +6062,7 @@ static void axk_set_page_ptrs_reset(uint8_t p)
         s_set_sw_sled_knob = NULL;
     } else if (p == AXK_SET_P_WLAN) {
         s_wlan_refreshing = 0U;
+        s_wlan_scroll = NULL;
     } else if (p == AXK_SET_P_FACTORY) {
         if (s_fr_hold_timer != NULL) {
             lv_timer_delete(s_fr_hold_timer);
@@ -6486,8 +6488,7 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_OFF);
-    /* 挂到 page：子行已由 axk_home_gesture_bubble 设置 EVENT_BUBBLE，下滑从任意行开始都冒泡到这里 */
-    lv_obj_add_event_cb(pg, axk_set_wlan_pull_cb, LV_EVENT_ALL, scroll);
+    s_wlan_scroll = scroll;   /* 下滑刷新由 screen 级统一触摸状态机处理，见 axk_home_cc_press_cb */
 
     card = axk_home_box(scroll, 16, 0, 428, has_cur ? 112 : 60, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
     lbl = axk_home_label(card, "无线局域网", AXK_SET_COL_TEXT, &axk_set_font_item19, 14, 0);
@@ -7751,12 +7752,27 @@ static void axk_home_cc_press_cb(lv_event_t *e)
     }
     lv_indev_get_point(indev, &p);
     if (code == LV_EVENT_PRESSED) {
+        if ((s_set_open != 0U) && (s_set_cur == AXK_SET_P_WLAN) && (s_upd_active == 0U)) {
+            s_wlan_pull_sliding = 1U;   /* 任意位置起手，包括列表中部 */
+            s_wlan_pull_y0 = p.y;
+        }
         axk_home_cc_pressed(p);
     } else if (code == LV_EVENT_PRESSING) {
+        if ((s_wlan_pull_sliding != 0U) && (s_wlan_scroll != NULL) &&
+            (lv_obj_get_scroll_top(s_wlan_scroll) <= 0) && (p.y - s_wlan_pull_y0 >= 48)) {
+            s_wlan_pull_sliding = 0U;
+            if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
+                lv_obj_scroll_to_y(s_wlan_scroll, 0, LV_ANIM_OFF);
+                AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
+                axk_set_wlan_show_refresh(s_wlan_scroll);
+            }
+        }
         axk_home_cc_pressing(p);
     } else if (code == LV_EVENT_RELEASED) {
+        s_wlan_pull_sliding = 0U;
         axk_home_cc_released();
     } else if (code == LV_EVENT_PRESS_LOST) {
+        s_wlan_pull_sliding = 0U;
         axk_home_cc_lost();
     }
 }
