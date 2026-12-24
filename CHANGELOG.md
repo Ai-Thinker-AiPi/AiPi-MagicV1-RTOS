@@ -1,5 +1,12 @@
 # 变更记录
 
+## v0.2.5-beta（测试小版本）— 2026-12-24
+
+- **LAN OTA XZ 流式解压**：设备端用 SDK `xz_dec_run()` 解压 `.xz.ota`，按解压后的裸镜像写 bank/校验；OTA 包从约 2.76MB 降到约 1.34MB，HTTP 120s 内可完成。服务器支持 `.xz.ota`，manifest 增加 `download_size`/`format`。
+- **WiFi 连接修复**：新网络/切换网络改回普通 `wifi_mgmr_sta_connect`（已知信道只作 freq hint，不再误用 quickconnect）；去掉应用层 3 秒冗余扫描；quick 失败自动回退普通连接；重连用 associated 标志兜底同 IP GOT_IP 事件丢失；OTA 期间的 PS-off 偏好不被重连/GOT_IP 覆盖。
+- **配网页同步**：更新新版手机配网页（36730B，gzip 11787B）；STA 暂停配网时，`/api/wifi/status` 回退显示 Flash 已保存的 SSID/加密信息；STA IP 改用 SDK 的 STA 专用地址接口，避免显示 SoftAP 的 192.168.4.1。
+- **系统更新失败页**：检查失败保留 U6；更新失败改为独立 U7（「更新失败」+ 当前版本仍可用），U7 重试重新下载并回 U4。补齐 body14 的「仍/使/包」字形。
+
 ## v0.2.4-beta（测试小版本）— 2026-12-24
 
 - **显示/触摸性能**：gcard 实时页按可见数据签名跳过无变化重建；触摸事件即时唤醒 LVGL、按住 1ms 采样；空闲刷新/睡眠上限优化；触摸按住期间暂停周期性 RTC/IMU 通讯；自动旋转采用触摸/运动时 50ms、静止 3s 后 500ms 自适应采样。
