@@ -24,10 +24,17 @@
 #include "axk_imu.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
+#include "axk_touch_cst820.h"
 #include "axk_orient.h"
 
-/** @brief 采样周期（毫秒） */
-#define AXK_ORIENT_PERIOD_MS 500U
+/** @brief 触摸/运动/候选稳定期间的快速采样周期（毫秒）——与原 50ms 一致 */
+#define AXK_ORIENT_PERIOD_FAST_MS 50U
+/** @brief 设备完全静止超过保持期后的省电采样周期（毫秒） */
+#define AXK_ORIENT_PERIOD_SLOW_MS 200U
+/** @brief 触摸/运动后保持快速采样的时间（毫秒） */
+#define AXK_ORIENT_ACTIVE_HOLD_MS 3000U
+static uint32_t s_orient_last_event_ms;
+static uint8_t s_orient_period_fast;
 /** @brief 连续同象限采样数（去抖） */
 #define AXK_ORIENT_STABLE_N 2U
 /** @brief 候选稳定后再等这么久才应用（毫秒）：避免 0→180 途中在 90° 提前落脚、分成两段动画 */
@@ -185,7 +192,17 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
     int16_t z = 0;
     uint8_t q = 0U;
 
+    uint32_t orient_now = lv_tick_get();
+    uint8_t want_fast;
+
     (void)timer;
+    want_fast = (((uint32_t)(orient_now - s_orient_last_event_ms)) < AXK_ORIENT_ACTIVE_HOLD_MS) ||
+                (axk_touch_idle_ms() < AXK_ORIENT_ACTIVE_HOLD_MS) ||
+                (s_orient_cand != AXK_ORIENT_CAND_NONE) || (s_orient_settling != 0U);
+    if ((uint8_t)(want_fast ? 1U : 0U) != s_orient_period_fast) {
+        s_orient_period_fast = (uint8_t)(want_fast ? 1U : 0U);
+        lv_timer_set_period(timer, want_fast ? AXK_ORIENT_PERIOD_FAST_MS : AXK_ORIENT_PERIOD_SLOW_MS);
+    }
 
     /* shell 手动旋转请求：在 LVGL 上下文落地（避免跨任务调用 LVGL） */
     if (s_orient_req_valid != 0U) {
@@ -227,6 +244,11 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
             s_orient_cand = AXK_ORIENT_CAND_NONE;
             s_orient_cand_cnt = 0U;
             s_orient_settling = 0U;
+            s_orient_last_event_ms = orient_now;   /* 检测到运动：立刻切回50ms快速采样，尽快完成旋转 */
+            if (s_orient_period_fast == 0U) {
+                s_orient_period_fast = 1U;
+                lv_timer_set_period(timer, AXK_ORIENT_PERIOD_FAST_MS);
+            }
         }
     }
     s_orient_prev_x = x;
@@ -304,12 +326,15 @@ int32_t axk_orient_start(void)
 
     /* 上电即按默认基准方向显示（索引 0=+X → 像素 quarter 0，未旋转） */
     axk_lcd_lvgl_set_rotation(axk_orient_index_to_quarter(s_orient_index));
-    t = lv_timer_create(axk_orient_timer_cb, AXK_ORIENT_PERIOD_MS, NULL);
+    s_orient_last_event_ms = lv_tick_get();
+    s_orient_period_fast = 1U;
+    t = lv_timer_create(axk_orient_timer_cb, AXK_ORIENT_PERIOD_FAST_MS, NULL);
     if (t == NULL) {
         return AXK_ERROR;
     }
-    AXK_LOGI("[orient] auto-rotate %s (period=%ums, stable=%u)",
-             (s_orient_auto != 0U) ? "on" : "off", (unsigned)AXK_ORIENT_PERIOD_MS,
+    AXK_LOGI("[orient] auto-rotate %s (period=%u/%ums, hold=%ums, stable=%u)",
+             (s_orient_auto != 0U) ? "on" : "off", (unsigned)AXK_ORIENT_PERIOD_FAST_MS,
+             (unsigned)AXK_ORIENT_PERIOD_SLOW_MS, (unsigned)AXK_ORIENT_ACTIVE_HOLD_MS,
              (unsigned)AXK_ORIENT_STABLE_N);
     return AXK_OK;
 }
