@@ -29,8 +29,8 @@
 
 /** @brief 触摸/运动/候选稳定期间的快速采样周期（毫秒）——与原 50ms 一致 */
 #define AXK_ORIENT_PERIOD_FAST_MS 50U
-/** @brief 设备完全静止超过保持期后的省电采样周期（毫秒） */
-#define AXK_ORIENT_PERIOD_SLOW_MS 200U
+/** @brief 设备完全静止超过保持期后的省电采样周期（毫秒）；触摸后3s内仍为50ms */
+#define AXK_ORIENT_PERIOD_SLOW_MS 500U
 /** @brief 触摸/运动后保持快速采样的时间（毫秒） */
 #define AXK_ORIENT_ACTIVE_HOLD_MS 3000U
 static uint32_t s_orient_last_event_ms;
