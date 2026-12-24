@@ -6363,11 +6363,41 @@ static void axk_set_wlan_sw_cb(lv_event_t *e)
     axk_set_wlan_reload();
 }
 
-static void axk_set_wlan_scan_cb(lv_event_t *e)
+static uint8_t s_wlan_pull_armed;
+static int32_t s_wlan_pull_y0;
+
+/** @brief WLAN 列表下拉刷新：只在列表滚动区内且位于顶部时触发扫描 */
+static void axk_set_wlan_pull_cb(lv_event_t *e)
 {
-    if (!axk_home_click_is_tap(e)) return;
-    AXK_LOGI("[ui] wlan refresh -> scan start");
-    (void)axk_wifi_scan_start();
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *scroll = (lv_obj_t *)lv_event_get_user_data(e);
+
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_t *indev = lv_indev_active();
+        lv_point_t p;
+
+        s_wlan_pull_armed = 0U;
+        if ((indev != NULL) && (lv_obj_get_scroll_top(scroll) <= 0)) {
+            lv_indev_get_point(indev, &p);
+            s_wlan_pull_y0 = p.y;
+            s_wlan_pull_armed = 1U;
+        }
+    } else if (code == LV_EVENT_PRESSING) {
+        lv_indev_t *indev = lv_indev_active();
+        lv_point_t p;
+
+        if ((s_wlan_pull_armed != 0U) && (indev != NULL)) {
+            lv_indev_get_point(indev, &p);
+            if ((p.y - s_wlan_pull_y0 >= 48) && (lv_obj_get_scroll_top(scroll) <= 0)) {
+                s_wlan_pull_armed = 0U;
+                lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
+                AXK_LOGI("[ui] wlan pull-to-refresh -> scan start");
+                (void)axk_wifi_scan_start();
+            }
+        }
+    } else if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
+        s_wlan_pull_armed = 0U;
+    }
 }
 
 static uint8_t axk_set_wlan_bars(int8_t rssi)
@@ -6407,17 +6437,11 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     }
 
     (void)axk_set_back(pg, "无线局域网", axk_set_back_cb);
-    {
-        lv_obj_t *scan = axk_home_box(pg, 402, 8, 44, 44, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
-        lv_obj_t *im = axk_home_pic(scan, &axk_set_icon_refresh, 12, 12);
-        lv_obj_center(im);
-        lv_obj_add_flag(scan, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(scan, axk_set_wlan_scan_cb, LV_EVENT_CLICKED, NULL);
-    }
     scroll = axk_home_box(pg, 0, 60, 460, 356, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(scroll, axk_set_wlan_pull_cb, LV_EVENT_ALL, scroll);
 
     card = axk_home_box(scroll, 16, 0, 428, has_cur ? 112 : 60, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
     lbl = axk_home_label(card, "无线局域网", AXK_SET_COL_TEXT, &axk_set_font_item19, 14, 0);
