@@ -30,3 +30,8 @@ echo "== test_lowfreq =="
 # shellcheck disable=SC2086
 $CC $CFLAGS $INC -I"$ROOT/app/core" -o "$OUT/test_lowfreq" "$ROOT/tests/host/test_lowfreq.c"
 "$OUT/test_lowfreq"
+
+echo "== test_wifi_cred =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -I"$ROOT/app/core" -I"$ROOT/app/wireless" -o "$OUT/test_wifi_cred" "$ROOT/tests/host/test_wifi_cred.c" "$ROOT/app/wireless/axk_wifi_cred.c" "$ROOT/app/core/axk_crc32.c"
+"$OUT/test_wifi_cred"

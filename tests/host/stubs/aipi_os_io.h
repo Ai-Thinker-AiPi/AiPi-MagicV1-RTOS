@@ -4,6 +4,9 @@
 
 #include <stdint.h>
 
+int axk_board_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
+int axk_board_flash_write(uint32_t addr, uint8_t *buf, uint32_t len);
+int axk_board_flash_erase(uint32_t addr, uint32_t len);
 uint32_t axk_board_time_ms(void);
 
 #endif
