@@ -54,18 +54,52 @@ function crc32(buf) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const img = fs.readFileSync(args.image);
+  let img = fs.readFileSync(args.image);
+  let imagePath = args.image;
+  let format = 'raw';
+  if (args.image.endsWith('.xz.ota')) {
+    // SDK .xz.ota = 512B OTA header + raw .xz stream. Device OTA
+    // wants only the xz payload; raw size/crc come from sibling .bin.
+    const magic = Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]);
+    const off = img.indexOf(magic);
+    if (off < 0) throw new Error('not an xz.ota file (no XZ magic): ' + args.image);
+    const rawPath = args.image.slice(0, -'.xz.ota'.length) + '.bin';
+    const raw = fs.readFileSync(rawPath);
+    img = img.subarray(off);
+    imagePath = rawPath;
+    format = 'xz';
+    const crc = crc32(raw);
+    const manifest = {
+      version: args.version,
+      build: args.build,
+      size: raw.length,
+      download_size: img.length,
+      format,
+      crc32: crc,
+      url: args.base.replace(/\/$/, '') + '/ota/fw.bin',
+      notes: args.notes.replace(/\\n/g, '\n'),
+    };
+    console.log(`image=${args.image} raw=${imagePath} size=${raw.length} download_size=${img.length} format=xz crc32=${crc.toString(16).padStart(8, '0')}`);
+    console.log('manifest=' + JSON.stringify(manifest));
+    return serve(args, img, manifest);
+  }
   const crc = crc32(img);
   const manifest = {
     version: args.version,
     build: args.build,
     size: img.length,
+    download_size: img.length,
+    format,
     crc32: crc,
     url: args.base.replace(/\/$/, '') + '/ota/fw.bin',
     notes: args.notes.replace(/\\n/g, '\n'),
   };
   console.log(`image=${args.image} size=${img.length} crc32=${crc.toString(16).padStart(8, '0')}`);
   console.log('manifest=' + JSON.stringify(manifest));
+  return serve(args, img, manifest);
+}
+
+function serve(args, img, manifest) {
 
   const server = http.createServer((req, res) => {
     if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }

@@ -27,6 +27,8 @@
 #include "lwip/tcpip.h"
 #include "lwip/dns.h"
 
+#include "xz.h"
+
 #include "shell.h"
 #include "partition.h"
 #include "axk_ui.h"
@@ -40,6 +42,11 @@
 /* lwIP recv callback → OTA task ring；回调只拷贝并立即 tcp_recved，Flash 写放回任务上下文 */
 #define AXK_LO_DL_RING_SIZE    262144U
 #define AXK_LO_DL_RING_MASK    (AXK_LO_DL_RING_SIZE - 1U)
+/* SDK xz 解码器：.xz.ota 的压缩 payload（字典 32KB）；工作区按 SDK 建议 32K×2+32K=96K  */
+#define AXK_LO_XZ_DICT_MAX         (32U * 1024U)
+#define AXK_LO_XZ_WORKSPACE_BYTES  (96U * 1024U)
+#define AXK_LO_FORMAT_RAW          0U
+#define AXK_LO_FORMAT_XZ           1U
 
 typedef struct {
     struct tcp_pcb *pcb;
@@ -75,6 +82,12 @@ static volatile uint32_t s_lo_dl_ring_tail;
 static uint32_t s_lo_wr_total_us;
 static uint32_t s_lo_wr_max_us;
 static uint32_t s_lo_wr_cnt;
+/* XZ 下载：ring 存压缩流，任务侧 xz_dec_run() 解压到 c->blk 后写 Flash */
+static struct xz_dec *s_lo_xz;
+static uint8_t s_lo_xz_workspace[AXK_LO_XZ_WORKSPACE_BYTES]
+    __attribute__((section(".psram_noinit"), aligned(32)));
+static uint8_t s_lo_xz_done;
+static uint32_t s_lo_dl_in_off;
 
 static axk_lan_ota_manifest_t s_lo_manifest;
 static volatile axk_lan_ota_state_t s_lo_state;
@@ -324,6 +337,116 @@ static int32_t axk_lo_dl_ring_drain(axk_lo_http_t *c)
     return 0;
 }
 
+/**
+ * @brief 初始化本次 XZ 下载的解码器和工作区
+ *
+ * @return int32_t 0 成功；-1 工作区不足或解码器初始化失败
+ */
+static int32_t axk_lo_dl_xz_begin(void)
+{
+    simple_malloc_init(s_lo_xz_workspace, AXK_LO_XZ_WORKSPACE_BYTES);
+    xz_crc32_init();
+    s_lo_xz = xz_dec_init(XZ_DYNALLOC, AXK_LO_XZ_DICT_MAX);
+    if (s_lo_xz == NULL) {
+        AXK_LOGE("[lanota] xz init failed (workspace=%u)", (unsigned)AXK_LO_XZ_WORKSPACE_BYTES);
+        return -1;
+    }
+    s_lo_xz_done = 0U;
+    s_lo_dl_in_off = 0U;
+    return 0;
+}
+
+/**
+ * @brief 结束并释放本次 XZ 下载的解码器
+ *
+ * @return void
+ */
+static void axk_lo_dl_xz_end(void)
+{
+    if (s_lo_xz != NULL) {
+        xz_dec_end(s_lo_xz);
+        s_lo_xz = NULL;
+    }
+}
+
+/**
+ * @brief 在 OTA 任务上下文把 ring 里的 XZ 流解压并写到 Flash
+ *
+ * @param[in] c HTTP 下载上下文
+ * @return int32_t 0 成功（可能还需继续喂数据）；-1 解码或 Flash 写失败
+ * @note 只在 xz_dec_run 返回 STREAM_END 时算解压完成；输出仍按 16KB 块
+ *       axk_lo_dl_flush()，CRC32 统计的是解压后的裸镜像。
+ */
+static int32_t axk_lo_dl_xz_drain(axk_lo_http_t *c)
+{
+    if (s_lo_xz == NULL) {
+        return -1;
+    }
+    while ((s_lo_xz_done == 0U) && (s_lo_dl_ring_tail != s_lo_dl_ring_head)) {
+        struct xz_buf b = { 0 };
+        uint32_t tail = s_lo_dl_ring_tail;
+        uint32_t used = s_lo_dl_ring_head - tail;
+        uint32_t pos = tail & AXK_LO_DL_RING_MASK;
+        uint32_t contig = AXK_LO_DL_RING_SIZE - pos;
+        enum xz_ret xret;
+
+        if (c->blk_len == (uint32_t)sizeof(c->blk)) {
+            if (axk_lo_dl_flush(c) != 0) {
+                return -1;
+            }
+        }
+        if (contig > used) {
+            contig = used;
+        }
+        b.in = s_lo_dl_ring + pos;
+        b.in_pos = 0U;
+        b.in_size = contig;
+        b.out = c->blk + c->blk_len;
+        b.out_pos = 0U;
+        b.out_size = (uint32_t)sizeof(c->blk) - c->blk_len;
+        xret = xz_dec_run(s_lo_xz, &b);
+        __sync_synchronize();
+        s_lo_dl_ring_tail = tail + (uint32_t)b.in_pos;
+        s_lo_dl_in_off += (uint32_t)b.in_pos;
+        c->blk_len += (uint32_t)b.out_pos;
+        if (xret == XZ_STREAM_END) {
+            s_lo_xz_done = 1U;
+            if ((c->blk_len != 0U) && (axk_lo_dl_flush(c) != 0)) {
+                return -1;
+            }
+            break;
+        }
+        if (xret != XZ_OK) {
+            AXK_LOGW("[lanota] xz decode failed ret=%d in=%u out=%u", (int)xret,
+                     (unsigned)s_lo_dl_in_off, (unsigned)c->dl_off);
+            return -1;
+        }
+        if (c->blk_len == (uint32_t)sizeof(c->blk)) {
+            if (axk_lo_dl_flush(c) != 0) {
+                return -1;
+            }
+        }
+        if ((b.in_pos == 0U) && (b.out_pos == 0U)) {
+            break;      /* 本拍不可推进：等下一轮 ring 新数据 */
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief 按 manifest 的压缩格式分派 ring 数据（raw 直写 / XZ 流式解压）
+ *
+ * @param[in] c HTTP 下载上下文
+ * @return int32_t 0 成功；-1 解码或 Flash 写失败
+ */
+static int32_t axk_lo_dl_process(axk_lo_http_t *c)
+{
+    if (s_lo_manifest.compression == AXK_LO_FORMAT_XZ) {
+        return axk_lo_dl_xz_drain(c);
+    }
+    return axk_lo_dl_ring_drain(c);
+}
+
 static err_t axk_lo_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err)
 {
     axk_lo_http_t *c = (axk_lo_http_t *)arg;
@@ -450,6 +573,7 @@ static int axk_lo_http_start(const char *url, uint8_t dl_mode, char *rx, uint32_
     s_lo_wr_total_us = 0U;
     s_lo_wr_max_us = 0U;
     s_lo_wr_cnt = 0U;
+    s_lo_dl_in_off = 0U;
     s_lo_h.req = s_lo_req;
     s_lo_h.req_len = (uint32_t)strlen(s_lo_req);
     s_lo_h.rx = rx;
@@ -477,14 +601,14 @@ static int axk_lo_http_start(const char *url, uint8_t dl_mode, char *rx, uint32_
 
     t0 = axk_board_time_ms();
     while ((s_lo_h.done == 0) && ((uint32_t)(axk_board_time_ms() - t0) < timeout_ms)) {
-        if ((dl_mode != 0U) && (axk_lo_dl_ring_drain(&s_lo_h) != 0)) {
+        if ((dl_mode != 0U) && (axk_lo_dl_process(&s_lo_h) != 0)) {
             s_lo_h.dl_error = 1U;
             s_lo_h.done = -5;
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    if ((dl_mode != 0U) && (axk_lo_dl_ring_drain(&s_lo_h) != 0)) {
+    if ((dl_mode != 0U) && (axk_lo_dl_process(&s_lo_h) != 0)) {
         s_lo_h.dl_error = 1U;
         s_lo_h.done = -5;
     }
@@ -652,6 +776,17 @@ static void axk_lo_poll_once(void)
     (void)axk_lo_json_str(body, "version", s_lo_manifest.version, sizeof(s_lo_manifest.version));
     (void)axk_lo_json_str(body, "build", s_lo_manifest.build, sizeof(s_lo_manifest.build));
     (void)axk_lo_json_u32(body, "size", &s_lo_manifest.size);
+    s_lo_manifest.dl_size = s_lo_manifest.size;
+    (void)axk_lo_json_u32(body, "download_size", &s_lo_manifest.dl_size);
+    {
+        char fmt[8];
+        (void)memset(fmt, 0, sizeof(fmt));
+        if ((axk_lo_json_str(body, "format", fmt, sizeof(fmt)) == 0) && (strcmp(fmt, "xz") == 0)) {
+            s_lo_manifest.compression = AXK_LO_FORMAT_XZ;
+        } else {
+            s_lo_manifest.compression = AXK_LO_FORMAT_RAW;
+        }
+    }
     (void)axk_lo_json_u32(body, "crc32", &s_lo_manifest.crc32);
     (void)axk_lo_json_str(body, "url", s_lo_manifest.url, sizeof(s_lo_manifest.url));
     (void)axk_lo_json_str(body, "notes", s_lo_manifest.notes, sizeof(s_lo_manifest.notes));
@@ -660,11 +795,20 @@ static void axk_lo_poll_once(void)
         AXK_LOGW("[lanota] manifest has no size -> ignore");
         return;
     }
+    if ((s_lo_manifest.dl_size == 0U) ||
+        ((s_lo_manifest.compression == AXK_LO_FORMAT_XZ) && (s_lo_manifest.dl_size >= s_lo_manifest.size))) {
+        s_lo_manifest.valid = 0U;
+        AXK_LOGW("[lanota] manifest bad download_size=%u size=%u -> ignore",
+                 (unsigned)s_lo_manifest.dl_size, (unsigned)s_lo_manifest.size);
+        return;
+    }
     axk_lo_bump_seq();
     if (axk_lo_is_newer(&s_lo_manifest) != 0) {
         axk_lo_set_state(AXK_LAN_OTA_AVAILABLE);
-        AXK_LOGI("[lanota] update available: version=%s build=%s size=%u crc=%08x",
+        AXK_LOGI("[lanota] update available: version=%s build=%s size=%u dl=%u fmt=%s crc=%08x",
                  s_lo_manifest.version, s_lo_manifest.build, (unsigned)s_lo_manifest.size,
+                 (unsigned)s_lo_manifest.dl_size,
+                 (s_lo_manifest.compression == AXK_LO_FORMAT_XZ) ? "xz" : "raw",
                  (unsigned)s_lo_manifest.crc32);
     } else {
         axk_lo_set_state(AXK_LAN_OTA_LATEST);
@@ -717,8 +861,9 @@ static int axk_lo_download(void)
 
     axk_lo_set_state(AXK_LAN_OTA_DOWNLOADING);
     s_lo_dl_pct = 0U;
-    AXK_LOGI("[lanota] download start: bank=%u addr=0x%08x size=%u", (unsigned)inactive,
-             (unsigned)addr, (unsigned)s_lo_manifest.size);
+    AXK_LOGI("[lanota] download start: bank=%u addr=0x%08x size=%u dl=%u fmt=%s", (unsigned)inactive,
+             (unsigned)addr, (unsigned)s_lo_manifest.size, (unsigned)s_lo_manifest.dl_size,
+             (s_lo_manifest.compression == AXK_LO_FORMAT_XZ) ? "xz" : "raw");
     {
         uint32_t erase_len = (s_lo_manifest.size + 0xFFFU) & ~0xFFFU;
         uint32_t eoff;
@@ -752,19 +897,38 @@ static int axk_lo_download(void)
         if (ps_was_wanted) {
             (void)axk_wifi_ps_set(false);
         }
+        if ((s_lo_manifest.compression == AXK_LO_FORMAT_XZ) && (axk_lo_dl_xz_begin() != 0)) {
+            if (ps_was_wanted) {
+                (void)axk_wifi_ps_set(true);
+            }
+            axk_lo_set_state(AXK_LAN_OTA_FAILED);
+            return -11;
+        }
         AXK_LOGI("[lanota] http start (dl on, timeout 120s, ps_off=%u)", (unsigned)ps_was_wanted);
         rc = axk_lo_http_start(url, 1U, NULL, 0U, 120000U);
+        if (s_lo_manifest.compression == AXK_LO_FORMAT_XZ) {
+            axk_lo_dl_xz_end();
+        }
         if (ps_was_wanted) {
             (void)axk_wifi_ps_set(true);
         }
     }
-    AXK_LOGI("[lanota] http start returned rc=%d off=%u blen=%u", rc, (unsigned)s_lo_h.dl_off, (unsigned)s_lo_h.blk_len);
+    AXK_LOGI("[lanota] http start returned rc=%d off=%u blen=%u in=%u/%u xz_end=%u", rc,
+             (unsigned)s_lo_h.dl_off, (unsigned)s_lo_h.blk_len, (unsigned)s_lo_dl_in_off,
+             (unsigned)s_lo_manifest.dl_size, (unsigned)s_lo_xz_done);
     AXK_LOGI("[lanota] write stats: cnt=%u total_us=%u max_us=%u",
              (unsigned)s_lo_wr_cnt, (unsigned)s_lo_wr_total_us, (unsigned)s_lo_wr_max_us);
     if (rc != 0) {
         AXK_LOGW("[lanota] download http failed rc=%d", rc);
         axk_lo_set_state(AXK_LAN_OTA_FAILED);
         return -6;
+    }
+    if ((s_lo_manifest.compression == AXK_LO_FORMAT_XZ) &&
+        ((s_lo_xz_done == 0U) || (s_lo_dl_in_off != s_lo_manifest.dl_size))) {
+        AXK_LOGW("[lanota] xz incomplete: in=%u/%u stream_end=%u", (unsigned)s_lo_dl_in_off,
+                 (unsigned)s_lo_manifest.dl_size, (unsigned)s_lo_xz_done);
+        axk_lo_set_state(AXK_LAN_OTA_FAILED);
+        return -12;
     }
     if (s_lo_h.blk_len > 0U) {
         (void)axk_lo_dl_flush(&s_lo_h);

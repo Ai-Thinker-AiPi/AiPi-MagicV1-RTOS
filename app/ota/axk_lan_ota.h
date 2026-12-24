@@ -31,8 +31,10 @@ typedef struct {
     uint8_t valid;
     char version[24];   /**< 显示用版本，如 v0.2.0 */
     char build[24];     /**< 构建标识（与 AXK_FW_COMMIT 比较） */
-    uint32_t size;
-    uint32_t crc32;
+    uint32_t size;      /**< 解压后的裸镜像大小（写 bank / CRC 校验） */
+    uint32_t dl_size;   /**< HTTP 实际传输字节数；旧 manifest 缺省等于 size */
+    uint32_t crc32;     /**< 解压后裸镜像 CRC32 */
+    uint8_t compression;/**< 0=raw；1=XZ（download_size/format=xz） */
     char url[192];      /**< 固件 URL（可绝对/相对 BASE） */
     char notes[160];    /**< 更新说明 */
 } axk_lan_ota_manifest_t;
