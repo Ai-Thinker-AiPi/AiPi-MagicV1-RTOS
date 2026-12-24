@@ -6458,7 +6458,15 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     if (has_cur) {
         (void)axk_home_box(card, 0, 58, 428, 1, 0, 0x151B22U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         row = axk_home_box(card, 0, 58, 428, 54, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
-        { lv_obj_t *ck = axk_home_pic(row, &axk_set_icon_check, 14, 15); lv_obj_center(ck); }
+        {
+            lv_obj_t *ck = axk_home_pic(row, &axk_set_icon_check, 17, 18);
+
+            /* 按预览稿 .wl-chk 24px 槽内 18px 蓝色对勾：左内边距14 + (24-18)/2 = 17；行高54居中 y=18。 */
+            lv_image_set_pivot(ck, 0, 0);
+            lv_image_set_scale(ck, 121U);
+            lv_obj_set_style_image_recolor(ck, lv_color_hex(0x4AA3FFU), 0);
+            lv_obj_set_style_image_recolor_opa(ck, LV_OPA_COVER, 0);
+        }
         lbl = axk_home_label(row, cur, AXK_SET_COL_TEXT, &axk_set_font_item19, 47, 0);
         lv_obj_set_width(lbl, 238); lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT); lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 47, 0);
         axk_set_wlan_signal(row, 368, 19, 4U); axk_set_wlan_lock(row, 400, 19, 1U);
