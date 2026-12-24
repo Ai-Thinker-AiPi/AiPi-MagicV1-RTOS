@@ -27,6 +27,7 @@
 #include "axk_wifi_portal.h"
 #include "axk_crc32.h"
 #include "axk_wifi.h"
+#include "axk_wifi_cred.h"
 #include "axk_wifi_page_blob.h"
 #include "axk_wifi_page_gz_blob.h"
 #include "wifi_mgmr_ext.h"
@@ -723,9 +724,20 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
     sta[0] = '\0';
     (void)axk_wifi_current_ssid_get(sta, (uint32_t)sizeof(sta));
     (void)axk_wfp_json_escape(sta_esc, (uint16_t)sizeof(sta_esc), sta);
-    if ((st == AXK_WIFI_PROV_OK) && (sta[0] != '\0')) {
+    if (sta[0] != '\0') {
         int32_t lk = axk_wifi_ssid_lock_get(sta);
 
+        if (lk < 0) {
+            /* 刚进门户/扫描结果还没到时，用 Flash 保存的同一 SSID 密码判断是否加密。 */
+            char saved_ssid[33];
+            char saved_key[65];
+
+            if (axk_wifi_cred_load(saved_ssid, sizeof(saved_ssid), saved_key, sizeof(saved_key),
+                                   NULL, NULL, NULL) &&
+                (strcmp(saved_ssid, sta) == 0)) {
+                lk = (saved_key[0] != '\0') ? 1 : 0;
+            }
+        }
         if (lk >= 0) {
             (void)snprintf(lockjson, sizeof(lockjson), ",\"lock\":%s", (lk != 0) ? "true" : "false");
         }

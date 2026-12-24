@@ -926,7 +926,13 @@ int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
 }
 
 /**
- * @brief 取当前在线 STA 的 SSID（仅在线时有值；离线返回 -1）
+ * @brief 取当前在线 STA 的 SSID；不在线时回退到 Flash 中最近成功的 WiFi 名
+ *
+ * @param[out] buf 输出缓冲
+ * @param[in]  len 缓冲长度
+ * @return int32_t 0 有名字；-1 没有在线连接/没有保存凭据
+ * @note 配网门户会暂时停 STA；此时页面「当前 WiFi」仍应显示已保存的 SSID。
+ *       仅回退到 Flash 的有效凭据，不回退到本次失败尝试的 s_axk_wifi_ssid。
  */
 int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
 {
@@ -936,21 +942,29 @@ int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
         return -1;
     }
     buf[0] = '\0';
-    /* 只在真的在线（拿到 IP）时给当前 SSID：不能回「上次尝试的 SSID」/保存的凭据，
-     * 否则重开 G1 后 /api/wifi/status 的 sta_ssid 还是上一轮那台。 */
-    if (!s_axk_wifi_ip) {
-        return -1;
+    if (s_axk_wifi_ip) {
+        live[0] = '\0';
+        if ((wifi_mgmr_sta_ssid_get(live) == 0) && (live[0] != '\0')) {
+            (void)strncpy(buf, live, len - 1U);
+            buf[len - 1U] = '\0';
+            return 0;
+        }
+        if (s_axk_wifi_ssid[0] != '\0') {
+            (void)strncpy(buf, s_axk_wifi_ssid, len - 1U);
+            buf[len - 1U] = '\0';
+            return 0;
+        }
     }
-    live[0] = '\0';
-    if ((wifi_mgmr_sta_ssid_get(live) == 0) && (live[0] != '\0')) {
-        (void)strncpy(buf, live, len - 1U);
-        buf[len - 1U] = '\0';
-        return 0;
-    }
-    if (s_axk_wifi_ssid[0] != '\0') {
-        (void)strncpy(buf, s_axk_wifi_ssid, len - 1U);
-        buf[len - 1U] = '\0';
-        return 0;
+    {
+        char ss[33];
+        char key[65];
+
+        if (axk_wifi_cred_load(ss, sizeof(ss), key, sizeof(key), NULL, NULL, NULL) &&
+            (ss[0] != '\0')) {
+            (void)strncpy(buf, ss, len - 1U);
+            buf[len - 1U] = '\0';
+            return 0;
+        }
     }
     return -1;
 }
@@ -960,19 +974,39 @@ int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
  */
 int32_t axk_wifi_prov_ip_get(char *buf, uint32_t len)
 {
-    struct netif *sta;
+    uint32_t addr = 0U;
+    uint32_t mask = 0U;
+    uint32_t gw = 0U;
+    uint32_t dns = 0U;
 
     if ((buf == NULL) || (len == 0U)) {
         return -1;
     }
     buf[0] = '\0';
-    sta = wifi_mgmr_netif_get(MGMR_VIF_STA);
-    if ((sta == NULL) || (netif_is_up(sta) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(sta))) {
+    if (!s_axk_wifi_ip) {
         return -1;
     }
-    if (ip4addr_ntoa_r(netif_ip4_addr(sta), buf, (int)len) == NULL) {
+    /* SoftAP+STA 并存时 wifi_mgmr_netif_get(VIF_STA) 曾拿到 192.168.4.1（AP 地址）。
+     * 用 SDK 的 STA 专用地址接口取当前 STA 地址；失败再走 netif 兜底。 */
+    if ((wifi_sta_ip4_addr_get(&addr, &mask, &gw, &dns) == 0) && (addr != 0U)) {
+        ip4_addr_t ip;
+
+        ip.addr = addr;
+        if (ip4addr_ntoa_r(&ip, buf, (int)len) != NULL) {
+            return 0;
+        }
         buf[0] = '\0';
-        return -1;
+    }
+    {
+        struct netif *sta = wifi_mgmr_netif_get(MGMR_VIF_STA);
+
+        if ((sta == NULL) || (netif_is_up(sta) == 0U) || ip4_addr_isany_val(*netif_ip4_addr(sta))) {
+            return -1;
+        }
+        if (ip4addr_ntoa_r(netif_ip4_addr(sta), buf, (int)len) == NULL) {
+            buf[0] = '\0';
+            return -1;
+        }
     }
     return 0;
 }
