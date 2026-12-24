@@ -252,6 +252,13 @@ int32_t axk_wifi_ps_set(bool on);
 bool axk_wifi_ps_get(void);
 
 /**
+ * @brief 查询期望的 WiFi PS 状态（供 OTA 下载前保存并在结束后恢复）
+ *
+ * @return bool true=期望开启 PS
+ */
+bool axk_wifi_ps_wanted_get(void);
+
+/**
  * @brief 设置 listen_interval（下次连接生效）
  *
  * @param[in] interval 1..100（每 N 个 beacon 醒一次）

@@ -662,8 +662,20 @@ static int axk_lo_download(void)
 
     s_lo_dl_pct = 0U;
     s_lo_dl_addr = addr;
-    AXK_LOGI("[lanota] http start (dl on, timeout 120s)");
-    rc = axk_lo_http_start(url, 1U, NULL, 0U, 120000U);
+    {
+        bool ps_was_wanted = axk_wifi_ps_wanted_get();
+
+        /* HTTP 下载期间退出 WiFi DTIM 省电：listen_interval=10 时吞吐会掉到极低，
+         * 120s 超时只下到约 1MB。下载结束后恢复原来的期望态。 */
+        if (ps_was_wanted) {
+            (void)axk_wifi_ps_set(false);
+        }
+        AXK_LOGI("[lanota] http start (dl on, timeout 120s, ps_off=%u)", (unsigned)ps_was_wanted);
+        rc = axk_lo_http_start(url, 1U, NULL, 0U, 120000U);
+        if (ps_was_wanted) {
+            (void)axk_wifi_ps_set(true);
+        }
+    }
     AXK_LOGI("[lanota] http start returned rc=%d off=%u blen=%u", rc, (unsigned)s_lo_h.dl_off, (unsigned)s_lo_h.blk_len);
     if (rc != 0) {
         AXK_LOGW("[lanota] download http failed rc=%d", rc);

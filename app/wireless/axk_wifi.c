@@ -1259,6 +1259,8 @@ int32_t axk_wifi_ps_set(bool on)
 {
     int32_t ret;
 
+    /* 期望态也要记录：否则 WiFi 任务空闲循环看到 wanted 仍为 true 会重新进入 PS。 */
+    s_axk_wifi_ps_wanted = on;
     if (on == s_axk_wifi_ps) {
         return 0;
     }
@@ -1279,6 +1281,16 @@ int32_t axk_wifi_ps_set(bool on)
 bool axk_wifi_ps_get(void)
 {
     return s_axk_wifi_ps;
+}
+
+/**
+ * @brief 查询用户/OTA 期望的 WiFi PS 状态（连接建立后默认期望开启）
+ *
+ * @return bool true=期望开启 PS；false=期望关闭
+ */
+bool axk_wifi_ps_wanted_get(void)
+{
+    return s_axk_wifi_ps_wanted;
 }
 
 /**
