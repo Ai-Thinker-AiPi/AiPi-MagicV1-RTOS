@@ -6420,7 +6420,7 @@ static void axk_set_wlan_pull_cb(lv_event_t *e)
 
         if ((s_wlan_pull_sliding != 0U) && (indev != NULL)) {
             lv_indev_get_point(indev, &p);
-            if ((p.y - s_wlan_pull_y0 >= 48) && (lv_obj_get_scroll_top(scroll) <= 0)) {
+            if (p.y - s_wlan_pull_y0 >= 48) {
                 s_wlan_pull_sliding = 0U;
                 if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
                     lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
@@ -6435,8 +6435,7 @@ static void axk_set_wlan_pull_cb(lv_event_t *e)
             lv_point_t p;
 
             if ((indev != NULL) && (lv_indev_get_point(indev, &p), (p.y - s_wlan_pull_y0 >= 48)) &&
-                (lv_obj_get_scroll_top(scroll) <= 0) && (s_wlan_refreshing == 0U) &&
-                (axk_wifi_scan_start() == 0)) {
+                (s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
                 lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
                 AXK_LOGI("[ui] wlan slide-down refresh (release) -> scan start, show indicator");
                 axk_set_wlan_show_refresh(scroll);
