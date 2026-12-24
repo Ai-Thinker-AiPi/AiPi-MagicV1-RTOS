@@ -35,7 +35,7 @@
 
 #define AXK_LO_TASK_WORDS      1024U
 #define AXK_LO_RX_CAP          1024U
-#define AXK_LO_BLK_SIZE        2048U
+#define AXK_LO_BLK_SIZE        16384U
 #define AXK_LO_HDR_MAX         400U
 /* lwIP recv callback → OTA task ring；回调只拷贝并立即 tcp_recved，Flash 写放回任务上下文 */
 #define AXK_LO_DL_RING_SIZE    65536U
