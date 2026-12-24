@@ -101,7 +101,8 @@ static void ATTR_CLOCK_SECTION __attribute__((noinline, unused)) system_clock_in
         HBN_Set_MCU_XCLK_Sel(HBN_MCU_XCLK_RC32M);
         GLB_Set_WL_MCU_System_CLK(GLB_WL_MCU_SYS_CLK_CPUPLL_DIV1, 0, 2);
 #else
-        GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_CPUPLL_DIV1);
+        /* 板层超频试验：CPUPLL_DIV1(320MHz) → TOP_WIFIPLL_480M（SDK 调用，不改 SDK） */
+        GLB_Set_MCU_System_CLK(GLB_MCU_SYS_CLK_TOP_WIFIPLL_480M);
         HBN_Set_MCU_XCLK_Sel(HBN_MCU_XCLK_XTAL);
         GLB_Set_WL_MCU_System_CLK(GLB_WL_MCU_SYS_CLK_WIFIPLL_DIV2, 0, 1);
 #endif
