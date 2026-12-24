@@ -468,7 +468,15 @@ static err_t axk_lo_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err
     }
     if (c->dl_mode != 0U) {
         struct pbuf *q;
+        uint32_t head = s_lo_dl_ring_head;
+        uint32_t used = head - s_lo_dl_ring_tail;
+        uint32_t space = AXK_LO_DL_RING_SIZE - used;
 
+        /* 背压：ring 放不下这一整包时不能吞掉再 tcp_recved（会丢字节/破坏流），
+         * 返回 ERR_MEM 让 lwIP 存进 pcb->refused_data，稍后 tcp_fasttmr 重调。 */
+        if ((uint32_t)p->tot_len > space) {
+            return ERR_MEM;
+        }
         for (q = p; q != NULL; q = q->next) {
             axk_lo_dl_consume(c, (const uint8_t *)q->payload, (uint32_t)q->len);
             if (c->done < 0) {
