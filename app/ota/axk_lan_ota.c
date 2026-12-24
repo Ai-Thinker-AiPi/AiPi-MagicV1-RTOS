@@ -71,6 +71,10 @@ static char s_lo_rx[AXK_LO_RX_CAP];
 static uint8_t s_lo_dl_ring[AXK_LO_DL_RING_SIZE];
 static volatile uint32_t s_lo_dl_ring_head;
 static volatile uint32_t s_lo_dl_ring_tail;
+/* 下载诊断：Flash 写累计耗时，区分网络等待 vs 回写阻塞 */
+static uint32_t s_lo_wr_total_us;
+static uint32_t s_lo_wr_max_us;
+static uint32_t s_lo_wr_cnt;
 
 static axk_lan_ota_manifest_t s_lo_manifest;
 static volatile axk_lan_ota_state_t s_lo_state;
@@ -204,9 +208,20 @@ static int axk_lo_dl_flush(axk_lo_http_t *c)
     if (wlen > n) {
         (void)memset(c->blk + n, 0xFF, wlen - n);
     }
-    if (axk_board_flash_write(c->flash_addr + c->dl_off, c->blk, wlen) != 0) {
-        c->dl_error = 1U;
-        return -2;
+    {
+        uint32_t wt0 = axk_board_time_us();
+        int wr = axk_board_flash_write(c->flash_addr + c->dl_off, c->blk, wlen);
+        uint32_t wdt = axk_board_time_us() - wt0;
+
+        s_lo_wr_total_us += wdt;
+        s_lo_wr_cnt++;
+        if (wdt > s_lo_wr_max_us) {
+            s_lo_wr_max_us = wdt;
+        }
+        if (wr != 0) {
+            c->dl_error = 1U;
+            return -2;
+        }
     }
     if ((g_axk_osal != NULL) && (g_axk_osal->wdg_feed != NULL)) {
         g_axk_osal->wdg_feed();    /* 长下载期间喂狗：diag 任务可能被 flash 操作饿住 */
@@ -432,6 +447,9 @@ static int axk_lo_http_start(const char *url, uint8_t dl_mode, char *rx, uint32_
     __sync_synchronize();
     s_lo_dl_ring_head = 0U;
     s_lo_dl_ring_tail = 0U;
+    s_lo_wr_total_us = 0U;
+    s_lo_wr_max_us = 0U;
+    s_lo_wr_cnt = 0U;
     s_lo_h.req = s_lo_req;
     s_lo_h.req_len = (uint32_t)strlen(s_lo_req);
     s_lo_h.rx = rx;
@@ -741,6 +759,8 @@ static int axk_lo_download(void)
         }
     }
     AXK_LOGI("[lanota] http start returned rc=%d off=%u blen=%u", rc, (unsigned)s_lo_h.dl_off, (unsigned)s_lo_h.blk_len);
+    AXK_LOGI("[lanota] write stats: cnt=%u total_us=%u max_us=%u",
+             (unsigned)s_lo_wr_cnt, (unsigned)s_lo_wr_total_us, (unsigned)s_lo_wr_max_us);
     if (rc != 0) {
         AXK_LOGW("[lanota] download http failed rc=%d", rc);
         axk_lo_set_state(AXK_LAN_OTA_FAILED);
