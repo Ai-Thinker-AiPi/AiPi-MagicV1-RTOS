@@ -191,6 +191,8 @@ static lv_obj_t *s_alert_more[4];
 static lv_timer_t *s_refresh_timer;
 /** @brief 异常汇总窗口「不再显示」：本次上电隐藏异常/警告提示栏（重启后恢复） */
 static uint8_t s_alert_muted;
+/** @brief 被「稍后」关闭的更新版本号（同版本不再弹提示栏，新版本重新提示） */
+static char s_ota_alert_dismissed_ver[24];
 
 static lv_obj_t *s_clock_digit[4];
 static lv_obj_t *s_sec_digit[2];
@@ -678,13 +680,16 @@ static void axk_home_alert_update(void)
     uint32_t ia = 0U;
     uint32_t iw = 0U;
     char buf[96];
+    const axk_lan_ota_manifest_t *om = axk_lan_ota_manifest();
     uint8_t ota = (axk_lan_ota_update_available() != 0) ? 1U : 0U;
 
+    if ((ota != 0U) && (om != NULL) && (s_ota_alert_dismissed_ver[0] != '\0') &&
+        (strcmp(om->version, s_ota_alert_dismissed_ver) == 0)) {
+        ota = 0U;       /* 用户点了「稍后」：同版本提示栏关闭，等下一个版本再提示 */
+    }
     if (ota != 0U) {
-        const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
-
         (void)snprintf(buf, sizeof(buf), "发现新版本 %s",
-                       ((m != NULL) && (m->version[0] != '\0')) ? m->version : "");
+                       ((om != NULL) && (om->version[0] != '\0')) ? om->version : "");
         lv_label_set_text(s_alert_text[3], buf);
     }
     lv_obj_add_flag(s_alert_box[3], LV_OBJ_FLAG_HIDDEN);
@@ -5302,6 +5307,18 @@ static void axk_set_upd_btn_cb(lv_event_t *e)
             axk_set_upd_show(AXK_SET_U_UPDATE_FAIL);
         }
         break;
+    case 5U: {  /* U3「稍后」：关闭提示栏本版本的更新提示，再离开更新页 */
+        const axk_lan_ota_manifest_t *dm = axk_lan_ota_manifest();
+
+        if ((dm != NULL) && (dm->version[0] != '\0')) {
+            (void)snprintf(s_ota_alert_dismissed_ver, sizeof(s_ota_alert_dismissed_ver), "%s",
+                           dm->version);
+        }
+        AXK_LOGI("[ui] set update: later -> dismiss alert %s", s_ota_alert_dismissed_ver);
+        axk_home_alert_update();
+        axk_set_update_leave();
+        break;
+    }
     default:
         break;
     }
@@ -5446,7 +5463,7 @@ static void axk_set_upd_page_build(uint8_t idx)
         uint8_t k;
         lv_obj_t *notes;
         const char *nn;
-        uint32_t total_kb = ((m != NULL) ? m->size : 0U) / 1024U;
+        uint32_t total_kb = ((m != NULL) ? m->dl_size : 0U) / 1024U;
 
         (void)snprintf(vbuf, sizeof(vbuf), "%s",
                        ((m != NULL) && (m->version[0] != '\0')) ? m->version : "新版本");
@@ -5487,7 +5504,7 @@ static void axk_set_upd_page_build(uint8_t idx)
         }
     }
     (void)axk_set_center_label(u, "更新期间请保持通电与联网", 0x7D8590U, &axk_set_font_small13, 316);
-    (void)axk_set_upd_btn(u, 15, 374, 210, "稍后", 0U, 0U);
+    (void)axk_set_upd_btn(u, 15, 374, 210, "稍后", 0U, 5U);
     (void)axk_set_upd_btn(u, 235, 374, 210, "立即更新", 1U, 1U);
     axk_set_edge(u);
 
@@ -5568,7 +5585,7 @@ static void axk_set_upd_progress_set(uint32_t pct)
 {
     char buf[64];
     const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
-    uint32_t total_kb = (m != NULL) ? (m->size / 1024U) : 0U;
+    uint32_t total_kb = (m != NULL) ? (m->dl_size / 1024U) : 0U;
     uint32_t cur_kb;
 
     if (pct > 100U) {

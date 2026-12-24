@@ -35,7 +35,7 @@
 #include "axk_app_service.h"
 #include "axk_boot_meta.h"
 
-#define AXK_LO_TASK_WORDS      1024U
+#define AXK_LO_TASK_WORDS      2048U
 #define AXK_LO_RX_CAP          1024U
 #define AXK_LO_BLK_SIZE        16384U
 #define AXK_LO_HDR_MAX         400U
@@ -87,7 +87,7 @@ static struct xz_dec *s_lo_xz;
 static uint8_t s_lo_xz_workspace[AXK_LO_XZ_WORKSPACE_BYTES]
     __attribute__((section(".psram_noinit"), aligned(32)));
 static uint8_t s_lo_xz_done;
-static uint32_t s_lo_dl_in_off;
+static volatile uint32_t s_lo_dl_in_off;
 
 static axk_lan_ota_manifest_t s_lo_manifest;
 static volatile axk_lan_ota_state_t s_lo_state;
@@ -417,8 +417,9 @@ static int32_t axk_lo_dl_xz_drain(axk_lo_http_t *c)
             break;
         }
         if (xret != XZ_OK) {
-            AXK_LOGW("[lanota] xz decode failed ret=%d in=%u out=%u", (int)xret,
-                     (unsigned)s_lo_dl_in_off, (unsigned)c->dl_off);
+            AXK_LOGW("[lanota] xz decode failed ret=%d in=%u out=%u stack_free=%u", (int)xret,
+                     (unsigned)s_lo_dl_in_off, (unsigned)c->dl_off,
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
             return -1;
         }
         if (c->blk_len == (uint32_t)sizeof(c->blk)) {
@@ -1062,6 +1063,9 @@ int axk_lan_ota_start_download(void)
 
 uint32_t axk_lan_ota_progress_pct(void)
 {
+    if (s_lo_manifest.compression == AXK_LO_FORMAT_XZ && s_lo_manifest.dl_size != 0U) {
+        return (s_lo_dl_in_off * 100U) / s_lo_manifest.dl_size;
+    }
     return s_lo_dl_pct;
 }
 
