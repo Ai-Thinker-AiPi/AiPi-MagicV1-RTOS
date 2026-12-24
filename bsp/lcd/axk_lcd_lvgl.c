@@ -76,6 +76,12 @@ static volatile uint32_t s_cnt_stuck;
 static volatile uint32_t s_last_fps;
 static volatile uint32_t s_last_flips;
 static const void *s_last_submit;
+/** @brief 当前帧所有 flush 调用的脏区并集（只在本轮 last flush 后消费清零） */
+static int32_t s_flush_x1;
+static int32_t s_flush_y1;
+static int32_t s_flush_x2;
+static int32_t s_flush_y2;
+static uint8_t s_flush_area_valid;
 
 
 static TaskHandle_t s_axk_lvgl_task_h;
@@ -282,9 +288,22 @@ static void axk_lvgl_wait_out_free(const uint8_t *out)
  */
 static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
-    (void)area;
-
     s_cnt_flush++;
+
+    if (area != NULL) {
+        if (s_flush_area_valid == 0U) {
+            s_flush_x1 = area->x1;
+            s_flush_y1 = area->y1;
+            s_flush_x2 = area->x2;
+            s_flush_y2 = area->y2;
+            s_flush_area_valid = 1U;
+        } else {
+            if (area->x1 < s_flush_x1) { s_flush_x1 = area->x1; }
+            if (area->y1 < s_flush_y1) { s_flush_y1 = area->y1; }
+            if (area->x2 > s_flush_x2) { s_flush_x2 = area->x2; }
+            if (area->y2 > s_flush_y2) { s_flush_y2 = area->y2; }
+        }
+    }
 
     if (!lv_display_flush_is_last(disp)) {
         lv_display_flush_ready(disp);
@@ -292,6 +311,53 @@ static void axk_lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     }
 
     s_cnt_last++;
+    {
+        int32_t x1 = s_flush_x1;
+        int32_t y1 = s_flush_y1;
+        int32_t x2 = s_flush_x2;
+        int32_t y2 = s_flush_y2;
+        uint8_t have_area = s_flush_area_valid;
+
+        s_flush_area_valid = 0U;    /* 本轮并集已取出，下一帧重新累积 */
+        if (x1 < 0) { x1 = 0; }
+        if (y1 < 0) { y1 = 0; }
+        if (x2 >= AXK_LCD_WIDTH) { x2 = AXK_LCD_WIDTH - 1; }
+        if (y2 >= AXK_LCD_HEIGHT) { y2 = AXK_LCD_HEIGHT - 1; }
+        if ((have_area != 0U) && (x2 >= x1) && (y2 >= y1)) {
+            uint32_t w = (uint32_t)(x2 - x1 + 1);
+            uint32_t h = (uint32_t)(y2 - y1 + 1);
+            uint32_t pixels = w * h;
+
+            /* 高风险优化：仅“静止空闲 + 0°”时把小脏区直接补写到当前扫描缓冲（同一输出缓冲原地更新，
+             * 不整帧 memcpy、不交替换址）。大更新/动画/旋转仍走原双输出缓冲整帧提交路径。
+             * 静止时人类看不到微秒级扫描撕裂；活动路径零改动。 */
+            if ((s_lvgl_rot_quarter == 0U) && (s_lvgl_rot_target == 0U) &&
+                (pixels < (AXK_LCD_WIDTH * AXK_LCD_HEIGHT / 4U)) &&
+                (lv_anim_count_running() == 0U) && (axk_touch_idle_ms() > 500U)) {
+                const void *cur = NULL;
+                const void *pend = NULL;
+
+                (void)axk_lcd_base_current(&cur, &pend);
+                if ((pend == NULL) && ((cur == s_lvgl_out[0]) || (cur == s_lvgl_out[1]))) {
+                    uint8_t *dst = (uint8_t *)cur;
+                    uint32_t row_bytes = w * 2U;
+                    uint32_t src_off = (uint32_t)y1 * AXK_LCD_WIDTH * 2U + (uint32_t)x1 * 2U;
+                    uint32_t dst_off = src_off;
+                    uint32_t row;
+
+                    for (row = 0U; row < h; row++) {
+                        memcpy(dst + dst_off, px_map + src_off, row_bytes);
+                        src_off += AXK_LCD_WIDTH * 2U;
+                        dst_off += AXK_LCD_WIDTH * 2U;
+                    }
+                    if (axk_lvgl_submit_out(dst) != 0) {
+                        lv_display_flush_ready(disp);
+                    }
+                    return;
+                }
+            }
+        }
+    }
 
     if (s_lvgl_rot_quarter != s_lvgl_rot_target) {
         /* 旋转切换：走过渡动画（内部含多次 flip 与最后精确 quarter 收尾） */
