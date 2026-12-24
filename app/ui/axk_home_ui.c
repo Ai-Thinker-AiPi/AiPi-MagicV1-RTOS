@@ -7366,7 +7366,8 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         }
     }
     if ((s_rgb_open != 0U) || (s_rgb_closing != 0U) || (s_set_open != 0U) ||
-        (s_set_closing != 0U) || (s_upd_active != 0U)) {
+        (s_set_closing != 0U) || (s_upd_active != 0U) ||
+        (axk_gcard_detail_is_open() != 0U)) {
         /* 氛围灯页打开时主页被覆盖：暂停主页 1s 刷新，收起后下一拍自动恢复。
          * 期间唯一可能“漏”的是插入提示的中途边沿：axk_ddcp_app_power_notif_mask() 是
          * 粘滞状态（s_power_notif_mask 被事件 OR/AND 更新，非队列），恢复后按最新值差分；

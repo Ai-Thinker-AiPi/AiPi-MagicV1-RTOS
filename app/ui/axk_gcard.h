@@ -38,6 +38,13 @@ void axk_gcard_preview_poll(lv_obj_t *screen);
  */
 void axk_gcard_live_poll(uint8_t visible);
 
+/**
+ * @brief 通用卡片详情弹层当前是否打开（供主页暂停被遮挡的1Hz刷新）
+ *
+ * @return uint8_t 1=详情打开；0=未打开
+ */
+uint8_t axk_gcard_detail_is_open(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1409,6 +1409,11 @@ void axk_ui_on_lvgl_data_changed(void)
     }
 }
 
+uint8_t axk_gcard_detail_is_open(void)
+{
+    return (s_gc_detail != NULL) ? 1U : 0U;
+}
+
 /**
  * @brief 实时页 1s 节拍：可见时按需请求 summary 轮询并重算 stale；详情打开时请求全字段
  *
