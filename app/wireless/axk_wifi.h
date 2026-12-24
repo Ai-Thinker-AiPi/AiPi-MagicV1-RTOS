@@ -179,6 +179,14 @@ void axk_wifi_scan_reset(void);
 uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max);
 
 /**
+ * @brief 取本次扫描会话的应用层累积结果（不依赖 SDK scanlist 15s TTL；逐 SSID 定向扫描每轮都并入）
+ * @param[out] out 输出数组（建议至少 64 条）
+ * @param[in] max 最多条数
+ * @return uint32_t 实际条数（按 RSSI 降序）
+ */
+uint32_t axk_wifi_scan_results_cached(axk_wifi_scan_ap_t *out, uint32_t max);
+
+/**
  * @brief 同 axk_wifi_scan_results，但不阻塞：中转缓冲被占用时返回 false（tcpip 回调里用）
  *
  * @param[out] out   输出数组

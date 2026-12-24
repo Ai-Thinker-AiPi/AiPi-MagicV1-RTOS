@@ -90,6 +90,9 @@ static volatile uint8_t s_axk_wifi_scan_state;
 #define AXK_WIFI_SCAN_MAX_ITEMS 64U
 /** @brief 扫描结果中转缓冲（wifi_mgmr_sta_scanlist_dump 直接写这里） */
 static wifi_mgmr_scan_item_t s_axk_wifi_scan_items[AXK_WIFI_SCAN_MAX_ITEMS];
+/** @brief 本次扫描会话的累积结果：定向扫描每轮 SCAN_DONE 后把该轮 SDK 缓存并入（SDK 每轮清缓存、15s 过期） */
+static axk_wifi_scan_ap_t s_axk_wifi_scan_accum[AXK_WIFI_SCAN_MAX_ITEMS];
+static uint8_t s_axk_wifi_scan_accum_n;
 /** @brief 保护 s_axk_wifi_scan_items：tcpip 回调里拼 JSON 与 LVGL poll 查信道会并发写它 */
 static SemaphoreHandle_t s_axk_wifi_scan_lock;
 #define AXK_WIFI_SCAN_TARGET_MAX 10U
@@ -602,6 +605,47 @@ static int32_t axk_wifi_scan_target_call(uint32_t idx)
     return wifi_mgmr_sta_scan(&scan);
 }
 
+/** @brief 把本轮 SDK scanlist 结果并入应用层累积（同 SSID 取较强 RSSI；锁保护 SDK 缓存） */
+static void axk_wifi_scan_accumulate(void)
+{
+    uint32_t n, i, j, cnt;
+
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
+    }
+    cnt = s_axk_wifi_scan_accum_n;
+    n = wifi_mgmr_sta_scanlist_nums_get();
+    if (n > AXK_WIFI_SCAN_MAX_ITEMS) n = AXK_WIFI_SCAN_MAX_ITEMS;
+    if (n > 0U) n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
+    for (i = 0U; (i < n) && (cnt < AXK_WIFI_SCAN_MAX_ITEMS); i++) {
+        wifi_mgmr_scan_item_t *it = &s_axk_wifi_scan_items[i];
+        uint8_t lock;
+
+        if ((it->ssid_len <= 0) || ((uint32_t)it->ssid_len > 32U)) continue;
+        for (j = 0U; j < cnt; j++) {
+            if (strncmp(s_axk_wifi_scan_accum[j].ssid, it->ssid, 32U) == 0) break;
+        }
+        lock = (it->auth != 0U) ? 1U : 0U;
+        if (j < cnt) {
+            if (it->rssi > s_axk_wifi_scan_accum[j].rssi) {
+                s_axk_wifi_scan_accum[j].rssi = it->rssi;
+                s_axk_wifi_scan_accum[j].lock = lock;
+            }
+            continue;
+        }
+        memset(&s_axk_wifi_scan_accum[cnt], 0, sizeof(s_axk_wifi_scan_accum[cnt]));
+        memcpy(s_axk_wifi_scan_accum[cnt].ssid, it->ssid, (size_t)it->ssid_len);
+        s_axk_wifi_scan_accum[cnt].ssid[it->ssid_len] = '\0';
+        s_axk_wifi_scan_accum[cnt].rssi = it->rssi;
+        s_axk_wifi_scan_accum[cnt].lock = lock;
+        cnt++;
+    }
+    s_axk_wifi_scan_accum_n = (uint8_t)cnt;
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
+    }
+}
+
 /** @brief SCAN_DONE 后启动队列下一个 SSID；全部完成才置“结果就绪” */
 static void axk_wifi_scan_target_advance(void)
 {
@@ -654,6 +698,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             AXK_LOGI("[wifi] scan done");
             (void)wifi_mgmr_sta_scanlist();
             if (s_axk_wifi_scan_state == 1U) {
+                axk_wifi_scan_accumulate();        /* 每轮 SCAN_DONE 先把结果并进应用层累积（SDK 缓存会被下一轮清/15s 过期） */
                 axk_wifi_scan_target_advance();   /* 定向队列未完成就继续下一个 SSID；全量扫描立即就绪 */
             }
             break;
@@ -1070,6 +1115,7 @@ int32_t axk_wifi_scan_start(void)
         return 0;       /* 已在扫描，等 SCAN_DONE */
     }
     s_axk_wifi_scan_target_count = 0U;
+    s_axk_wifi_scan_accum_n = 0U;
     memset(&scan, 0, sizeof(scan));   /* 全信道 active scan */
     scan.probe_cnt = 1U;
     scan.duration = 45U;              /* 45 TU≈46ms/信道：约 1.2s 扫完（默认 110ms → ~4.5s），缩短切信道对 AP 的干扰 */
@@ -1109,6 +1155,7 @@ int32_t axk_wifi_scan_start_targets(void)
     }
     s_axk_wifi_scan_target_count = (uint8_t)i;
     s_axk_wifi_scan_target_idx = 0U;
+    s_axk_wifi_scan_accum_n = 0U;
     s_axk_wifi_scan_state = 1U;
     if (axk_wifi_scan_target_call(0U) != 0) {
         s_axk_wifi_scan_target_count = 0U;
@@ -1227,6 +1274,34 @@ uint32_t axk_wifi_scan_results(axk_wifi_scan_ap_t *out, uint32_t max)
         (void)xSemaphoreGive(s_axk_wifi_scan_lock);
     }
     return cnt;
+}
+
+/**
+ * @brief 取本次扫描会话的应用层累积结果（按 RSSI 降序，同 SSID 去重）
+ *
+ * @note 不依赖 SDK scanlist 的 15s TTL；定向逐 SSID 扫描时每轮的结果都在这里累积。
+ */
+uint32_t axk_wifi_scan_results_cached(axk_wifi_scan_ap_t *out, uint32_t max)
+{
+    uint32_t n, i, j;
+
+    if ((out == NULL) || (max == 0U)) return 0U;
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
+    }
+    n = s_axk_wifi_scan_accum_n;
+    if (n > max) n = max;
+    if (n > 0U) memcpy(out, s_axk_wifi_scan_accum, n * sizeof(out[0]));
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
+    }
+    for (i = 1U; i < n; i++) {
+        axk_wifi_scan_ap_t t = out[i];
+        j = i;
+        while ((j > 0U) && (out[j - 1U].rssi < t.rssi)) { out[j] = out[j - 1U]; j--; }
+        out[j] = t;
+    }
+    return n;
 }
 
 /**
@@ -1502,6 +1577,10 @@ void axk_wifi_set_enabled(bool on)
     }
     s_axk_wifi_enabled = on;
     if (on) {
+        /* 上次配网失败停在 FAIL 时 wifi 任务在 while(FAIL) 里等新提交；开关 WiFi 也要能把它放出来重试 */
+        if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
+            s_axk_wifi_prov_state = AXK_WIFI_PROV_IDLE;
+        }
         axk_wifi_reconnect();
     } else {
         if (s_axk_wifi_ip || s_axk_wifi_connecting) {
@@ -1533,6 +1612,9 @@ void axk_wifi_reconnect(void)
     s_axk_wifi_ip = false;
     s_axk_wifi_ps = false;
     s_axk_wifi_ps_wanted = false;
+    if (s_axk_wifi_enabled && (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL)) {
+        s_axk_wifi_prov_state = AXK_WIFI_PROV_IDLE;   /* 显式重连请求：解除配网 FAIL 等待态 */
+    }
     AXK_LOGI("[wifi] reconnect requested (listen=%u)", (unsigned)s_axk_wifi_listen);
 }
 

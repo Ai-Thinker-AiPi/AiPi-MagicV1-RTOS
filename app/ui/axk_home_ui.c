@@ -4636,6 +4636,30 @@ static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
 static uint8_t s_wlan_refreshing;       /* WLAN 扫描刷新中：显示下拉刷新指示并对列表下移 40px */
+#define AXK_WLAN_REFRESH_TIMEOUT_MS 15000U
+static uint32_t s_wlan_refresh_t0;      /* 刷新开始时刻（超时兜底，避免扫描丢事件永远挂刷新态） */
+static uint8_t s_wlan_pull_sliding;
+static int32_t s_wlan_pull_y0;
+static uint8_t s_wlan_pull_armed;         /* 已到列表顶部后才开始计位移（中部滚回顶不触发刷新） */
+static uint32_t s_wlan_state_sig;        /* 上次建页时的连接/凭据签名（变了→重建） */
+
+/** @brief WLAN 页关心的状态签名：enabled / connected / 历史条数 / 各条 last_seq */
+static uint32_t axk_set_wlan_state_sig(void)
+{
+    axk_wifi_cred_entry_t e;
+    uint32_t h = 2166136261U, n = axk_wifi_cred_count(), i;
+    bool conn = false;
+
+    axk_wifi_get_status(&conn, NULL, NULL);
+    h = (h ^ (axk_wifi_is_enabled() ? 1U : 2U)) * 16777619U;
+    h = (h ^ (conn ? 3U : 5U)) * 16777619U;
+    h = (h ^ n) * 16777619U;
+    for (i = 0U; i < n; i++) {
+        if (axk_wifi_cred_get(i, &e)) h = (h ^ e.last_seq) * 16777619U;
+    }
+    return h;
+}
+static void axk_home_cc_press_cb(lv_event_t *e);   /* 前向声明：WLAN scroll 也要挂 INDEV_RESET 兜底 */
 static lv_obj_t *s_wlan_scroll;        /* 当前 WLAN 列表滚动容器（下滑刷新用） */
 /* 折叠动画：主页整页静态快照（PSRAM 静态缓冲，不占 LVGL 堆），动画时隐藏主页控件树只画快照。 */
 static uint8_t s_set_close_snap_active;
@@ -4911,10 +4935,18 @@ static void axk_set_page_main_create(lv_obj_t *pg)
                 char ssid[33];
                 const char *txt = "--";
 
-                if ((axk_wifi_current_ssid_get(ssid, sizeof(ssid)) == 0) && (ssid[0] != '\0')) {
-                    txt = ssid;
+                {
+                    bool conn = false;
+
+                    axk_wifi_get_status(&conn, NULL, NULL);
+                    if (conn && axk_wifi_is_enabled() &&
+                        (axk_wifi_current_ssid_get(ssid, sizeof(ssid)) == 0) && (ssid[0] != '\0')) {
+                        txt = ssid;
+                    }
                 }
                 s_set_wlan_val = axk_home_label(it, txt, AXK_SET_COL_DIM, &axk_set_font_body15, 0, 0);
+                lv_obj_set_width(s_set_wlan_val, 220);
+                lv_label_set_long_mode(s_set_wlan_val, LV_LABEL_LONG_DOT);
                 lv_obj_align(s_set_wlan_val, LV_ALIGN_RIGHT_MID, -40, 0);
             } else if (i == 3) {
                 s_set_sleep_val = axk_home_label(it, s_set_sleep_txt[s_sl_sel], AXK_SET_COL_DIM,
@@ -6047,6 +6079,9 @@ static void axk_set_page_ptrs_reset(uint8_t p)
     } else if (p == AXK_SET_P_WLAN) {
         s_wlan_refreshing = 0U;
         s_wlan_scroll = NULL;
+        s_wlan_pull_sliding = 0U;
+        s_wlan_pull_armed = 0U;
+        s_wlan_pull_y0 = 0;
     } else if (p == AXK_SET_P_FACTORY) {
         if (s_fr_hold_timer != NULL) {
             lv_timer_delete(s_fr_hold_timer);
@@ -6301,18 +6336,31 @@ static void axk_set_wlan_lock(lv_obj_t *row, int32_t x, int32_t cy, uint8_t on)
     (void)axk_home_box(row, x + 2, cy, 8, 9, 4, 0, LV_OPA_TRANSP, col, LV_OPA_COVER, 2);
 }
 
+/** @brief 行事件参数：按 SSID 重新查找凭据（不要把建页时的 LRU 下标带进回调——成功连接后 seq 重排会点 A 连 B） */
+static char s_wlan_row_ssid[AXK_WIFI_CRED_MAX_HISTORY][33];
+
 static void axk_set_wlan_row_cb(lv_event_t *e)
 {
-    uintptr_t idx = (uintptr_t)lv_event_get_user_data(e);
+    const char *click_ssid = (const char *)lv_event_get_user_data(e);
     axk_wifi_cred_entry_t it;
+    uint32_t n, i;
+    bool found = false;
 
-    if (!axk_home_click_is_tap(e) || !axk_wifi_cred_get((uint32_t)idx, &it)) return;
+    if ((click_ssid == NULL) || !axk_home_click_is_tap(e)) return;
+    n = axk_wifi_cred_count();
+    for (i = 0U; i < n; i++) {
+        if (axk_wifi_cred_get(i, &it) && (strcmp(it.ssid, click_ssid) == 0)) { found = true; break; }
+    }
+    if (!found) {
+        AXK_LOGW("[ui] wlan history connect: ssid \"%s\" no longer in saved list", click_ssid);
+        return;
+    }
     AXK_LOGI("[ui] wlan history connect ssid=\"%s\"", it.ssid);
     (void)axk_wifi_prov_connect(it.ssid, it.key, 0U);
 }
 
 static void axk_set_wlan_row(lv_obj_t *card, int32_t y, const char *name, uint8_t bars,
-                             uint8_t locked, uint8_t off, uint8_t divider, int32_t cred_idx)
+                             uint8_t locked, uint8_t off, uint8_t divider, const char *cred_ssid)
 {
     lv_obj_t *row = axk_home_box(card, 0, y, 428, 54, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     lv_obj_t *nm = axk_home_label(row, name, off ? 0x5C6470U : AXK_SET_COL_TEXT, &axk_set_font_item19, 33, 0);
@@ -6323,14 +6371,18 @@ static void axk_set_wlan_row(lv_obj_t *card, int32_t y, const char *name, uint8_
     if (off != 0U) {
         lv_obj_t *ot = axk_home_label(row, "未检测到", 0x5C6470U, &axk_set_font_small13, 0, 0);
         lv_obj_align(ot, LV_ALIGN_RIGHT_MID, -57, 0);
-    } else if (divider != 0U) {
+    }
+    if (divider != 0U) {
         (void)axk_home_box(row, 14, 53, 400, 1, 0, 0x151B22U, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
     }
-    axk_set_wlan_signal(row, 368, 19, bars);
+    if (off == 0U) {
+        /* 「未检测到」行不画信号条：旧代码 4 根灰条从 x=368 起与文案(右缘 371)重叠 4px */
+        axk_set_wlan_signal(row, 368, 19, bars);
+    }
     if (locked != 0U) axk_set_wlan_lock(row, 400, 19, (off != 0U) ? 0U : 1U);
-    if ((off == 0U) && (cred_idx >= 0)) {
+    if ((off == 0U) && (cred_ssid != NULL)) {
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(row, axk_set_wlan_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)cred_idx);
+        lv_obj_add_event_cb(row, axk_set_wlan_row_cb, LV_EVENT_CLICKED, (void *)cred_ssid);
     }
 }
 
@@ -6352,8 +6404,6 @@ static void axk_set_wlan_sw_cb(lv_event_t *e)
     axk_set_wlan_reload();
 }
 
-static uint8_t s_wlan_pull_sliding;
-static int32_t s_wlan_pull_y0;
 
 /** @brief 按下拉松手/触发后绘制刷新指示（HTML: .wl-pull top58 高42；spinner18 + 文字14px #8A929E） */
 static void axk_set_wlan_show_refresh(lv_obj_t *scroll)
@@ -6364,6 +6414,7 @@ static void axk_set_wlan_show_refresh(lv_obj_t *scroll)
 
     if (s_wlan_refreshing != 0U) return;
     s_wlan_refreshing = 1U;
+    s_wlan_refresh_t0 = axk_board_time_ms();
     page = lv_obj_get_parent(scroll);
     bar = axk_home_box(page, 0, 58, 460, 42, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
@@ -6384,53 +6435,6 @@ static void axk_set_wlan_show_refresh(lv_obj_t *scroll)
     lv_obj_set_height(scroll, 316);
 }
 
-/** @brief WLAN 列表下滑刷新：只在列表位于顶部时触发扫描（支持从行上起手） */
-static void axk_set_wlan_pull_cb(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_obj_t *scroll = (lv_obj_t *)lv_event_get_user_data(e);
-
-    if (code == LV_EVENT_PRESSED) {
-        lv_indev_t *indev = lv_indev_active();
-        lv_point_t p;
-
-        s_wlan_pull_sliding = 0U;
-        if ((indev != NULL) && (lv_obj_get_scroll_top(scroll) <= 0)) {
-            lv_indev_get_point(indev, &p);
-            s_wlan_pull_y0 = p.y;
-            s_wlan_pull_sliding = 1U;
-        }
-    } else if (code == LV_EVENT_PRESSING) {
-        lv_indev_t *indev = lv_indev_active();
-        lv_point_t p;
-
-        if ((s_wlan_pull_sliding != 0U) && (indev != NULL)) {
-            lv_indev_get_point(indev, &p);
-            if (p.y - s_wlan_pull_y0 >= 48) {
-                s_wlan_pull_sliding = 0U;
-                if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start_targets() == 0)) {
-                    lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
-                    AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
-                    axk_set_wlan_show_refresh(scroll);
-                }
-            }
-        }
-    } else if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
-        if ((s_wlan_pull_sliding != 0U) && (code == LV_EVENT_RELEASED)) {
-            lv_indev_t *indev = lv_indev_active();
-            lv_point_t p;
-
-            if ((indev != NULL) && (lv_indev_get_point(indev, &p), (p.y - s_wlan_pull_y0 >= 48)) &&
-                (s_wlan_refreshing == 0U) && (axk_wifi_scan_start_targets() == 0)) {
-                lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
-                AXK_LOGI("[ui] wlan slide-down refresh (release) -> scan start, show indicator");
-                axk_set_wlan_show_refresh(scroll);
-            }
-        }
-        s_wlan_pull_sliding = 0U;
-    }
-}
-
 static uint8_t axk_set_wlan_bars(int8_t rssi)
 {
     return (rssi >= -55) ? 4U : ((rssi >= -67) ? 3U : ((rssi >= -75) ? 2U : 1U));
@@ -6439,22 +6443,38 @@ static uint8_t axk_set_wlan_bars(int8_t rssi)
 static void axk_set_page_wlan_create(lv_obj_t *pg)
 {
     axk_wifi_cred_entry_t hist[AXK_WIFI_CRED_MAX_HISTORY];
-    axk_wifi_cred_entry_t ent;
-    axk_wifi_scan_ap_t aps[32];
+    axk_wifi_scan_ap_t aps[64];
     uint8_t bars[AXK_WIFI_CRED_MAX_HISTORY];
     uint8_t locked[AXK_WIFI_CRED_MAX_HISTORY];
     uint8_t inr[AXK_WIFI_CRED_MAX_HISTORY];
     uint32_t n = axk_wifi_cred_count(), sn, i, j, nin = 0U, nout = 0U;
     char cur[33] = "";
     lv_obj_t *scroll, *card, *sw, *knob, *row, *lbl;
-    int32_t y = 0, idx;
-    uint8_t has_cur = (axk_wifi_current_ssid_get(cur, sizeof(cur)) == 0 && cur[0] != '\0') ? 1U : 0U;
+    int32_t y = 0;
+    uint8_t has_cur = 0U;
+    uint8_t wifi_enabled = axk_wifi_is_enabled() ? 1U : 0U;
+    bool wifi_connected = false;
+    int wifi_rssi = 0;
+    uint8_t cur_locked = 0U;
 
     if (n > AXK_WIFI_CRED_MAX_HISTORY) n = AXK_WIFI_CRED_MAX_HISTORY;
     for (i = 0U; i < n; i++) {
         if (!axk_wifi_cred_get(i, &hist[i])) { n = i; break; }
     }
-    sn = axk_wifi_scan_results(aps, 32U);
+    /* 当前行只认真实在线：axk_wifi_current_ssid_get() 离线会回退 Flash 最近成功 SSID，不能当已连接 */
+    if (wifi_enabled != 0U) {
+        axk_wifi_get_status(&wifi_connected, &wifi_rssi, NULL);
+        if (wifi_connected && (axk_wifi_current_ssid_get(cur, sizeof(cur)) == 0) && (cur[0] != '\0')) {
+            has_cur = 1U;
+            for (i = 0U; i < n; i++) {
+                if (strcmp(hist[i].ssid, cur) == 0) { cur_locked = (hist[i].key[0] != '\0') ? 1U : 0U; break; }
+            }
+        }
+    }
+    for (i = 0U; i < n; i++) {
+        (void)snprintf(s_wlan_row_ssid[i], sizeof(s_wlan_row_ssid[i]), "%s", hist[i].ssid);
+    }
+    sn = axk_wifi_scan_results_cached(aps, (uint32_t)(sizeof(aps) / sizeof(aps[0])));
     for (i = 0U; i < n; i++) {
         inr[i] = 0U; bars[i] = 0U; locked[i] = (hist[i].key[0] != '\0') ? 1U : 0U;
         if (has_cur && strcmp(hist[i].ssid, cur) == 0) { inr[i] = 2U; continue; }
@@ -6473,12 +6493,14 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
     lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_OFF);
     s_wlan_scroll = scroll;   /* 下滑刷新由 screen 级统一触摸状态机处理，见 axk_home_cc_press_cb */
+    lv_obj_add_event_cb(scroll, axk_home_cc_press_cb, LV_EVENT_INDEV_RESET, NULL);
 
     card = axk_home_box(scroll, 16, 0, 428, has_cur ? 112 : 60, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
     lbl = axk_home_label(card, "无线局域网", AXK_SET_COL_TEXT, &axk_set_font_item19, 14, 0);
-    lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 14, -27);
+    lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 14, has_cur ? -27 : 0);
     {
-        uint8_t on = axk_wifi_is_enabled() ? 1U : 0U;
+        uint8_t on = wifi_enabled;
+
         sw = axk_home_box(card, 428 - 14 - 60, 12, 60, 34, LV_RADIUS_CIRCLE,
                           on ? 0x34C759U : 0x2A313AU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         knob = axk_home_box(sw, on ? 29 : 3, 3, 28, 28, LV_RADIUS_CIRCLE, on ? 0xFFFFFFU : 0x9AA2AEU, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -6500,30 +6522,32 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
         }
         lbl = axk_home_label(row, cur, AXK_SET_COL_TEXT, &axk_set_font_item19, 47, 0);
         lv_obj_set_width(lbl, 238); lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT); lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 47, 0);
-        axk_set_wlan_signal(row, 368, 19, 4U); axk_set_wlan_lock(row, 400, 19, 1U);
+        axk_set_wlan_signal(row, 368, 19, axk_set_wlan_bars((int8_t)wifi_rssi));
+        if (cur_locked != 0U) axk_set_wlan_lock(row, 400, 19, 1U);
     }
     y = (has_cur ? 112 : 60) + 12;
 
-    if (axk_wifi_is_enabled()) {
+    if (wifi_enabled != 0U) {
         int32_t in_card_y = 0, out_card_y = 0;
         if (nin > 0U) {
             lbl = axk_home_label(scroll, "在范围内", 0x8A929EU, &axk_set_font_body15, 22, y); (void)lbl; y += 24;
             in_card_y = y; card = axk_home_box(scroll, 16, y, 428, (int32_t)nin * 54, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
             uint32_t k = 0U;
-            for (i = 0U; i < n; i++) if (inr[i] == 1U) { axk_set_wlan_row(card, (int32_t)k * 54, hist[i].ssid, bars[i], locked[i], 0U, (k + 1U < nin) ? 1U : 0U, (int32_t)i); k++; }
+            for (i = 0U; i < n; i++) if (inr[i] == 1U) { axk_set_wlan_row(card, (int32_t)k * 54, hist[i].ssid, bars[i], locked[i], 0U, (k + 1U < nin) ? 1U : 0U, s_wlan_row_ssid[i]); k++; }
             y += (int32_t)nin * 54 + 8; (void)in_card_y;
         }
         if (nout > 0U) {
             lbl = axk_home_label(scroll, "不在范围内", 0x8A929EU, &axk_set_font_body15, 22, y); (void)lbl; y += 24;
             out_card_y = y; card = axk_home_box(scroll, 16, y, 428, (int32_t)nout * 54, 20, 0x0A0D11U, LV_OPA_COVER, 0x1B222CU, LV_OPA_COVER, 1);
             uint32_t k = 0U;
-            for (i = 0U; i < n; i++) if (inr[i] == 0U) { axk_set_wlan_row(card, (int32_t)k * 54, hist[i].ssid, 0U, locked[i], 1U, (k + 1U < nout) ? 1U : 0U, -1); k++; }
+            for (i = 0U; i < n; i++) if (inr[i] == 0U) { axk_set_wlan_row(card, (int32_t)k * 54, hist[i].ssid, 0U, locked[i], 1U, (k + 1U < nout) ? 1U : 0U, NULL); k++; }
             y += (int32_t)nout * 54; (void)out_card_y;
         }
         if (n == 0U) { lbl = axk_home_label(scroll, "暂无历史记录", AXK_SET_COL_DIM, &axk_set_font_body15, 32, y); (void)lbl; }
     } else {
         lbl = axk_home_label(scroll, "无线局域网已关闭", AXK_SET_COL_DIM, &axk_set_font_body15, 32, y); (void)lbl;
     }
+    s_wlan_state_sig = axk_set_wlan_state_sig();
     axk_set_edge(pg);
 }
 
@@ -6565,6 +6589,22 @@ static void axk_set_page_ensure(uint8_t p)
     lv_obj_move_foreground(pg);
 }
 
+/** @brief ST1「无线局域网」右侧值：只显示真实在线连接，离线/关闭显示 -- */
+static void axk_set_main_wlan_ssid_refresh(void)
+{
+    char ssid[33];
+    const char *txt = "--";
+    bool conn = false;
+
+    if (s_set_wlan_val == NULL) return;
+    axk_wifi_get_status(&conn, NULL, NULL);
+    if (conn && axk_wifi_is_enabled() &&
+        (axk_wifi_current_ssid_get(ssid, sizeof(ssid)) == 0) && (ssid[0] != '\0')) {
+        txt = ssid;
+    }
+    axk_home_label_set_if_changed(s_set_wlan_val, txt);
+}
+
 /**
  * @brief 切到设置子页 p：按需懒建页面、释放旧页并做进场动画
  */
@@ -6590,6 +6630,10 @@ static void axk_set_show_page(uint8_t p)
         s_set_pg_pending_release &= (uint8_t)~(1U << p);   /* 目标页不能还留在 pending 里 */
         axk_set_page_ensure(p);
     }
+    /* 目标页可能还带着上次切走时的 HIDDEN（pending 位被清掉就不再有 flush 来删它）——必须显式恢复可见 */
+    if (s_set_pg[p] != NULL) {
+        lv_obj_remove_flag(s_set_pg[p], LV_OBJ_FLAG_HIDDEN);
+    }
     s_set_cur = p;
     if (p == AXK_SET_P_INFO) {
         axk_set_info_refresh();
@@ -6609,15 +6653,12 @@ static void axk_set_show_page(uint8_t p)
         if (s_set_about_val != NULL) {
             lv_label_set_text(s_set_about_val, axk_ui_fw_ver());
         }
-        if (s_set_wlan_val != NULL) {
-            char ssid[33];
-            const char *txt = "--";
-
-            if ((axk_wifi_current_ssid_get(ssid, sizeof(ssid)) == 0) && (ssid[0] != '\0')) {
-                txt = ssid;
-            }
-            lv_label_set_text(s_set_wlan_val, txt);
-        }
+        axk_set_main_wlan_ssid_refresh();
+    }
+    /* 进 WLAN 页自动做一次历史 SSID 定向扫描（此前只有下拉才扫，SDK scanlist 15s 过期后全是"不在范围"） */
+    if ((p == AXK_SET_P_WLAN) && (s_set_open != 0U) &&
+        (axk_wifi_scan_start_targets() == 0) && (s_wlan_scroll != NULL)) {
+        axk_set_wlan_show_refresh(s_wlan_scroll);
     }
     if (s_set_open != 0U) {
         AXK_LOGI("[ui] set page -> %s", s_set_page_names[p]);
@@ -6710,10 +6751,21 @@ static void axk_set_info_timer_cb(lv_timer_t *t)
     (void)t;
     if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_INFO)) {
         axk_set_info_refresh();
-    } else if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_WLAN) &&
-               axk_wifi_scan_ready()) {
-        axk_wifi_scan_ack();
-        axk_set_wlan_reload();
+    } else if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_MAIN)) {
+        axk_set_main_wlan_ssid_refresh();
+    } else if ((s_set_open != 0U) && (s_set_animating == 0U) && (s_set_cur == AXK_SET_P_WLAN)) {
+        if (axk_wifi_scan_ready()) {
+            axk_wifi_scan_ack();
+            axk_set_wlan_reload();
+        } else if ((s_wlan_refreshing != 0U) &&
+                   ((uint32_t)(axk_board_time_ms() - s_wlan_refresh_t0) > AXK_WLAN_REFRESH_TIMEOUT_MS)) {
+            /* 扫描事件丢失/被门户 ack 掉：强制复原，避免「正在刷新」常驻、下拉永久失效 */
+            s_wlan_refreshing = 0U;
+            axk_wifi_scan_reset();
+            axk_set_wlan_reload();
+        } else if ((s_wlan_refreshing == 0U) && (axk_set_wlan_state_sig() != s_wlan_state_sig)) {
+            axk_set_wlan_reload();   /* 连接成功/断开/凭据重排后重建页面 */
+        }
     }
 }
 
@@ -8172,6 +8224,8 @@ static void axk_home_cc_press_cb(lv_event_t *e)
     /* LVGL 删除当前触摸目标时只发 INDEV_RESET（不发 RELEASED/PRESS_LOST）；若忽略它会留下
      * 半展开的 CC 跟手状态。先按 PRESS_LOST 同样的方式取消，覆盖后台重建/切页等异常删除。 */
     if (code == LV_EVENT_INDEV_RESET) {
+        s_wlan_pull_sliding = 0U;
+        s_wlan_pull_armed = 0U;
         axk_home_cc_lost();
         return;
     }
@@ -8184,24 +8238,36 @@ static void axk_home_cc_press_cb(lv_event_t *e)
         if ((s_set_open != 0U) && (s_set_cur == AXK_SET_P_WLAN) && (s_upd_active == 0U)) {
             s_wlan_pull_sliding = 1U;   /* 任意位置起手，包括列表中部 */
             s_wlan_pull_y0 = p.y;
+            /* 只有起手就在顶部才立即 armed；在列表中部起手要等滚回顶部后再从那一刻计位移 */
+            s_wlan_pull_armed = ((s_wlan_scroll != NULL) && (lv_obj_get_scroll_top(s_wlan_scroll) <= 0)) ? 1U : 0U;
         }
         axk_home_cc_pressed(p);
     } else if (code == LV_EVENT_PRESSING) {
-        if ((s_wlan_pull_sliding != 0U) && (s_wlan_scroll != NULL) &&
-            (lv_obj_get_scroll_top(s_wlan_scroll) <= 0) && (p.y - s_wlan_pull_y0 >= 48)) {
-            s_wlan_pull_sliding = 0U;
-            if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start_targets() == 0)) {
-                lv_obj_scroll_to_y(s_wlan_scroll, 0, LV_ANIM_OFF);
-                AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
-                axk_set_wlan_show_refresh(s_wlan_scroll);
+        if ((s_wlan_pull_sliding != 0U) && (s_wlan_scroll != NULL)) {
+            if (s_wlan_pull_armed == 0U) {
+                if (lv_obj_get_scroll_top(s_wlan_scroll) <= 0) {   /* 滚到顶部：从这里重新计 48px */
+                    s_wlan_pull_armed = 1U;
+                    s_wlan_pull_y0 = p.y;
+                }
+            } else if (p.y - s_wlan_pull_y0 >= 48) {
+                s_wlan_pull_sliding = 0U;
+                s_wlan_pull_armed = 0U;
+                if ((s_wlan_refreshing == 0U) && (axk_wifi_is_enabled() != 0) &&
+                    (axk_wifi_scan_start_targets() == 0)) {
+                    lv_obj_scroll_to_y(s_wlan_scroll, 0, LV_ANIM_OFF);
+                    AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
+                    axk_set_wlan_show_refresh(s_wlan_scroll);
+                }
             }
         }
         axk_home_cc_pressing(p);
     } else if (code == LV_EVENT_RELEASED) {
         s_wlan_pull_sliding = 0U;
+        s_wlan_pull_armed = 0U;
         axk_home_cc_released();
     } else if (code == LV_EVENT_PRESS_LOST) {
         s_wlan_pull_sliding = 0U;
+        s_wlan_pull_armed = 0U;
         axk_home_cc_lost();
     }
 }
@@ -8661,6 +8727,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(s, axk_home_cc_press_cb, LV_EVENT_INDEV_RESET, NULL);
     s_refresh_timer = lv_timer_create(axk_home_refresh_cb, 1000U, NULL);
     s_wfg_poll_timer = lv_timer_create(axk_home_wfg_poll_cb, 100U, NULL);
     if (s_ota_watch_timer != NULL) {
