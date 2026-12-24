@@ -709,7 +709,6 @@ static void gc_detail_reset_widgets(void)
     s_gc_detail_value_lbl = NULL;
     s_gc_detail_age_lbl = NULL;
     s_gc_detail_current_lbl = NULL;
-    s_gc_detail_sig_valid = 0U;
 }
 
 /**
@@ -721,6 +720,7 @@ static void gc_detail_close(void)
         lv_obj_delete(s_gc_detail);
         s_gc_detail = NULL;
         gc_detail_reset_widgets();
+        s_gc_detail_sig_valid = 0U;
     }
     if (s_gc_detail_ch != GC_NO_DETAIL) {
         AXK_LOGI("[ui] gcard detail CH%u closed", (unsigned)(s_gc_detail_ch + 1U));
@@ -1389,6 +1389,7 @@ static void gc_detail_open(uint8_t ch)
     s_gc_detail = mask;
     s_gc_detail_ch = ch;
     gc_detail_reset_widgets();
+    s_gc_detail_sig_valid = 0U;
     lv_obj_move_foreground(mask);
     gc_detail_render();
     axk_ch_ddcp_request_poll_all_ch(ch);
