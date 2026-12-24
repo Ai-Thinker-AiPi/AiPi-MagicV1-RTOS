@@ -2800,6 +2800,12 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 
 static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
+static uint8_t s_cc_snap_ready;
+static lv_timer_t *s_cc_prep_timer;
+static lv_obj_t *s_cc_snap_home_img, *s_cc_snap_move_img;
+static lv_anim_completed_cb_t s_cc_snap_orig_done;
+static void axk_home_cc_snap_schedule(void);
+static void axk_home_cc_snap_cancel(void);
 static uint8_t s_cc_closing;       /* 1 = 上滑折叠动画进行中 */
 static uint8_t s_cc_drag;          /* 1 = 主页任意位置下拉跟手候选/进行中 */
 static uint8_t s_cc_drag_up;       /* 1 = 已展开时上滑跟手 */
@@ -2898,6 +2904,17 @@ static volatile bool s_rgb_led_stop_req; /* 1 = 请 worker 退出（等它从 DM
 static volatile bool s_rgb_led_exited;   /* worker 已退出（置位后它自己 vTaskDelete(NULL)） */
 static SemaphoreHandle_t s_rgb_led_exit_sem; /* worker 退出时 give；停方阻塞 take（取代 vTaskDelay(1) 忙等） */
 static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控件与切页手势） */
+/* 共享静态快照池：设置 / RGB / 控制中心折叠时复用（同一时刻只有一个前景页）。 */
+static lv_draw_buf_t s_set_home_snap_buf;
+static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
+static lv_draw_buf_t s_set_move_snap_buf;
+static uint8_t s_set_move_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
+static uint8_t s_rgb_snap_ready;
+static lv_timer_t *s_rgb_prep_timer;
+static lv_obj_t *s_rgb_snap_home_img, *s_rgb_snap_move_img;
+static lv_anim_completed_cb_t s_rgb_snap_orig_done;
+static void axk_home_rgb_snap_schedule(void);
+static void axk_home_rgb_snap_cancel(void);
 static uint32_t s_rgb_ui_color = 0xFFFFFFFFU;   /* 上次已同步到 UI 的脏值缓存 */
 static uint16_t s_rgb_ui_hue = 0xFFFFU;
 static uint8_t s_rgb_ui_sat = 0xFFU;
@@ -3644,6 +3661,7 @@ static void axk_home_rgb_ticks_refresh(uint8_t ch_color)
  */
 static void axk_home_rgb_update_ui(void)
 {
+    axk_home_rgb_snap_schedule();
     char buf[16];
     lv_point_t sv, sp;
     uint32_t sel, i;
@@ -4169,6 +4187,81 @@ static void axk_home_rgb_x_exec(void *var, int32_t v)
     }
 }
 
+/** @brief RGB 页静止 200ms 后预拍主页+Rgb页快照，折叠时直接用快照平移 */
+static void axk_home_rgb_snap_prepare(void)
+{
+    lv_obj_t *parent;
+    uint8_t move_ok, home_ok;
+
+    if ((s_rgb == NULL) || (s_rgb_snap_ready != 0U) || (s_rgb_open == 0U) || (s_rgb_animating != 0U)) return;
+    parent = lv_obj_get_parent(s_rgb);
+    if (s_rgb_cover != NULL) axk_home_rgb_cover_hide();
+    lv_obj_set_style_radius(s_rgb, 0, 0);
+    move_ok = (lv_draw_buf_init(&s_set_move_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
+                                s_set_move_snap_mem, (uint32_t)sizeof(s_set_move_snap_mem)) == LV_RESULT_OK) &&
+              (lv_snapshot_take_to_draw_buf(s_rgb, LV_COLOR_FORMAT_RGB565, &s_set_move_snap_buf) == LV_RESULT_OK);
+    lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+    home_ok = (lv_draw_buf_init(&s_set_home_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
+                                s_set_home_snap_mem, (uint32_t)sizeof(s_set_home_snap_mem)) == LV_RESULT_OK) &&
+              (lv_snapshot_take_to_draw_buf(parent, LV_COLOR_FORMAT_RGB565, &s_set_home_snap_buf) == LV_RESULT_OK);
+    lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_radius(s_rgb, 13, 0);
+    axk_home_rgb_cover_show();
+    s_rgb_snap_ready = (move_ok && home_ok) ? 1U : 0U;
+    AXK_LOGI("[ui] rgb snapshots prepared=%u (move=%u home=%u)", (unsigned)s_rgb_snap_ready,
+             (unsigned)move_ok, (unsigned)home_ok);
+}
+
+static void axk_home_rgb_prep_timer_cb(lv_timer_t *t)
+{
+    s_rgb_prep_timer = NULL;
+    lv_timer_delete(t);
+    if ((s_rgb != NULL) && (s_rgb_open != 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U)) {
+        axk_home_rgb_snap_prepare();
+    }
+}
+
+static void axk_home_rgb_snap_cancel(void)
+{
+    s_rgb_snap_ready = 0U;
+    if (s_rgb_prep_timer != NULL) {
+        lv_timer_delete(s_rgb_prep_timer);
+        s_rgb_prep_timer = NULL;
+    }
+}
+
+/** @brief 内容变了：丢弃过期快照，等 200ms 无新变化再重拍 */
+static void axk_home_rgb_snap_schedule(void)
+{
+    if ((s_rgb == NULL) || (s_rgb_open == 0U) || (s_rgb_animating != 0U)) return;
+    s_rgb_snap_ready = 0U;
+    if (s_rgb_prep_timer != NULL) return;
+    s_rgb_prep_timer = lv_timer_create(axk_home_rgb_prep_timer_cb, 200U, NULL);
+}
+
+/** @brief RGB 快照平移动画完成：删图/恢复被隐藏主页对象/隐藏 RGB 页，再跑原 close_done */
+static void axk_home_rgb_snap_done_cb(lv_anim_t *a)
+{
+    lv_anim_completed_cb_t done = s_rgb_snap_orig_done;
+    lv_obj_t *parent = (s_rgb != NULL) ? lv_obj_get_parent(s_rgb) : NULL;
+
+    if (s_rgb_snap_move_img != NULL) { lv_obj_delete(s_rgb_snap_move_img); s_rgb_snap_move_img = NULL; }
+    if (s_rgb_snap_home_img != NULL) { lv_obj_delete(s_rgb_snap_home_img); s_rgb_snap_home_img = NULL; }
+    if (parent != NULL) {
+        uint32_t n = lv_obj_get_child_count(parent), i;
+        for (i = 0U; i < n; i++) {
+            lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+            if ((ch != NULL) && lv_obj_has_flag(ch, LV_OBJ_FLAG_USER_1)) {
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_USER_1);
+            }
+        }
+    }
+    s_rgb_snap_orig_done = NULL;
+    s_rgb_snap_ready = 0U;
+    if (done != NULL) done(a);
+}
+
 /** @brief 关闭动画完成：隐藏页面、复位 x=-460、清 closing/animating */
 static void axk_home_rgb_close_done(lv_anim_t *a)
 {
@@ -4180,6 +4273,7 @@ static void axk_home_rgb_close_done(lv_anim_t *a)
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
     s_rgb_closing = 0U;
     s_rgb_animating = 0U;
+    axk_home_rgb_snap_cancel();
     axk_home_rgb_cover_hide();
     axk_home_rgb_led_stop();           /* 离开 RGB 页 → 删掉 WS2812 worker */
     axk_home_rgb_release();            /* 关闭动画完成 → 释放整页对象（懒建：下次横滑再建） */
@@ -4196,6 +4290,7 @@ static void axk_home_rgb_open_done(lv_anim_t *a)
         lv_obj_invalidate(s_rgb);
     }
     s_rgb_animating = 0U;
+    axk_home_rgb_snap_schedule();
 }
 
 /** @brief 给 s_rgb 起一段 x 平移动画（350ms ease-in-out）
@@ -4209,6 +4304,48 @@ static void axk_home_rgb_anim_x(int32_t to, lv_anim_completed_cb_t done)
     int32_t from = lv_obj_get_x(s_rgb);
     int32_t vx = axk_gest_vel_axis(0U);
     uint32_t dur = axk_gest_anim_ms(to - from, vx);
+
+    if ((s_rgb_snap_ready != 0U) && (s_rgb_snap_home_img == NULL)) {
+        lv_obj_t *parent = lv_obj_get_parent(s_rgb);
+        uint32_t n = lv_obj_get_child_count(parent), i;
+        lv_obj_t *home_img = lv_image_create(parent);
+        lv_obj_t *move_img = (home_img != NULL) ? lv_image_create(parent) : NULL;
+
+        if ((home_img != NULL) && (move_img != NULL)) {
+            lv_image_set_src(home_img, &s_set_home_snap_buf);
+            lv_obj_set_pos(home_img, 0, 0);
+            lv_obj_move_to_index(home_img, 0);
+            lv_image_set_src(move_img, &s_set_move_snap_buf);
+            lv_obj_set_pos(move_img, from, 0);
+            lv_obj_move_foreground(move_img);
+            for (i = 0U; i < n; i++) {
+                lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+                if ((ch != NULL) && (ch != s_rgb) && (ch != home_img) && (ch != move_img) &&
+                    !lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) {
+                    lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_add_flag(ch, LV_OBJ_FLAG_USER_1);
+                }
+            }
+            lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+            s_rgb_snap_home_img = home_img;
+            s_rgb_snap_move_img = move_img;
+            s_rgb_snap_orig_done = done;
+            s_rgb_snap_ready = 0U;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, move_img);
+            lv_anim_set_values(&a, from, to);
+            lv_anim_set_time(&a, dur);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+            lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
+            lv_anim_set_completed_cb(&a, axk_home_rgb_snap_done_cb);
+            (void)lv_anim_start(&a);
+            AXK_LOGI("[ui] rgb preset-snapshot x %d->%d dur=%u ms", (int)from, (int)to, (unsigned)dur);
+            return;
+        }
+        if (home_img != NULL) lv_obj_delete(home_img);
+        if (move_img != NULL) lv_obj_delete(move_img);
+        s_rgb_snap_ready = 0U;
+    }
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_rgb);
@@ -4665,11 +4802,7 @@ static lv_obj_t *s_wlan_scroll;        /* 当前 WLAN 列表滚动容器（下�
 static uint8_t s_set_close_snap_active;
 static lv_obj_t *s_set_close_snap_img;
 static lv_anim_completed_cb_t s_set_close_snap_done;
-static lv_draw_buf_t s_set_home_snap_buf;
-static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static lv_obj_t *s_set_close_move_img;
-static lv_draw_buf_t s_set_move_snap_buf;
-static uint8_t s_set_move_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static uint32_t s_set_close_t0, s_set_close_t1, s_set_close_t2;
 static uint32_t s_set_close_frames, s_set_close_last_ms, s_set_close_maxgap;
 static uint8_t s_set_close_snap_ready;
@@ -7233,6 +7366,70 @@ static void axk_home_set_create(lv_obj_t *s)
     AXK_LOGI("[ui] set ui ready (lazy pages ST1-ST4 + U1-U4/U6/U7)");
 }
 
+static void axk_home_cc_snap_prepare(void)
+{
+    lv_obj_t *parent;
+    uint8_t move_ok, home_ok;
+
+    if ((s_cc == NULL) || (s_cc_snap_ready != 0U) || (s_cc_open == 0U) || (s_cc_closing != 0U) ||
+        (s_cc_drag != 0U) || (s_cc_drag_shown != 0U) ||
+        (s_cc_drag_up != 0U) || (s_cc_drag_up_shown != 0U)) return;
+    parent = lv_obj_get_parent(s_cc);
+    move_ok = (lv_draw_buf_init(&s_set_move_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
+                                s_set_move_snap_mem, (uint32_t)sizeof(s_set_move_snap_mem)) == LV_RESULT_OK) &&
+              (lv_snapshot_take_to_draw_buf(s_cc, LV_COLOR_FORMAT_RGB565, &s_set_move_snap_buf) == LV_RESULT_OK);
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    home_ok = (lv_draw_buf_init(&s_set_home_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
+                                s_set_home_snap_mem, (uint32_t)sizeof(s_set_home_snap_mem)) == LV_RESULT_OK) &&
+              (lv_snapshot_take_to_draw_buf(parent, LV_COLOR_FORMAT_RGB565, &s_set_home_snap_buf) == LV_RESULT_OK);
+    lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    s_cc_snap_ready = (move_ok && home_ok) ? 1U : 0U;
+    AXK_LOGI("[ui] cc snapshots prepared=%u (move=%u home=%u)", (unsigned)s_cc_snap_ready,
+             (unsigned)move_ok, (unsigned)home_ok);
+}
+
+static void axk_home_cc_prep_timer_cb(lv_timer_t *t)
+{
+    s_cc_prep_timer = NULL;
+    lv_timer_delete(t);
+    if ((s_cc != NULL) && (s_cc_open != 0U) && (s_cc_closing == 0U)) axk_home_cc_snap_prepare();
+}
+
+static void axk_home_cc_snap_schedule(void)
+{
+    if ((s_cc == NULL) || (s_cc_open == 0U) || (s_cc_closing != 0U) || (s_cc_snap_ready != 0U) ||
+        (s_cc_prep_timer != NULL)) return;
+    s_cc_prep_timer = lv_timer_create(axk_home_cc_prep_timer_cb, 200U, NULL);
+}
+
+static void axk_home_cc_snap_cancel(void)
+{
+    s_cc_snap_ready = 0U;
+    if (s_cc_prep_timer != NULL) { lv_timer_delete(s_cc_prep_timer); s_cc_prep_timer = NULL; }
+}
+
+static void axk_home_cc_snap_done_cb(lv_anim_t *a)
+{
+    lv_anim_completed_cb_t done = s_cc_snap_orig_done;
+    lv_obj_t *parent = (s_cc != NULL) ? lv_obj_get_parent(s_cc) : NULL;
+
+    if (s_cc_snap_move_img != NULL) { lv_obj_delete(s_cc_snap_move_img); s_cc_snap_move_img = NULL; }
+    if (s_cc_snap_home_img != NULL) { lv_obj_delete(s_cc_snap_home_img); s_cc_snap_home_img = NULL; }
+    if (parent != NULL) {
+        uint32_t n = lv_obj_get_child_count(parent), i;
+        for (i = 0U; i < n; i++) {
+            lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+            if ((ch != NULL) && lv_obj_has_flag(ch, LV_OBJ_FLAG_USER_1)) {
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_USER_1);
+            }
+        }
+    }
+    s_cc_snap_orig_done = NULL;
+    s_cc_snap_ready = 0U;
+    if (done != NULL) done(a);
+}
+
 /**
  * @brief 打开控制中心（下拉）：动画把 s_cc 从屏外拉入
  */
@@ -7254,6 +7451,7 @@ static void axk_home_cc_open(void)
     lv_obj_move_foreground(s_cc);
     axk_home_cc_refresh();
     AXK_LOGI("[ui] cc open");
+    axk_home_cc_snap_schedule();
 }
 
 /** @brief 折叠动画：y 从当前值滑到 -460 */
@@ -7274,6 +7472,7 @@ static void axk_home_cc_close_done(lv_anim_t *a)
     lv_obj_set_pos(s_cc, 0, 0);
     lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
     s_cc_closing = 0U;
+    axk_home_cc_snap_cancel();
     axk_home_cc_release();          /* 收起动画完成 → 释放整页对象（懒建：下次下拉再建） */
     AXK_LOGI("[ui] cc closed + released");
 }
@@ -7299,6 +7498,48 @@ static void axk_home_cc_close(void)
         int32_t from = lv_obj_get_y(s_cc);
         int32_t vy = axk_gest_vel_axis(1U);
         uint32_t dur = axk_gest_anim_ms(-460 - from, vy);
+
+        if ((s_cc_snap_ready != 0U) && (s_cc_snap_home_img == NULL)) {
+            lv_obj_t *parent = lv_obj_get_parent(s_cc);
+            uint32_t n = lv_obj_get_child_count(parent), i;
+            lv_obj_t *home_img = lv_image_create(parent);
+            lv_obj_t *move_img = (home_img != NULL) ? lv_image_create(parent) : NULL;
+
+            if ((home_img != NULL) && (move_img != NULL)) {
+                lv_image_set_src(home_img, &s_set_home_snap_buf);
+                lv_obj_set_pos(home_img, 0, 0);
+                lv_obj_move_to_index(home_img, 0);
+                lv_image_set_src(move_img, &s_set_move_snap_buf);
+                lv_obj_set_pos(move_img, 0, from);
+                lv_obj_move_foreground(move_img);
+                for (i = 0U; i < n; i++) {
+                    lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+                    if ((ch != NULL) && (ch != s_cc) && (ch != home_img) && (ch != move_img) &&
+                        !lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) {
+                        lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                        lv_obj_add_flag(ch, LV_OBJ_FLAG_USER_1);
+                    }
+                }
+                lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+                s_cc_snap_home_img = home_img;
+                s_cc_snap_move_img = move_img;
+                s_cc_snap_orig_done = axk_home_cc_close_done;
+                s_cc_snap_ready = 0U;
+                lv_anim_init(&a);
+                lv_anim_set_var(&a, move_img);
+                lv_anim_set_values(&a, from, -460);
+                lv_anim_set_time(&a, dur);
+                lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+                lv_anim_set_exec_cb(&a, axk_home_cc_close_exec);
+                lv_anim_set_completed_cb(&a, axk_home_cc_snap_done_cb);
+                (void)lv_anim_start(&a);
+                AXK_LOGI("[ui] cc preset-snapshot y %d->-460 dur=%u ms", (int)from, (unsigned)dur);
+                return;
+            }
+            if (home_img != NULL) lv_obj_delete(home_img);
+            if (move_img != NULL) lv_obj_delete(move_img);
+            s_cc_snap_ready = 0U;
+        }
 
         lv_anim_init(&a);
         lv_anim_set_var(&a, s_cc);
