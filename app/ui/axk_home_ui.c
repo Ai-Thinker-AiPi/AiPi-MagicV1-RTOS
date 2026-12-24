@@ -2763,11 +2763,11 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
  */
 
 /* =====================================================================
- * 控制中心（主页顶部下滑呼出的「状态栏」）
+ * 控制中心（主页任意位置下滑呼出的「状态栏」）
  * 依据 AiPi状态栏_预览.html（480×480）→ 460×460 等比缩 0.958
  *   把手 / 「控制中心」标题 / 三枚快捷磁贴（WiFi·时间·灯条，整块点击切换）
  *   「接口电源开关」2×3 通道行（CH 编号 + 电流 + 50×30 开关）
- *   底部向上箭头：点击收起；上滑收起；顶部下滑呼出
+ *   底部向上箭头：点击收起；上滑收起；主页任意位置下滑呼出（≥24px 阈值+方向占优）
  * =================================================================== */
 #define AXK_CC_COL_BG           0x050607U
 #define AXK_CC_COL_BLUE         0x1F8BFFU
@@ -2796,7 +2796,7 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
 static uint8_t s_cc_closing;       /* 1 = 上滑折叠动画进行中 */
-static uint8_t s_cc_drag;          /* 1 = 顶部下拉跟随触摸中 */
+static uint8_t s_cc_drag;          /* 1 = 主页任意位置下拉跟手候选/进行中 */
 static uint8_t s_cc_drag_up;       /* 1 = 已展开时上滑跟手 */
 static volatile uint8_t s_cc_pwr_opt[6];     /* 0xFF=无；否则期望 cmd 态（点击后乐观显示） */
 static uint8_t s_cc_pwr_req_ch;
@@ -2846,6 +2846,7 @@ static uint8_t s_cc_chstate[6];
 #define AXK_RGB_SWIPE_START    24    /* 起手水平位移阈值(px)：未达前页面完全不动 */
 #define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
 #define AXK_CC_SWIPE_UP_START  24    /* CC 面板上滑折叠阈值(px)：与切页一致；防点击磁贴的抖动误折叠 */
+#define AXK_CC_SWIPE_DOWN_START 24    /* 主页任意位置下拉呼出阈值(px)：与切页一致；防点击抖动误展开 */
 
 /** @brief 6 个快捷色（HSV 设计稿值，点选只切 H/S，不改亮度）
  *
@@ -6709,7 +6710,7 @@ static void axk_home_cc_close(void)
 
 /**
  * @brief PRESSED：清拖拽状态，并判定这次按压是否有资格起手
- *        （主页横滑 / 顶部下拉 / 控制中心上滑 / 氛围灯页非控件区横滑）
+ *        （主页横滑 / 主页任意位置下拉 / 控制中心上滑 / 氛围灯页非控件区横滑）
  */
 /* ---- 手势速度 → 松手动画时长自适应（最近 ~120ms 采样窗口） ---- */
 #define AXK_GEST_VEL_WIN_MS   120U   /* 速度窗口：最近 120ms */
@@ -6834,11 +6835,11 @@ static void axk_home_cc_pressed(lv_point_t p)
     s_set_close_shown = 0U;
     s_set_close_dy = 0;
     if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
-        (s_wifi_modal == NULL) && (s_alert_modal == NULL)) {
+        (s_wifi_modal == NULL) && (s_alert_modal == NULL) && (s_wfg_modal == NULL)) {
         if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
             (s_set_open == 0U) && (s_set_closing == 0U) && (s_set_animating == 0U) &&
             (s_upd_active == 0U)) {
-            /* 主页横向滑动 → 氛围灯页跟手（左滑下一页 / 右滑上一页；与顶部下拉按方向仲裁） */
+            /* 主页横向滑动 → 氛围灯页跟手（左滑下一页 / 右滑上一页；与任意位置下拉按方向仲裁） */
             s_rgb_drag = 1U;
             s_rgb_drag_start_x = p.x;
             s_rgb_drag_start_y = p.y;
@@ -6846,10 +6847,10 @@ static void axk_home_cc_pressed(lv_point_t p)
             s_set_drag = 1U;
             s_set_drag_start_x = p.x;
             s_set_drag_start_y = p.y;
-            if (p.y <= 60) {
-                s_cc_drag = 1U;
-                s_cc_drag_start_y = p.y;
-            }
+            /* 主页任意位置下滑都可呼出控制中心；达到阈值后才显示，避免点击抖动误触。
+             * 横向/上滑在 PRESSING 里按方向优先接管并清掉本候选。 */
+            s_cc_drag = 1U;
+            s_cc_drag_start_y = p.y;
         }
     }
     if ((s_cc_open != 0U) && (s_cc_closing == 0U)) {
@@ -6875,7 +6876,7 @@ static void axk_home_cc_pressed(lv_point_t p)
     }
 }
 
-/** @brief PRESSING：按状态机跟手（氛围灯页横滑 / 主页横滑 / CC 上滑收起 / 顶部下拉） */
+/** @brief PRESSING：按状态机跟手（氛围灯页横滑 / 主页横滑 / CC 上滑收起 / 主页任意位置下拉） */
 static void axk_home_cc_pressing(lv_point_t p)
 {
     int32_t dy;
@@ -6944,8 +6945,8 @@ static void axk_home_cc_pressing(lv_point_t p)
             s_set_drag = 0U;
         } else if ((adxs >= AXK_SET_SWIPE_START) && (adxs * 2 > adys * 3)) {
             s_set_drag = 0U;               /* 横向带优 → 交给 rgb 左滑分支 */
-        } else if ((dys > 0) && (adys * 2 > adxs * 3)) {
-            s_set_drag = 0U;               /* 明确下拉 → 交给 CC 顶部下拉 */
+        } else if ((dys > 0) && (adys >= AXK_CC_SWIPE_DOWN_START) && (adys * 2 > adxs * 3)) {
+            s_set_drag = 0U;               /* 下滑达到阈值且纵向占优 → 交给 CC 任意位置下拉 */
         }
     }
     if (s_rgb_close_drag != 0U) {
@@ -6985,7 +6986,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                 return;
             }
             if ((dxr < 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
-                /* 左滑 ≥24px 且水平占优 → 下一页（氛围灯）；优先于顶部下拉 */
+                /* 左滑 ≥24px 且水平占优 → 下一页（氛围灯）；优先于任意位置下拉 */
                 s_cc_drag = 0U;
                 if (s_cc_drag_shown != 0U) {
                     s_cc_drag_shown = 0U;
@@ -7003,11 +7004,11 @@ static void axk_home_cc_pressing(lv_point_t p)
                 axk_home_rgb_update_ui();
                 s_rgb_drag_dir = -1;    /* 只有左滑才进这里 */
                 s_rgb_drag_shown = 1U;
-            } else if ((dyr > 0) && (ady * 2 > adx * 3)) {
-                /* 明确是向下拉 → 放弃横滑候选，交给下面的顶部下拉（CC）逻辑 */
+            } else if ((dyr > 0) && (ady >= AXK_CC_SWIPE_DOWN_START) && (ady * 2 > adx * 3)) {
+                /* 下滑达到阈值且纵向占优 → 放弃横滑候选，交给下面的 CC 任意位置下拉逻辑 */
                 s_rgb_drag = 0U;
             } else {
-                /* 位移还小、方向未定：先不动，避免顶部横滑被 CC 抢先变成下拉 */
+                /* 位移还小、方向未定：保留各候选，避免点击抖动或起手下偏误杀横滑/上滑 */
                 return;
             }
         }
@@ -7067,6 +7068,9 @@ static void axk_home_cc_pressing(lv_point_t p)
     if (dy < 0) {
         dy = 0;
     }
+    if ((s_cc_drag_shown == 0U) && (dy < AXK_CC_SWIPE_DOWN_START)) {
+        return;                         /* 主页任意位置起手也要过阈值，防点击/微抖误展开 */
+    }
     if (dy > 460) {
         dy = 460;
     }
@@ -7082,7 +7086,7 @@ static void axk_home_cc_pressing(lv_point_t p)
         s_cc_drag_shown = 1U;
         s_rgb_drag = 0U;
     }
-    /* 不设阈值：全程 y = dy - 460 跟随手指；松手（RELEASED）时再决定展开 */
+    /* 已达阈值：全程 y = dy - 460 跟随手指；松手（RELEASED）时再决定展开 */
     lv_obj_set_y(s_cc, dy - 460);
 }
 
@@ -7181,7 +7185,7 @@ static void axk_home_cc_released(void)
                 /* 跟随拖动过 → 松手即展开（不设进度阈值） */
                 axk_home_cc_open();
                 lv_obj_set_pos(s_cc, 0, 0);
-                AXK_LOGI("[ui] cc release open dy=%d", (int)dy);
+                AXK_LOGI("[ui] cc release open dy=%d start_y=%d", (int)dy, (int)s_cc_drag_start_y);
             } else {
                 lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);   /* 纯点击：不展开 */
                 lv_obj_set_pos(s_cc, 0, 0);
@@ -7251,7 +7255,8 @@ static void axk_home_cc_lost(void)
 
 /**
  * @brief 主页 / 控制中心 / 氛围灯页的触摸按压状态机（PRESSED / PRESSING / RELEASED / PRESS_LOST）：
- *        顶部下拉呼出 CC、CC 上滑收起、左滑切页（主页→氛围灯→主页）、纯点击不展开等。
+ *        主页任意位置下拉呼出 CC（24px 阈值/方向仲裁）、CC 上滑收起、左滑切页（主页→氛围灯→主页）、
+ *        纯点击不展开等。
  *        具体每个阶段见 axk_home_cc_pressed/pressing/released/lost。
  */
 static void axk_home_cc_press_cb(lv_event_t *e)
