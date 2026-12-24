@@ -152,6 +152,7 @@ static int32_t axk_hc_state_provider(void *user, uint16_t index, const char **so
     axk_ch_slot_t slot;
     uint32_t now;
     int n;
+    uint32_t pos;
     uint32_t i;
     uint8_t ready;
 
@@ -169,6 +170,7 @@ static int32_t axk_hc_state_provider(void *user, uint16_t index, const char **so
     if ((n < 0) || ((uint32_t)n >= cap)) {
         return AXK_ERROR;
     }
+    pos = (uint32_t)n;
     i = 0U;
     if (ready != 0U) {
         for (i = 0U; i < slot.manifest.field_cnt; i++) {
@@ -180,21 +182,22 @@ static int32_t axk_hc_state_provider(void *user, uint16_t index, const char **so
             if ((valid != 0U) && (ts != 0U) && (now > ts) && ((now - ts) > 9000U)) {
                 stale = 1U;
             }
-            n = snprintf(buf + n, cap - (uint32_t)n, "%s{\"cap\":%u,\"arg\":%u,\"raw\":%d,\"valid\":%u,"
+            n = snprintf(buf + pos, cap - pos, "%s{\"cap\":%u,\"arg\":%u,\"raw\":%d,\"valid\":%u,"
                          "\"ts_ms\":%u,\"stale\":%u}",
                          (i == 0U) ? "" : ",", (unsigned)f->cap, (unsigned)f->arg,
                          (int)slot.value[i], (unsigned)valid,
                          (unsigned)ts, (unsigned)stale);
-            if ((n < 0) || ((uint32_t)n >= cap)) {
+            if ((n < 0) || ((uint32_t)n >= (cap - pos))) {
                 return AXK_ERROR;
             }
+            pos += (uint32_t)n;
         }
     }
-    n += snprintf(buf + n, cap - (uint32_t)n, "]}");
-    if ((n < 0) || ((uint32_t)n >= cap)) {
+    n = snprintf(buf + pos, cap - pos, "]}");
+    if ((n < 0) || ((uint32_t)n >= (cap - pos))) {
         return AXK_ERROR;
     }
-    *len = (uint32_t)n;
+    *len = pos + (uint32_t)n;
     return AXK_OK;
 }
 
