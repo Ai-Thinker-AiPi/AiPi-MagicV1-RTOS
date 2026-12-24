@@ -4659,6 +4659,12 @@ static lv_obj_t *s_set_pg[AXK_SET_P_NUM];
 static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
+/* 折叠动画：主页整页静态快照（PSRAM 静态缓冲，不占 LVGL 堆），动画时隐藏主页控件树只画快照。 */
+static uint8_t s_set_close_snap_active;
+static lv_obj_t *s_set_close_snap_img;
+static lv_anim_completed_cb_t s_set_close_snap_done;
+static lv_draw_buf_t s_set_home_snap_buf;
+static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static uint8_t s_set_cur = AXK_SET_P_MAIN;
 static uint8_t s_set_drag;              /* 主页上滑候选 */
 static uint8_t s_set_drag_shown;        /* 设置页已随手指滑入 */
@@ -6838,12 +6844,79 @@ static void axk_set_close_done(lv_anim_t *a)
 /**
  * @brief 设置页 Y 位移动画（to=0 展开 / 460 折叠），done 可空
  */
+/** @brief 折叠快照动画完成：删背景快照 image，恢复被隐藏的主页子对象，再跑原 close_done */
+static void axk_set_close_snap_done_cb(lv_anim_t *a)
+{
+    lv_anim_completed_cb_t done = s_set_close_snap_done;
+    lv_obj_t *parent = (s_set != NULL) ? lv_obj_get_parent(s_set) : NULL;
+
+    if (s_set_close_snap_img != NULL) {
+        lv_obj_delete(s_set_close_snap_img);
+        s_set_close_snap_img = NULL;
+    }
+    if (parent != NULL) {
+        uint32_t n = lv_obj_get_child_count(parent), i;
+        for (i = 0U; i < n; i++) {
+            lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+            if ((ch != NULL) && lv_obj_has_flag(ch, LV_OBJ_FLAG_USER_1)) {
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_USER_1);
+            }
+        }
+    }
+    s_set_close_snap_active = 0U;
+    s_set_close_snap_done = NULL;
+    if (done != NULL) done(a);
+}
+
 static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
 {
     lv_anim_t a;
     int32_t from = lv_obj_get_y(s_set);
     int32_t vy = axk_gest_vel_axis(1U);
     uint32_t dur = axk_gest_anim_ms(to - from, vy);
+
+    if ((to == 460) && (s_set_animating != 0U) && (s_set_close_snap_img == NULL)) {
+        lv_obj_t *parent = lv_obj_get_parent(s_set);
+        uint32_t n = lv_obj_get_child_count(parent), i;
+
+        lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+        if ((lv_draw_buf_init(&s_set_home_snap_buf, 460U, 460U, LV_COLOR_FORMAT_RGB565, 0U,
+                              s_set_home_snap_mem, (uint32_t)sizeof(s_set_home_snap_mem)) == LV_RESULT_OK) &&
+            (lv_snapshot_take_to_draw_buf(parent, LV_COLOR_FORMAT_RGB565, &s_set_home_snap_buf) == LV_RESULT_OK)) {
+            lv_obj_t *img = lv_image_create(parent);
+
+            if (img != NULL) {
+                lv_image_set_src(img, &s_set_home_snap_buf);
+                lv_obj_set_pos(img, 0, 0);
+                lv_obj_move_to_index(img, 0);
+                for (i = 0U; i < n; i++) {
+                    lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+                    if ((ch != NULL) && (ch != s_set) && (ch != img) &&
+                        !lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) {
+                        lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                        lv_obj_add_flag(ch, LV_OBJ_FLAG_USER_1);
+                    }
+                }
+                lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+                s_set_close_snap_img = img;
+                s_set_close_snap_done = done;
+                s_set_close_snap_active = 1U;
+                lv_anim_init(&a);
+                lv_anim_set_var(&a, s_set);
+                lv_anim_set_values(&a, from, to);
+                lv_anim_set_time(&a, dur);
+                lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+                lv_anim_set_exec_cb(&a, axk_set_y_exec);
+                lv_anim_set_completed_cb(&a, axk_set_close_snap_done_cb);
+                (void)lv_anim_start(&a);
+                AXK_LOGI("[ui] set close home snapshot %d->%d dur=%u ms (vy=%d)", (int)from, (int)to,
+                         (unsigned)dur, (int)vy);
+                return;
+            }
+        }
+        lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+    }
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_set);
