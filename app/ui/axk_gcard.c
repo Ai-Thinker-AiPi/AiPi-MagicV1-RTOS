@@ -408,6 +408,7 @@ static lv_obj_t *s_gc_detail_sw;
 static lv_obj_t *s_gc_detail_sw_knob;
 static lv_obj_t *s_gc_detail_value_lbl;
 static lv_obj_t *s_gc_detail_age_lbl;
+static lv_obj_t *s_gc_detail_current_lbl;
 /** @brief 详情页结构数据签名：签名未变时每秒只改龄期文字，不整树清理重建 */
 static uint32_t s_gc_detail_sig;
 static uint8_t s_gc_detail_sig_valid;
@@ -707,6 +708,7 @@ static void gc_detail_reset_widgets(void)
     s_gc_detail_sw_knob = NULL;
     s_gc_detail_value_lbl = NULL;
     s_gc_detail_age_lbl = NULL;
+    s_gc_detail_current_lbl = NULL;
     s_gc_detail_sig_valid = 0U;
 }
 
@@ -849,12 +851,16 @@ static void gc_detail_chip(lv_obj_t *p, int32_t x, int32_t y, const char *text, 
  * @param[in] key   字段名
  * @param[in] value 字段值
  * @param[in] muted 1=值用灰色（无效/过期）
- * @return void
+ * @return lv_obj_t* 右侧值标签（供原地更新）
  */
-static void gc_detail_row(lv_obj_t *p, int32_t y, const char *key, const char *value, uint8_t muted)
+static lv_obj_t *gc_detail_row(lv_obj_t *p, int32_t y, const char *key, const char *value,
+                              uint8_t muted)
 {
+    lv_obj_t *v;
+
     (void)gc_lab(p, key, 0x8A929EU, &axk_set_font_small13, 17, y);
-    (void)gc_lab(p, value, (muted != 0U) ? 0x8A929EU : 0xE3E7ECU, &axk_set_font_body14, 85, y);
+    v = gc_lab(p, value, (muted != 0U) ? 0x8A929EU : 0xE3E7ECU, &axk_set_font_body14, 85, y);
+    return v;
 }
 
 /**
@@ -926,14 +932,8 @@ static void gc_detail_render(void)
     (void)memset(row_muted, 0, sizeof(row_muted));
 
     now = axk_board_time_ms();
-    detail_sig = gc_live_slot_hash(2166136261U, &sl, now);
-    {
-        axk_ddcp_power_telemetry_t tel_s = {0};
-
-        (void)axk_ddcp_app_power_telemetry(&tel_s);
-        detail_sig = (detail_sig ^ ((tel_s.avg_valid >> s_gc_detail_ch) & 1U)) * 16777619U;
-        detail_sig = (detail_sig ^ (uint32_t)(uint16_t)tel_s.avg_ma[s_gc_detail_ch]) * 16777619U;
-    }
+    /* 结构签名不含 age/遥测：它们每秒会变，单独原地更新标签，避免整树 rebuild */
+    detail_sig = gc_live_slot_hash(2166136261U, &sl, 0U);
     is_ready = (sl.state == AXK_CH_DDCP_SLOT_READY) ? 1U : 0U;
     is_switch = gc_is_switch_card(sl.manifest.card);
     is_state = gc_is_state_card(sl.manifest.card);
@@ -1001,6 +1001,7 @@ static void gc_detail_render(void)
         break;
     }
 
+    detail_sig = (detail_sig ^ (uint32_t)vstate) * 16777619U;
     /* 标题：CHn · manifest.title（无 title 用插件名 / N/C） */
     if (is_ready != 0U) {
         title_text = (sl.manifest.title[0] != '\0') ? sl.manifest.title
@@ -1169,6 +1170,20 @@ static void gc_detail_render(void)
             (strcmp(lv_label_get_text(s_gc_detail_age_lbl), hrtxt) != 0)) {
             lv_label_set_text(s_gc_detail_age_lbl, hrtxt);
         }
+        if (s_gc_detail_current_lbl != NULL) {
+            axk_ddcp_power_telemetry_t ts = {0};
+            char cur[24];
+
+            (void)axk_ddcp_app_power_telemetry(&ts);
+            if (((ts.avg_valid >> s_gc_detail_ch) & 1U) != 0U) {
+                (void)snprintf(cur, sizeof(cur), "%d mA", (int)ts.avg_ma[s_gc_detail_ch]);
+            } else {
+                (void)snprintf(cur, sizeof(cur), "%s", "—");
+            }
+            if (strcmp(lv_label_get_text(s_gc_detail_current_lbl), cur) != 0) {
+                lv_label_set_text(s_gc_detail_current_lbl, cur);
+            }
+        }
         return;
     }
     if (sub[0] != '\0') {
@@ -1304,8 +1319,11 @@ static void gc_detail_render(void)
         }
     }
     for (i = 0U; i < (uint32_t)(extra_cnt + meta_cnt) && i < 8U; i++) {
-        gc_detail_row(panel, rows_y + (int32_t)i * 24, rows[i][0], rows[i][1],
-                      ((i < extra_cnt) ? row_muted[i] : 0U));
+        lv_obj_t *rv = gc_detail_row(panel, rows_y + (int32_t)i * 24, rows[i][0], rows[i][1],
+                                    ((i < extra_cnt) ? row_muted[i] : 0U));
+        if (strcmp(rows[i][0], "当前电流") == 0) {
+            s_gc_detail_current_lbl = rv;
+        }
     }
 
     s_gc_detail_btn_close = gc_detail_button(panel, 17, act_y, 194, "关闭", gc_detail_close_cb, 0U);
