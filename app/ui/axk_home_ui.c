@@ -4659,6 +4659,7 @@ static lv_obj_t *s_set_pg[AXK_SET_P_NUM];
 static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
+static uint8_t s_wlan_refreshing;       /* WLAN 扫描刷新中：显示下拉刷新指示并对列表下移 40px */
 /* 折叠动画：主页整页静态快照（PSRAM 静态缓冲，不占 LVGL 堆），动画时隐藏主页控件树只画快照。 */
 static uint8_t s_set_close_snap_active;
 static lv_obj_t *s_set_close_snap_img;
@@ -6058,6 +6059,8 @@ static void axk_set_page_ptrs_reset(uint8_t p)
         }
         s_set_sw_sled = NULL;
         s_set_sw_sled_knob = NULL;
+    } else if (p == AXK_SET_P_WLAN) {
+        s_wlan_refreshing = 0U;
     } else if (p == AXK_SET_P_FACTORY) {
         if (s_fr_hold_timer != NULL) {
             lv_timer_delete(s_fr_hold_timer);
@@ -6366,6 +6369,35 @@ static void axk_set_wlan_sw_cb(lv_event_t *e)
 static uint8_t s_wlan_pull_armed;
 static int32_t s_wlan_pull_y0;
 
+/** @brief 按下拉松手/触发后绘制刷新指示（HTML: .wl-pull top58 高42；spinner18 + 文字14px #8A929E） */
+static void axk_set_wlan_show_refresh(lv_obj_t *scroll)
+{
+    lv_obj_t *page;
+    lv_obj_t *bar;
+    lv_obj_t *sp;
+
+    if (s_wlan_refreshing != 0U) return;
+    s_wlan_refreshing = 1U;
+    page = lv_obj_get_parent(scroll);
+    bar = axk_home_box(page, 0, 58, 460, 42, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(bar, 8, 0);
+    sp = lv_spinner_create(bar);
+    lv_obj_set_size(sp, 18, 18);
+    lv_obj_set_style_arc_width(sp, 2, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(sp, lv_color_hex(0x1A2330U), LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(sp, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(sp, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(sp, lv_color_hex(0x3F9BFFU), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(sp, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_spinner_set_anim_params(sp, 900, 240);
+    (void)axk_home_label(bar, "正在刷新网络列表…", 0x8A929EU, &axk_set_font_body14, 0, 0);
+    lv_obj_move_foreground(bar);
+    lv_obj_set_y(scroll, 100);
+    lv_obj_set_height(scroll, 316);
+}
+
 /** @brief WLAN 列表下拉刷新：只在列表滚动区内且位于顶部时触发扫描 */
 static void axk_set_wlan_pull_cb(lv_event_t *e)
 {
@@ -6390,9 +6422,11 @@ static void axk_set_wlan_pull_cb(lv_event_t *e)
             lv_indev_get_point(indev, &p);
             if ((p.y - s_wlan_pull_y0 >= 48) && (lv_obj_get_scroll_top(scroll) <= 0)) {
                 s_wlan_pull_armed = 0U;
-                lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
-                AXK_LOGI("[ui] wlan pull-to-refresh -> scan start");
-                (void)axk_wifi_scan_start();
+                if ((s_wlan_refreshing == 0U) && (axk_wifi_scan_start() == 0)) {
+                    lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
+                    AXK_LOGI("[ui] wlan pull-to-refresh -> scan start, show indicator");
+                    axk_set_wlan_show_refresh(scroll);
+                }
             }
         }
     } else if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
