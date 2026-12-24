@@ -2801,6 +2801,7 @@ static void axk_home_label_set_if_changed(lv_obj_t *label, const char *text)
 static lv_obj_t *s_cc;
 static uint8_t s_cc_open;
 static uint8_t s_cc_snap_ready;
+static uint8_t s_cc_drag_snap;
 static lv_timer_t *s_cc_cleanup_timer;
 static lv_timer_t *s_cc_prep_timer;
 static lv_obj_t *s_cc_snap_home_img, *s_cc_snap_move_img;
@@ -2912,6 +2913,8 @@ static lv_draw_buf_t s_set_move_snap_buf;
 static uint32_t s_ui_snap_t0, s_ui_snap_frames, s_ui_snap_last_ms, s_ui_snap_maxgap;
 static uint8_t s_set_move_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static uint8_t s_rgb_snap_ready;
+static uint8_t s_rgb_close_drag_snap;
+static uint8_t s_rgb_snap_to_open;
 static lv_timer_t *s_rgb_cleanup_timer;
 static lv_timer_t *s_rgb_prep_timer;
 static lv_obj_t *s_rgb_snap_home_img, *s_rgb_snap_move_img;
@@ -4269,9 +4272,58 @@ static void axk_home_rgb_snap_done_cb(lv_anim_t *a)
             }
         }
     }
+    if (s_rgb != NULL && s_rgb_snap_to_open != 0U) {
+        lv_obj_set_x(s_rgb, 0);
+        lv_obj_remove_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_rgb);
+        axk_home_rgb_cover_show();
+    }
     s_rgb_snap_orig_done = NULL;
     s_rgb_snap_ready = 0U;
+    s_rgb_close_drag_snap = 0U;
+    s_rgb_snap_to_open = 0U;
     if (done != NULL) done(a);
+}
+
+int axk_home_rgb_drag_snap_begin(void)
+{
+    lv_obj_t *parent;
+    lv_obj_t *home_img;
+    lv_obj_t *move_img;
+    uint32_t n, i;
+
+    if ((s_rgb == NULL) || (s_rgb_close_drag_snap != 0U) || (s_rgb_snap_ready == 0U) ||
+        (s_rgb_snap_home_img != NULL) || (s_rgb_snap_move_img != NULL)) return 0;
+    parent = lv_obj_get_parent(s_rgb);
+    home_img = lv_image_create(parent);
+    move_img = (home_img != NULL) ? lv_image_create(parent) : NULL;
+    if ((home_img == NULL) || (move_img == NULL)) {
+        if (home_img != NULL) lv_obj_delete(home_img);
+        if (move_img != NULL) lv_obj_delete(move_img);
+        return 0;
+    }
+    lv_image_set_src(home_img, &s_set_home_snap_buf);
+    lv_obj_set_pos(home_img, 0, 0);
+    lv_obj_move_to_index(home_img, 0);
+    lv_image_set_src(move_img, &s_set_move_snap_buf);
+    lv_obj_set_pos(move_img, lv_obj_get_x(s_rgb), 0);
+    lv_obj_move_foreground(move_img);
+    n = lv_obj_get_child_count(parent);
+    for (i = 0U; i < n; i++) {
+        lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+        if ((ch != NULL) && (ch != s_rgb) && (ch != home_img) && (ch != move_img) &&
+            !lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_USER_1);
+        }
+    }
+    lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_HIDDEN);
+    s_rgb_snap_home_img = home_img;
+    s_rgb_snap_move_img = move_img;
+    s_rgb_snap_orig_done = NULL;
+    s_rgb_snap_ready = 0U;
+    s_rgb_close_drag_snap = 1U;
+    return 1;
 }
 
 static void axk_home_rgb_cleanup_cb(lv_timer_t *t)
@@ -4329,6 +4381,23 @@ static void axk_home_rgb_anim_x(int32_t to, lv_anim_completed_cb_t done)
     int32_t from = lv_obj_get_x(s_rgb);
     int32_t vx = axk_gest_vel_axis(0U);
     uint32_t dur = axk_gest_anim_ms(to - from, vx);
+
+    if ((s_rgb_close_drag_snap != 0U) && (s_rgb_snap_move_img != NULL) && (s_rgb_snap_home_img != NULL)) {
+        s_rgb_snap_to_open = (to == 0) ? 1U : 0U;
+        s_rgb_snap_orig_done = done;
+        s_ui_snap_t0 = bflb_mtimer_get_time_ms();
+        s_ui_snap_frames = 0U; s_ui_snap_maxgap = 0U; s_ui_snap_last_ms = s_ui_snap_t0;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_rgb_snap_move_img);
+        lv_anim_set_values(&a, from, to);
+        lv_anim_set_time(&a, dur);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_set_exec_cb(&a, axk_home_rgb_x_exec);
+        lv_anim_set_completed_cb(&a, axk_home_rgb_snap_done_cb);
+        (void)lv_anim_start(&a);
+        AXK_LOGI("[ui] rgb continue drag snapshot x %d->%d dur=%u ms", (int)from, (int)to, (unsigned)dur);
+        return;
+    }
 
     if ((s_rgb_snap_ready != 0U) && (s_rgb_snap_home_img == NULL)) {
         lv_obj_t *parent = lv_obj_get_parent(s_rgb);
@@ -4834,6 +4903,8 @@ static lv_obj_t *s_set_close_move_img;
 static uint32_t s_set_close_t0, s_set_close_t1, s_set_close_t2;
 static uint32_t s_set_close_frames, s_set_close_last_ms, s_set_close_maxgap;
 static uint8_t s_set_close_snap_ready;
+static uint8_t s_set_close_drag_snap;
+static uint8_t s_set_close_snap_to_open;
 static lv_timer_t *s_set_close_prep_timer;
 static void axk_set_close_snap_schedule(void);
 static uint8_t s_set_cur = AXK_SET_P_MAIN;
@@ -7159,6 +7230,47 @@ static void axk_set_close_done(lv_anim_t *a)
 /**
  * @brief 设置页 Y 位移动画（to=0 展开 / 460 折叠），done 可空
  */
+int axk_set_close_drag_snap_begin(void)
+{
+    lv_obj_t *parent;
+    lv_obj_t *home_img;
+    lv_obj_t *move_img;
+    uint32_t n, i;
+
+    if ((s_set == NULL) || (s_set_close_drag_snap != 0U) || (s_set_close_snap_ready == 0U) ||
+        (s_set_close_snap_img != NULL)) return 0;
+    parent = lv_obj_get_parent(s_set);
+    home_img = lv_image_create(parent);
+    move_img = (home_img != NULL) ? lv_image_create(parent) : NULL;
+    if ((home_img == NULL) || (move_img == NULL)) {
+        if (home_img != NULL) lv_obj_delete(home_img);
+        if (move_img != NULL) lv_obj_delete(move_img);
+        return 0;
+    }
+    lv_image_set_src(home_img, &s_set_home_snap_buf);
+    lv_obj_set_pos(home_img, 0, 0);
+    lv_obj_move_to_index(home_img, 0);
+    lv_image_set_src(move_img, &s_set_move_snap_buf);
+    lv_obj_set_pos(move_img, 0, lv_obj_get_y(s_set));
+    lv_obj_move_foreground(move_img);
+    n = lv_obj_get_child_count(parent);
+    for (i = 0U; i < n; i++) {
+        lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+        if ((ch != NULL) && (ch != s_set) && (ch != home_img) && (ch != move_img) &&
+            !lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_USER_1);
+        }
+    }
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+    s_set_close_snap_img = home_img;
+    s_set_close_move_img = move_img;
+    s_set_close_snap_active = 1U;
+    s_set_close_snap_ready = 0U;
+    s_set_close_drag_snap = 1U;
+    return 1;
+}
+
 /** @brief 折叠快照动画完成：删背景快照 image，恢复被隐藏的主页子对象，再跑原 close_done */
 static void axk_set_close_snap_done_cb(lv_anim_t *a)
 {
@@ -7173,7 +7285,15 @@ static void axk_set_close_snap_done_cb(lv_anim_t *a)
         lv_obj_delete(s_set_close_snap_img);
         s_set_close_snap_img = NULL;
     }
-    if (s_set != NULL) lv_obj_set_y(s_set, 460);
+    if (s_set != NULL) {
+        if (s_set_close_snap_to_open != 0U) {
+            lv_obj_set_y(s_set, 0);
+            lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_set);
+        } else {
+            lv_obj_set_y(s_set, 460);
+        }
+    }
     if (parent != NULL) {
         uint32_t n = lv_obj_get_child_count(parent), i;
         for (i = 0U; i < n; i++) {
@@ -7187,6 +7307,8 @@ static void axk_set_close_snap_done_cb(lv_anim_t *a)
     AXK_LOGI("[ui] close snap done frames=%u maxgap=%u ms total=%u ms", (unsigned)s_set_close_frames,
              (unsigned)s_set_close_maxgap, (unsigned)(bflb_mtimer_get_time_ms() - s_set_close_t0));
     s_set_close_snap_active = 0U;
+    s_set_close_drag_snap = 0U;
+    s_set_close_snap_to_open = 0U;
     s_set_close_snap_done = NULL;
     if (done != NULL) done(a);
 }
@@ -7197,6 +7319,22 @@ static void axk_set_anim_y(int32_t to, lv_anim_completed_cb_t done)
     int32_t from = lv_obj_get_y(s_set);
     int32_t vy = axk_gest_vel_axis(1U);
     uint32_t dur = axk_gest_anim_ms(to - from, vy);
+
+    if ((s_set_close_drag_snap != 0U) && (s_set_close_snap_img != NULL) && (s_set_close_move_img != NULL)) {
+        s_set_close_snap_to_open = (to == 0) ? 1U : 0U;
+        s_set_close_snap_done = done;
+        s_set_close_snap_active = 1U;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_set_close_move_img);
+        lv_anim_set_values(&a, from, to);
+        lv_anim_set_time(&a, dur);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_set_exec_cb(&a, axk_set_y_exec);
+        lv_anim_set_completed_cb(&a, axk_set_close_snap_done_cb);
+        (void)lv_anim_start(&a);
+        AXK_LOGI("[ui] set continue drag snapshot y %d->%d dur=%u ms", (int)from, (int)to, (unsigned)dur);
+        return;
+    }
 
     if ((to == 460) && (s_set_animating != 0U) && (s_set_close_snap_img == NULL) &&
         (s_set_close_snap_ready != 0U)) {
@@ -7394,6 +7532,70 @@ static void axk_home_set_create(lv_obj_t *s)
     AXK_LOGI("[ui] set ui ready (lazy pages ST1-ST4 + U1-U4/U6/U7)");
 }
 
+static void axk_home_cc_drag_snap_cancel(void)
+{
+    lv_obj_t *parent;
+
+    if (s_cc == NULL || s_cc_drag_snap == 0U) return;
+    parent = lv_obj_get_parent(s_cc);
+    if (s_cc_snap_move_img != NULL) { lv_obj_delete(s_cc_snap_move_img); s_cc_snap_move_img = NULL; }
+    if (s_cc_snap_home_img != NULL) { lv_obj_delete(s_cc_snap_home_img); s_cc_snap_home_img = NULL; }
+    if (parent != NULL) {
+        uint32_t n = lv_obj_get_child_count(parent), i;
+        for (i = 0U; i < n; i++) {
+            lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+            if ((ch != NULL) && lv_obj_has_flag(ch, LV_OBJ_FLAG_USER_1)) {
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(ch, LV_OBJ_FLAG_USER_1);
+            }
+        }
+    }
+    lv_obj_set_y(s_cc, 0);
+    lv_obj_remove_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_cc);
+    s_cc_drag_snap = 0U;
+}
+
+static int axk_home_cc_drag_snap_begin(void)
+{
+    lv_obj_t *parent;
+    lv_obj_t *home_img;
+    lv_obj_t *move_img;
+    uint32_t n, i;
+
+    if ((s_cc == NULL) || (s_cc_drag_snap != 0U) || (s_cc_snap_ready == 0U) ||
+        (s_cc_snap_home_img != NULL) || (s_cc_snap_move_img != NULL)) return 0;
+    parent = lv_obj_get_parent(s_cc);
+    home_img = lv_image_create(parent);
+    move_img = (home_img != NULL) ? lv_image_create(parent) : NULL;
+    if ((home_img == NULL) || (move_img == NULL)) {
+        if (home_img != NULL) lv_obj_delete(home_img);
+        if (move_img != NULL) lv_obj_delete(move_img);
+        return 0;
+    }
+    lv_image_set_src(home_img, &s_set_home_snap_buf);
+    lv_obj_set_pos(home_img, 0, 0);
+    lv_obj_move_to_index(home_img, 0);
+    lv_image_set_src(move_img, &s_set_move_snap_buf);
+    lv_obj_set_pos(move_img, 0, lv_obj_get_y(s_cc));
+    lv_obj_move_foreground(move_img);
+    n = lv_obj_get_child_count(parent);
+    for (i = 0U; i < n; i++) {
+        lv_obj_t *ch = lv_obj_get_child(parent, (int32_t)i);
+        if ((ch != NULL) && (ch != s_cc) && (ch != home_img) && (ch != move_img) &&
+            !lv_obj_has_flag(ch, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_USER_1);
+        }
+    }
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+    s_cc_snap_home_img = home_img;
+    s_cc_snap_move_img = move_img;
+    s_cc_snap_ready = 0U;
+    s_cc_drag_snap = 1U;
+    return 1;
+}
+
 static void axk_home_cc_snap_prepare(void)
 {
     lv_obj_t *parent;
@@ -7457,6 +7659,7 @@ static void axk_home_cc_snap_done_cb(lv_anim_t *a)
     }
     s_cc_snap_orig_done = NULL;
     s_cc_snap_ready = 0U;
+    s_cc_drag_snap = 0U;
     if (done != NULL) done(a);
 }
 
@@ -7545,6 +7748,26 @@ static void axk_home_cc_close(void)
     s_cc_drag_shown = 0U;
     s_cc_closing = 1U;
     (void)lv_anim_delete(s_cc, axk_home_cc_close_exec);
+    if ((s_cc_drag_snap != 0U) && (s_cc_snap_move_img != NULL) && (s_cc_snap_home_img != NULL)) {
+        int32_t from = lv_obj_get_y(s_cc_snap_move_img);
+        int32_t vy = axk_gest_vel_axis(1U);
+        uint32_t dur = axk_gest_anim_ms(-460 - from, vy);
+
+        s_cc_snap_orig_done = axk_home_cc_close_done;
+        s_cc_snap_ready = 0U;
+        s_ui_snap_t0 = bflb_mtimer_get_time_ms();
+        s_ui_snap_frames = 0U; s_ui_snap_maxgap = 0U; s_ui_snap_last_ms = s_ui_snap_t0;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_cc_snap_move_img);
+        lv_anim_set_values(&a, from, -460);
+        lv_anim_set_time(&a, dur);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_set_exec_cb(&a, axk_home_cc_close_exec);
+        lv_anim_set_completed_cb(&a, axk_home_cc_snap_done_cb);
+        (void)lv_anim_start(&a);
+        AXK_LOGI("[ui] cc continue drag snapshot y %d->-460 dur=%u ms", (int)from, (unsigned)dur);
+        return;
+    }
     {
         int32_t from = lv_obj_get_y(s_cc);
         int32_t vy = axk_gest_vel_axis(1U);
@@ -7800,6 +8023,9 @@ static void axk_home_cc_pressing(lv_point_t p)
             if ((dys >= AXK_SET_SWIPE_START) && (dys * 2 > adxs * 3)) {
                 s_set_close_shown = 1U;
                 axk_set_slide_begin();      /* 折叠跟手中：撤 cover + 临时方角（露出主页） */
+                if (axk_set_close_drag_snap_begin() != 0U) {
+                    AXK_LOGI("[ui] set close drag -> snapshot follow");
+                }
             } else {
                 return;
             }
@@ -7811,7 +8037,8 @@ static void axk_home_cc_pressing(lv_point_t p)
             dys = 0;
         }
         s_set_close_dy = dys;
-        lv_obj_set_y(s_set, dys);         /* 向下滑 → y 增大滑出 460 */
+        lv_obj_set_y(s_set, dys);         /* 隐藏的真实页也更新 y，供松手 from 继续计算 */
+        if (s_set_close_drag_snap != 0U) lv_obj_set_y(s_set_close_move_img, dys);
         return;
     }
     if (s_set_drag != 0U) {
@@ -7868,6 +8095,7 @@ static void axk_home_cc_pressing(lv_point_t p)
              * 未达阈值前页面完全不动，避免色盘边缘的轻微拖动误切页。 */
             if ((dxc > 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
                 s_rgb_close_shown = 1U;
+                if (axk_home_rgb_drag_snap_begin() != 0U) AXK_LOGI("[ui] rgb close drag -> snapshot follow");
             } else {
                 return;
             }
@@ -7879,7 +8107,8 @@ static void axk_home_cc_pressing(lv_point_t p)
             dxc = 460;
         }
         s_rgb_close_dx = dxc;
-        axk_home_rgb_set_x(dxc);     /* 右滑 → 上一页（主页），向右滑出 */
+        axk_home_rgb_set_x(dxc);     /* 真实页也更新 x（隐藏），供松手 from 计算 */
+        if (s_rgb_close_drag_snap != 0U) lv_obj_set_x(s_rgb_snap_move_img, dxc);
         return;
     }
     if (s_rgb_drag != 0U) {
@@ -7958,6 +8187,7 @@ static void axk_home_cc_pressing(lv_point_t p)
                 return;
             }
             s_cc_drag_up_shown = 1U;
+            if (axk_home_cc_drag_snap_begin() != 0U) AXK_LOGI("[ui] cc close drag -> snapshot follow");
         }
         if (dy > 0) {
             dy = 0;
@@ -7966,7 +8196,8 @@ static void axk_home_cc_pressing(lv_point_t p)
             dy = -460;
         }
         s_cc_drag_dy = dy;
-        lv_obj_set_y(s_cc, dy);     /* 上滑：面板 y = dy 跟手 */
+        lv_obj_set_y(s_cc, dy);     /* 真实页也保持 y（隐藏），供松手 from 计算 */
+        if (s_cc_drag_snap != 0U) lv_obj_set_y(s_cc_snap_move_img, dy);
         return;
     }
     if (s_cc_drag == 0U) {
@@ -8042,6 +8273,9 @@ static void axk_home_cc_released(void)
         if (dxc > 0) {
             axk_home_rgb_close(1);       /* 右滑 → 上一页（主页） */
             AXK_LOGI("[ui] rgb drag prev dx=%d", (int)dxc);
+        } else if (s_rgb_close_drag_snap != 0U) {
+            s_rgb_animating = 1U;
+            axk_home_rgb_anim_x(0, axk_home_rgb_open_done);
         } else {
             axk_home_rgb_set_x(0);       /* 左滑不切页（主页左滑才进氛围灯） */
         }
@@ -8078,6 +8312,8 @@ static void axk_home_cc_released(void)
         if ((shown != 0U) && (dyu < 0)) {
             axk_home_cc_close();     /* 从当前 y 动画滑出 -460 */
             AXK_LOGI("[ui] cc drag close dy=%d", (int)dyu);
+        } else if (s_cc_drag_snap != 0U) {
+            axk_home_cc_drag_snap_cancel();
         } else {
             lv_obj_set_y(s_cc, 0);   /* 没上滑（点击/未过阈值）：复位 */
         }
@@ -8113,9 +8349,11 @@ static void axk_home_cc_lost(void)
 
         s_set_close_drag = 0U;
         s_set_close_shown = 0U;
-        lv_obj_set_y(s_set, 0);
-        if (shown != 0U) {
-            axk_set_slide_end(true);    /* PRESS_LOST 取消折叠：回打开态 → 恢复圆角 + cover */
+        if (s_set_close_drag_snap != 0U) {
+            axk_set_anim_y(0, axk_set_open_done);
+        } else {
+            lv_obj_set_y(s_set, 0);
+            if (shown != 0U) axk_set_slide_end(true);
         }
     }
     if (s_set_drag != 0U) {
@@ -8132,7 +8370,12 @@ static void axk_home_cc_lost(void)
     if (s_rgb_close_drag != 0U) {
         s_rgb_close_drag = 0U;
         s_rgb_close_shown = 0U;
-        axk_home_rgb_set_x(0);
+        if (s_rgb_close_drag_snap != 0U) {
+            s_rgb_animating = 1U;
+            axk_home_rgb_anim_x(0, axk_home_rgb_open_done);
+        } else {
+            axk_home_rgb_set_x(0);
+        }
     }
     if (s_rgb_drag != 0U) {
         if (s_rgb_drag_shown != 0U) {
@@ -8147,7 +8390,8 @@ static void axk_home_cc_lost(void)
     if (s_cc_drag_up != 0U) {
         s_cc_drag_up = 0U;
         s_cc_drag_up_shown = 0U;
-        lv_obj_set_y(s_cc, 0);
+        if (s_cc_drag_snap != 0U) axk_home_cc_drag_snap_cancel();
+        else lv_obj_set_y(s_cc, 0);
     }
     if (s_cc_drag != 0U) {
         s_cc_drag = 0U;
