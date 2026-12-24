@@ -20,6 +20,7 @@
 #include "axk_ch_ddcp.h"
 #include "axk_ddcp_app.h"
 #include "axk/common/axk_log.h"
+#include "axk_touch_cst820.h"
 
 extern const lv_font_t axk_home_font16;
 extern const lv_font_t axk_home_font18;
@@ -1173,6 +1174,11 @@ static void gc_live_card_cb(lv_event_t *e)
     uintptr_t id;
 
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    /* LVGL 拖动/长按后也会发 CLICKED；滑动呼出控制中心时不能顺带弹卡片详情。 */
+    if (!axk_touch_last_release_was_tap()) {
+        AXK_LOGI("[ui] gcard card click ignored: long press or swipe");
         return;
     }
     id = (uintptr_t)lv_event_get_user_data(e);

@@ -7262,9 +7262,16 @@ static void axk_home_cc_lost(void)
 static void axk_home_cc_press_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    lv_indev_t *indev = lv_indev_active();
+    lv_indev_t *indev;
     lv_point_t p;
 
+    /* LVGL 删除当前触摸目标时只发 INDEV_RESET（不发 RELEASED/PRESS_LOST）；若忽略它会留下
+     * 半展开的 CC 跟手状态。先按 PRESS_LOST 同样的方式取消，覆盖后台重建/切页等异常删除。 */
+    if (code == LV_EVENT_INDEV_RESET) {
+        axk_home_cc_lost();
+        return;
+    }
+    indev = lv_indev_active();
     if (indev == NULL) {
         return;     /* 注意：s_cc/s_rgb 是懒创建的，不能因它们为 NULL 就拦掉手势 */
     }
@@ -7317,8 +7324,15 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     axk_gcard_preview_poll(s_home_screen);
     gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
                   (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
-                  (s_cc_open == 0U) && (s_cc_closing == 0U) &&
+                  (s_cc_open == 0U) && (s_cc_closing == 0U) && (s_wfg_modal == NULL) &&
                   (s_card_modal == NULL) && (s_wifi_modal == NULL) && (s_alert_modal == NULL)) ? 1U : 0U;
+    /* 手势进行中暂停 gcard 每秒整树重建：gc_live_page_show() 的 lv_obj_clean() 会删掉当前触摸目标，
+     * LVGL 就收不到 RELEASED/PRESS_LOST，控制中心会停在跟手的半展开位置（既不回缩也不展开）。
+     * 候选在 PRESSED 即置位，直到 RELEASED/PRESS_LOST 才清零，所以按住期间都不重建；松手后下一拍恢复。 */
+    if ((s_cc_drag != 0U) || (s_rgb_drag != 0U) || (s_set_drag != 0U) ||
+        (s_cc_drag_up != 0U) || (s_rgb_close_drag != 0U) || (s_set_close_drag != 0U)) {
+        gc_visible = 0U;
+    }
     axk_gcard_live_poll(gc_visible);
     axk_ddcp_power_telemetry_t tel = {0};
     bool connected = false;
