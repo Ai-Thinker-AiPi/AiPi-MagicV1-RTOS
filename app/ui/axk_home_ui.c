@@ -6845,13 +6845,22 @@ static uint32_t axk_gest_anim_ms(int32_t dist, int32_t vel_axis)
     uint32_t ad = (uint32_t)((dist < 0) ? -dist : dist);
     uint32_t av = (uint32_t)((vel_axis < 0) ? -vel_axis : vel_axis);
     uint32_t t;
+    uint32_t min_t;
 
     if ((av < 60U) || (ad == 0U)) {
         return AXK_GEST_ANIM_MAX_MS;    /* 停住/很慢 → 原 350ms */
     }
     t = (uint32_t)(((uint64_t)ad * 1000ULL) / (uint64_t)av);
-    if (t < AXK_GEST_ANIM_MIN_MS) {
-        t = AXK_GEST_ANIM_MIN_MS;
+
+    /* 仅按速度取 140ms 下限时，整屏切换（剩 400px+）约 30fps 下只有 4 帧，
+     * 视觉上就是跳几格 → 用户反馈不连贯。按剩余距离提高最短时长：大位移
+     * 至少约 300ms（~9 帧），小位移仍保持 140ms 的跟手迅速感。 */
+    min_t = AXK_GEST_ANIM_MIN_MS + (ad * 2U) / 5U;
+    if (min_t > AXK_GEST_ANIM_MAX_MS) {
+        min_t = AXK_GEST_ANIM_MAX_MS;
+    }
+    if (t < min_t) {
+        t = min_t;
     }
     if (t > AXK_GEST_ANIM_MAX_MS) {
         t = AXK_GEST_ANIM_MAX_MS;
