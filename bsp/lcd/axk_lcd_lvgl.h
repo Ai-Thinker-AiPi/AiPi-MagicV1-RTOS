@@ -61,6 +61,15 @@ void axk_lcd_lvgl_set_rotation(uint8_t quarter);
 void axk_lcd_lvgl_notify_input(void);
 
 /**
+ * @brief 通知 LVGL 任务：应用层有新的只读数据需要立即刷新 UI（可在其它任务调用）
+ *
+ * @return void
+ * @note 仅递增事件序号并 xTaskNotifyGive；真正的 LVGL 调用由渲染任务上下文中的
+ *       弱钩子 axk_ui_on_lvgl_data_changed() 完成，不能在 DDCp 任务直接碰 LVGL。
+ */
+void axk_lcd_lvgl_notify_ui_data(void);
+
+/**
  * @brief 读最近一个统计窗口的出图帧率
  *
  * @param[out] fps   帧率（每秒成功提交上屏的帧数），可为 NULL

@@ -83,6 +83,30 @@ static TaskHandle_t s_axk_lvgl_task_h;
 static volatile uint32_t s_axk_lvgl_input_seq;
 static uint32_t s_axk_lvgl_input_seen;
 
+/** @brief 应用层数据（如 DDCp 回读）变化通知序号；只在 LVGL 任务上下文消费 */
+static volatile uint32_t s_axk_lvgl_ui_seq;
+static uint32_t s_axk_lvgl_ui_seen;
+
+/**
+ * @brief 应用层数据变化回调默认空实现（由 app/ui/gcard 提供强符号覆盖）
+ *
+ * @return void
+ * @note 在 LVGL 渲染任务上下文调用，可在其中安全重建 LVGL 对象。
+ */
+__attribute__((weak)) void axk_ui_on_lvgl_data_changed(void)
+{
+}
+
+void axk_lcd_lvgl_notify_ui_data(void)
+{
+    TaskHandle_t h = s_axk_lvgl_task_h;
+
+    s_axk_lvgl_ui_seq = s_axk_lvgl_ui_seq + 1U;
+    if (h != NULL) {
+        (void)xTaskNotifyGive(h);
+    }
+}
+
 void axk_lcd_lvgl_notify_input(void)
 {
     TaskHandle_t h = s_axk_lvgl_task_h;
@@ -429,6 +453,11 @@ static void axk_lvgl_task(void *param)
             /* 新触摸快照：在 LVGL 上下文把 indev read timer 立即置 ready，不等固定轮询周期 */
             s_axk_lvgl_input_seen = s_axk_lvgl_input_seq;
             axk_touch_lvgl_kick();
+        }
+        if (s_axk_lvgl_ui_seen != s_axk_lvgl_ui_seq) {
+            /* DDCp 回读等应用数据变化：在 LVGL 上下文让可见页面立即重绘 */
+            s_axk_lvgl_ui_seen = s_axk_lvgl_ui_seq;
+            axk_ui_on_lvgl_data_changed();
         }
         next_ms = lv_timer_handler();
         s_wakes++;

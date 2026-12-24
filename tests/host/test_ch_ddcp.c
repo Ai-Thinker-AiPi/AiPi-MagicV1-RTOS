@@ -52,6 +52,17 @@ BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, voi
 
 void vTaskDelay(TickType_t ticks) { s_tick += ticks; }
 void vTaskDelete(TaskHandle_t task) { (void)task; }
+BaseType_t xTaskNotifyGive(TaskHandle_t task)
+{
+    (void)task;
+    return pdTRUE;
+}
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait)
+{
+    (void)clear;
+    (void)wait;
+    return 0U;
+}
 TickType_t xTaskGetTickCount(void) { return s_tick; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (SemaphoreHandle_t)(uintptr_t)1U; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks)

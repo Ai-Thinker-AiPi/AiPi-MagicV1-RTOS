@@ -1317,6 +1317,19 @@ static void gc_detail_open(uint8_t ch)
 }
 
 /**
+ * @brief LVGL 任务上下文的数据变化钩子：DDCp 回读后立即重建当前详情弹层
+ *
+ * @return void
+ * @note 覆盖 bsp/lcd/axk_lcd_lvgl.c 的弱空实现；只能在 LVGL 任务上下文调用。
+ */
+void axk_ui_on_lvgl_data_changed(void)
+{
+    if (s_gc_detail != NULL) {
+        gc_detail_render();
+    }
+}
+
+/**
  * @brief 实时页 1s 节拍：可见时按需请求 summary 轮询并重算 stale；详情打开时请求全字段
  *
  * @param[in] visible 1 = 主屏卡面当前可见；0 = 被 RGB/设置/控制中心等遮挡（不发轮询）

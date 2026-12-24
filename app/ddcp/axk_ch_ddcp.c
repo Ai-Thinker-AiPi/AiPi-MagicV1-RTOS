@@ -26,6 +26,9 @@
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
 #include "axk_ch_ddcp.h"
+
+/** 显示层可选通知（host 单测无 LVGL 显示实现时为 NULL） */
+extern void axk_lcd_lvgl_notify_ui_data(void) __attribute__((weak));
 #include "axk_ddcp_app.h"
 
 /** @brief 握手任务栈（字节） */
@@ -443,6 +446,18 @@ static uint8_t s_act_rd;
 static uint8_t s_act_cnt;
 
 /**
+ * @brief 唤醒 DDCp poll 任务立即消费新请求（不是 ISR 安全版；调用者均为任务上下文）
+ *
+ * @return void
+ */
+static void axk_ch_ddcp_poll_wake(void)
+{
+    if (s_poll_task != NULL) {
+        (void)xTaskNotifyGive(s_poll_task);
+    }
+}
+
+/**
  * @brief 从队尾取一个执行器写值请求（临界区）
  *
  * @param[out] *out 取出的请求，不可为空
@@ -487,6 +502,7 @@ void axk_ch_ddcp_power_event(uint8_t ch, uint8_t inserted)
         taskENTER_CRITICAL();
         s_power_probe_mask |= bit;
         taskEXIT_CRITICAL();
+        axk_ch_ddcp_poll_wake();
     } else {
         uint8_t had = 0U;
 
@@ -518,6 +534,7 @@ void axk_ch_ddcp_request_poll(void)
     taskENTER_CRITICAL();
     s_poll_req_mask |= 0x3FU;
     taskEXIT_CRITICAL();
+    axk_ch_ddcp_poll_wake();
 }
 
 /**
@@ -534,6 +551,7 @@ void axk_ch_ddcp_request_poll_ch(uint8_t ch)
     taskENTER_CRITICAL();
     s_poll_req_mask |= (uint8_t)(1U << ch);
     taskEXIT_CRITICAL();
+    axk_ch_ddcp_poll_wake();
 }
 
 /**
@@ -550,6 +568,7 @@ void axk_ch_ddcp_request_poll_all_ch(uint8_t ch)
     taskENTER_CRITICAL();
     s_poll_all_mask |= (uint8_t)(1U << ch);
     taskEXIT_CRITICAL();
+    axk_ch_ddcp_poll_wake();
 }
 
 /**
@@ -578,6 +597,9 @@ int32_t axk_ch_ddcp_request_actuator(uint8_t ch, uint8_t cap_id, int16_t value)
         rc = AXK_OK;
     }
     taskEXIT_CRITICAL();
+    if (rc == AXK_OK) {
+        axk_ch_ddcp_poll_wake();
+    }
     return rc;
 }
 
@@ -707,6 +729,10 @@ static void axk_ch_ddcp_poll_values(uint8_t summary_mask, uint8_t all_mask)
             s_slots[ch].seq = old_seq + 1U;
         }
         axk_ch_ddcp_slot_unlock();
+        if ((ok_any != 0U) && (want_all != 0U) && (axk_lcd_lvgl_notify_ui_data != NULL)) {
+            /* 详情/控制页全字段回读成功：通知 LVGL 任务在自身上下文立即重建详情 */
+            axk_lcd_lvgl_notify_ui_data();
+        }
         if (ok_any == 0U) {
             AXK_LOGW("[chddcp] ch%u poll failed (fail_cnt=%u state=%u)", (unsigned)(ch + 1U),
                      (unsigned)slot->fail_cnt, (unsigned)slot->state);
@@ -756,7 +782,7 @@ static void axk_ch_ddcp_poll_task(void *arg)
         uint8_t amask;
         uint8_t probe;
 
-        vTaskDelay(pdMS_TO_TICKS(250));
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
         if (s_running != 0U) {
             continue;                    /* 正在全量扫描：避免共用 tx 的 s_active_port 冲突 */
         }
