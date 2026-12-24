@@ -6408,7 +6408,7 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
 
     (void)axk_set_back(pg, "无线局域网", axk_set_back_cb);
     {
-        lv_obj_t *scan = axk_home_box(pg, 402, 8, 44, 44, LV_RADIUS_CIRCLE, 0x0D1014U, LV_OPA_COVER, 0x2B313AU, LV_OPA_COVER, 1);
+        lv_obj_t *scan = axk_home_box(pg, 402, 8, 44, 44, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
         lv_obj_t *im = axk_home_pic(scan, &axk_set_icon_refresh, 12, 12);
         lv_obj_center(im);
         lv_obj_add_flag(scan, LV_OBJ_FLAG_CLICKABLE);
