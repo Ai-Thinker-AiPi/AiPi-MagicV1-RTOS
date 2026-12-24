@@ -50,6 +50,11 @@ sdk_add_compile_definitions(-DAXK_CONFIG_LOG_LEVEL=3)
 # 不改 SDK 源码；lwIP 核心在本工程里由源码编译，sdk_add_compile_definitions 全局生效）。
 sdk_add_compile_definitions(-DMEMP_NUM_TCP_PCB=16)
 
+# 2.4G STA 的 RTT 偏高时，wifi6 lwipopts 默认 TCP_WND=16*MSS≈23KB 会把 HTTP 单连接吞吐
+# 压在十几 KB/s。用 SDK 既有配置项把窗口切到 128*MSS≈187KB；OVTA ring 相应扩到 256KB
+# 放 PSRAM，保证窗口全部到达时 ring 不溢出。
+sdk_add_compile_definitions(-DCONFIG_HIGH_PERFORMANCE=1)
+
 # lwIP 自带 DHCP 服务器默认把 option 6 (DNS) 写成 0.0.0.0（dhcp_server_raw.c 的
 # DHCP_DNS_SERVER_IP 默认值；其 netif IP 的 #else 分支因为 #ifdef 恒真而是死代码）。
 # SoftAP 强制门户依赖 DNS 劫持：把 DHCP 下发给客户端的 DNS 指向 AP 本机 192.168.4.1。

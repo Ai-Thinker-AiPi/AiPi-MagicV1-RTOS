@@ -38,7 +38,7 @@
 #define AXK_LO_BLK_SIZE        16384U
 #define AXK_LO_HDR_MAX         400U
 /* lwIP recv callback → OTA task ring；回调只拷贝并立即 tcp_recved，Flash 写放回任务上下文 */
-#define AXK_LO_DL_RING_SIZE    65536U
+#define AXK_LO_DL_RING_SIZE    262144U
 #define AXK_LO_DL_RING_MASK    (AXK_LO_DL_RING_SIZE - 1U)
 
 typedef struct {
@@ -68,7 +68,7 @@ typedef struct {
 static axk_lo_http_t s_lo_h;
 static char s_lo_req[240];
 static char s_lo_rx[AXK_LO_RX_CAP];
-static uint8_t s_lo_dl_ring[AXK_LO_DL_RING_SIZE];
+static uint8_t s_lo_dl_ring[AXK_LO_DL_RING_SIZE] __attribute__((section(".psram_noinit"), aligned(64)));
 static volatile uint32_t s_lo_dl_ring_head;
 static volatile uint32_t s_lo_dl_ring_tail;
 /* 下载诊断：Flash 写累计耗时，区分网络等待 vs 回写阻塞 */
