@@ -2907,8 +2907,6 @@ static volatile bool s_rgb_led_exited;   /* worker 已退出（置位后它自�
 static SemaphoreHandle_t s_rgb_led_exit_sem; /* worker 退出时 give；停方阻塞 take（取代 vTaskDelay(1) 忙等） */
 static uint8_t s_rgb_animating;    /* 1 = 开合动画进行中（冻结子控件与切页手势） */
 /* 共享静态快照池：设置 / RGB / 控制中心折叠时复用（同一时刻只有一个前景页）。 */
-/** @brief 预拍静止去抖：动态内容/触摸停止变化后静置这么久才拍，避免频繁快照打断动态刷新与其它任务 */
-#define AXK_UI_SNAP_IDLE_MS 1500U
 static lv_draw_buf_t s_set_home_snap_buf;
 static uint8_t s_set_home_snap_mem[460U * 460U * 2U] __attribute__((section(".psram_noinit"), aligned(32)));
 static lv_draw_buf_t s_set_move_snap_buf;
@@ -4202,7 +4200,7 @@ static void axk_home_rgb_x_exec(void *var, int32_t v)
     }
 }
 
-/** @brief RGB 页静止 AXK_UI_SNAP_IDLE_MS 后预拍主页+Rgb页快照，折叠时直接用快照平移 */
+/** @brief RGB 页静止 200ms 后预拍主页+Rgb页快照，折叠时直接用快照平移 */
 static void axk_home_rgb_snap_prepare(void)
 {
     lv_obj_t *parent;
@@ -4249,16 +4247,13 @@ static void axk_home_rgb_snap_cancel(void)
     }
 }
 
-/** @brief 内容变了：丢弃过期快照，等 AXK_UI_SNAP_IDLE_MS 无新变化再重拍（每次变化重置计时） */
+/** @brief 内容变了：丢弃过期快照，等 200ms 无新变化再重拍 */
 static void axk_home_rgb_snap_schedule(void)
 {
     if ((s_rgb == NULL) || (s_rgb_open == 0U) || (s_rgb_animating != 0U)) return;
     s_rgb_snap_ready = 0U;
-    if (s_rgb_prep_timer != NULL) {
-        lv_timer_reset(s_rgb_prep_timer);
-        return;
-    }
-    s_rgb_prep_timer = lv_timer_create(axk_home_rgb_prep_timer_cb, AXK_UI_SNAP_IDLE_MS, NULL);
+    if (s_rgb_prep_timer != NULL) return;
+    s_rgb_prep_timer = lv_timer_create(axk_home_rgb_prep_timer_cb, 200U, NULL);
 }
 
 /** @brief RGB 快照平移动画完成：删图/恢复被隐藏主页对象/隐藏 RGB 页，再跑原 close_done */
@@ -7101,15 +7096,11 @@ static void axk_set_close_prep_timer_cb(lv_timer_t *t)
     axk_set_close_snap_prepare();
 }
 
-/** @brief 设置页静止 AXK_UI_SNAP_IDLE_MS 后后台预拍双快照（期间又有变化则重新计时） */
+/** @brief 设置页静止 200ms 后后台预拍双快照 */
 static void axk_set_close_snap_schedule(void)
 {
-    if (s_set_close_snap_ready != 0U) return;
-    if (s_set_close_prep_timer != NULL) {
-        lv_timer_reset(s_set_close_prep_timer);
-        return;
-    }
-    s_set_close_prep_timer = lv_timer_create(axk_set_close_prep_timer_cb, AXK_UI_SNAP_IDLE_MS, NULL);
+    if ((s_set_close_snap_ready != 0U) || (s_set_close_prep_timer != NULL)) return;
+    s_set_close_prep_timer = lv_timer_create(axk_set_close_prep_timer_cb, 200U, NULL);
 }
 
 /**
@@ -7650,12 +7641,9 @@ static void axk_home_cc_prep_timer_cb(lv_timer_t *t)
 
 static void axk_home_cc_snap_schedule(void)
 {
-    if ((s_cc == NULL) || (s_cc_open == 0U) || (s_cc_closing != 0U) || (s_cc_snap_ready != 0U)) return;
-    if (s_cc_prep_timer != NULL) {
-        lv_timer_reset(s_cc_prep_timer);
-        return;
-    }
-    s_cc_prep_timer = lv_timer_create(axk_home_cc_prep_timer_cb, AXK_UI_SNAP_IDLE_MS, NULL);
+    if ((s_cc == NULL) || (s_cc_open == 0U) || (s_cc_closing != 0U) || (s_cc_snap_ready != 0U) ||
+        (s_cc_prep_timer != NULL)) return;
+    s_cc_prep_timer = lv_timer_create(axk_home_cc_prep_timer_cb, 200U, NULL);
 }
 
 static void axk_home_cc_snap_cancel(void)
