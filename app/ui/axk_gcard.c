@@ -410,18 +410,93 @@ static void gc_live_card_cb(lv_event_t *e);
 static void gc_detail_open(uint8_t ch);
 static void gc_detail_render(void);
 static void gc_detail_close(void);
+static void gc_live_page_show(void);
+
+/** @brief 实时页上次渲染的快照签名：数据未变时不重建整棵 LVGL 树（省 idle CPU/避免无谓重绘） */
+static uint32_t s_gc_live_sig;
+static uint8_t s_gc_live_sig_valid;
+/** @brief 单次完整刷新标记：详情关闭/换页/首次建立后必须强制重建，不能用脏签名跳过 */
+#define GC_LIVE_FORCE 1U
+
+/**
+ * @brief 计算实时卡片页当前可见数据的 FNV-1a 签名
+ *
+ * @return uint32_t 可见状态/值/有效性/stale/名称签名
+ * @note 不含 seq/updated_ms（它们每次轮询都变但显示内容可能不变）；含字段 stale 翻转，
+ *       因此 idle 超过 9s 的“过期”标签仍会在下一拍刷新。偶发哈希碰撞最多延迟一次刷新。
+ */
+static uint32_t gc_live_state_sig(void)
+{
+    uint32_t h = 2166136261U;
+    uint32_t now = axk_board_time_ms();
+    uint32_t i;
+    uint32_t fi;
+
+    for (i = 0U; i < AXK_CH_DDCP_NUM; i++) {
+        axk_ch_slot_t sl;
+        const char *ptrs[4];
+
+        (void)memset(&sl, 0, sizeof(sl));
+        if (axk_ch_ddcp_slot_copy((uint8_t)i, &sl) != AXK_OK) {
+            h = (h ^ 0xFFFFFFFFU) * 16777619U;
+            continue;
+        }
+        h = (h ^ (uint32_t)sl.state) * 16777619U;
+        h = (h ^ (uint32_t)sl.plugin_id) * 16777619U;
+        h = (h ^ (uint32_t)sl.value_valid) * 16777619U;
+        ptrs[0] = sl.name;
+        ptrs[1] = sl.version;
+        ptrs[2] = sl.manifest.title;
+        ptrs[3] = sl.manifest.card;
+        for (uint32_t pi = 0U; pi < 4U; pi++) {
+            for (const char *p = ptrs[pi]; *p != '\0'; p++) {
+                h = (h ^ (uint8_t)*p) * 16777619U;
+            }
+            h = (h ^ 0x1FU) * 16777619U;   /* 字符串边界分隔符 */
+        }
+        h = (h ^ (uint32_t)sl.manifest.field_cnt) * 16777619U;
+        for (fi = 0U; fi < sl.manifest.field_cnt && fi < AXK_DDCP_MANIFEST_FIELDS_MAX; fi++) {
+            const axk_ddcp_manifest_field_t *f = &sl.manifest.fields[fi];
+            uint8_t valid = (uint8_t)((sl.value_valid >> fi) & 1U);
+            uint8_t stale = 0U;
+
+            if ((valid != 0U) && (sl.value_ts_ms[fi] != 0U) && (now > sl.value_ts_ms[fi]) &&
+                ((now - sl.value_ts_ms[fi]) > 9000U)) {
+                stale = 1U;
+            }
+            h = (h ^ (uint32_t)(uint16_t)sl.value[fi]) * 16777619U;
+            h = (h ^ (uint32_t)(valid | (uint8_t)(stale << 1))) * 16777619U;
+            for (const char *p = f->name; *p != '\0'; p++) {
+                h = (h ^ (uint8_t)*p) * 16777619U;
+            }
+            h = (h ^ (uint32_t)f->cap) * 16777619U;
+            h = (h ^ (uint32_t)(uint16_t)f->arg) * 16777619U;
+        }
+    }
+    return h;
+}
 
 /**
  * @brief 按最新快照重建第 0 页（实时页）；card/摘要/状态/fault 都从这里出
+ *
+ * @param[in] force 1=强制重建（详情关闭/换页/首次）；0=可见数据签名未变则跳过整树清理+重建
+ * @return void
  */
-static void gc_live_page_show(void)
+static void gc_live_page_show_ex(uint8_t force)
 {
     static const char *const chn[6] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6"};
+    uint32_t sig;
     uint8_t ch;
 
     if (s_gc_content == NULL) {
         return;
     }
+    sig = gc_live_state_sig();
+    if ((force == 0U) && (s_gc_live_sig_valid != 0U) && (s_gc_live_sig == sig)) {
+        return;     /* 无可见变化：不 lv_obj_clean/不重建、不产生1s一次的全量重绘 */
+    }
+    s_gc_live_sig = sig;
+    s_gc_live_sig_valid = 1U;
     lv_obj_clean(s_gc_content);
     for (ch = 0U; ch < 6U; ch++) {
         axk_ch_slot_t sl;
@@ -1281,8 +1356,14 @@ void axk_gcard_live_poll(uint8_t visible)
             axk_ch_ddcp_request_poll_ch(ch);
         }
     }
-    /* 每秒都重算一次：stale（>9000ms）必须在无 seq 变化时也能出现 */
-    gc_live_page_show();
+    /* 每秒检查一次；值/stale 未变时由签名跳过整树重建，避免每个1s白屏重建 */
+    gc_live_page_show_ex(0U);
+}
+
+/** @brief 强制重建实时页（详情关闭/换页/首次建立） */
+static void gc_live_page_show(void)
+{
+    gc_live_page_show_ex(GC_LIVE_FORCE);
 }
 
 static void gc_page_show(uint8_t pg)
