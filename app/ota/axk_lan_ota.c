@@ -1049,6 +1049,10 @@ uint32_t axk_lan_ota_seq(void)
 
 int axk_lan_ota_start_download(void)
 {
+    if (s_lo_state == AXK_LAN_OTA_FAILED) {
+        /* U7「重试」：沿用同一份 manifest 重新下载；不需要重新查版本。 */
+        axk_lo_set_state(AXK_LAN_OTA_AVAILABLE);
+    }
     if (s_lo_state != AXK_LAN_OTA_AVAILABLE) {
         return -1;
     }

@@ -4566,7 +4566,7 @@ static void axk_home_rgb_release(void)
  * 系统设置页（s_set）—— 设计稿 AiPi系统设置_预览.html（480→460 ×0.9583）
  * 入口：主页上滑（与左滑切页同一套起手阈值/跟手/350ms ease-in-out 动画）。
  *   ST1 设置主页 → ST2 系统信息 / ST3 关于 AiPi / ST4 休眠设置
- *   ST3「检查更新」→ 更新视图从中心放大切入（s_upd_root）→ U1 检查中 → U2/U3/U5 → U4 更新中
+ *   ST3「检查更新」→ 更新视图从中心放大切入（s_upd_root）→ U1 检查中 → U2/U3/U6 → U4 更新中 → U7
  * 页面容器初始在下方 y=460 且隐藏；上滑时从下方滑入。
  * =================================================================== */
 typedef enum {
@@ -4578,13 +4578,14 @@ typedef enum {
     AXK_SET_P_NUM
 } axk_set_page_t;
 
-/* 系统更新 U1..U5（s_upd_root 的子页） */
+/* 系统更新 U1..U4 + U6/U7 失败页（U5 是独立的完成重启弹窗 s_ota_done_mask） */
 typedef enum {
-    AXK_SET_U_CHECK = 0,    /* U1 检查中 */
-    AXK_SET_U_LATEST,       /* U2 已是最新版本 */
-    AXK_SET_U_FOUND,        /* U3 发现新版本 */
-    AXK_SET_U_DOWN,         /* U4 更新中 */
-    AXK_SET_U_FAIL,         /* U5 检查失败 */
+    AXK_SET_U_CHECK = 0,      /* U1 检查中 */
+    AXK_SET_U_LATEST,         /* U2 已是最新版本 */
+    AXK_SET_U_FOUND,          /* U3 发现新版本 */
+    AXK_SET_U_DOWN,           /* U4 更新中 */
+    AXK_SET_U_CHECK_FAIL,     /* U6 检查失败（网络/服务器） */
+    AXK_SET_U_UPDATE_FAIL,    /* U7 更新失败（下载中断/校验失败） */
     AXK_SET_U_NUM
 } axk_set_upd_t;
 
@@ -5261,7 +5262,7 @@ static void axk_set_page_about_create(lv_obj_t *pg)
     axk_set_edge(pg);
 }
 
-/* ---------------- 系统更新（U1–U5，均在 s_upd_root 内，460 坐标） ---------------- */
+/* ---------------- 系统更新（U1–U4/U6/U7，均在 s_upd_root 内，460 坐标） ---------------- */
 static void axk_set_upd_btn_cb(lv_event_t *e)
 {
     uintptr_t a = (uintptr_t)lv_event_get_user_data(e);
@@ -5282,16 +5283,24 @@ static void axk_set_upd_btn_cb(lv_event_t *e)
         if (axk_lan_ota_start_download() == 0) {
             axk_set_upd_show(AXK_SET_U_DOWN);
         } else {
-            axk_set_upd_show(AXK_SET_U_FAIL);
+            axk_set_upd_show(AXK_SET_U_UPDATE_FAIL);
         }
         break;
     case 2U:    /* 取消更新 → U3 */
         AXK_LOGI("[ui] set update: cancel -> U3");
         axk_set_upd_show(AXK_SET_U_FOUND);
         break;
-    case 3U:    /* 重试 → U1 */
-        AXK_LOGI("[ui] set update: retry -> U1");
+    case 3U:    /* 检查失败重试 → U1 */
+        AXK_LOGI("[ui] set update: retry check -> U1");
         axk_set_upd_show(AXK_SET_U_CHECK);
+        break;
+    case 4U:    /* 更新失败重试 → 重新下载并回 U4 */
+        AXK_LOGI("[ui] set update: retry download -> U4");
+        if (axk_lan_ota_start_download() == 0) {
+            axk_set_upd_show(AXK_SET_U_DOWN);
+        } else {
+            axk_set_upd_show(AXK_SET_U_UPDATE_FAIL);
+        }
         break;
     default:
         break;
@@ -5316,7 +5325,7 @@ static lv_obj_t *axk_set_upd_btn(lv_obj_t *pg, int32_t x, int32_t y, int32_t w, 
     return b;
 }
 
-/** @brief U2/U5 的大圆图标：86→82，位置 (189,90) */
+/** @brief U2/U6/U7 的大圆图标：86→82，位置 (189,90) */
 static void axk_set_upd_big_icon(lv_obj_t *pg, uint32_t bg, lv_opa_t bg_opa, uint32_t bd, lv_opa_t bd_opa,
                                  const lv_image_dsc_t *icon)
 {
@@ -5357,7 +5366,8 @@ static void axk_set_upd_page_release(uint8_t idx)
         s_upd_flow = NULL; s_upd_pct_lbl = NULL; s_upd_status = NULL; s_upd_fill = NULL;
         s_upd_bm_l = NULL; s_upd_bm_r = NULL;
         break;
-    case AXK_SET_U_FAIL:
+    case AXK_SET_U_CHECK_FAIL:
+    case AXK_SET_U_UPDATE_FAIL:
         s_upd_fail_sub = NULL;
         break;
     default:
@@ -5521,8 +5531,8 @@ static void axk_set_upd_page_build(uint8_t idx)
     (void)axk_set_upd_btn(u, 144, 383, 172, "取消更新", 0U, 2U);
     axk_set_edge(u);
 
-    } else {
-    /* U5 检查失败 */
+    } else if (idx == AXK_SET_U_CHECK_FAIL) {
+    /* U6 检查失败：只有检查阶段（无 WiFi / 等待服务器超时）才用这一页 */
     (void)axk_set_back(u, "系统更新", axk_set_back_cb);
     axk_set_upd_big_icon(u, 0xFFB020U, 26, 0xFFB020U, 107, &axk_set_icon_warn);
     (void)axk_set_center_label(u, "检查失败", 0xFFFFFFU, &axk_set_font_title23, 197);
@@ -5531,6 +5541,21 @@ static void axk_set_upd_page_build(uint8_t idx)
     (void)s_upd_fail_sub;
     (void)axk_set_upd_btn(u, 15, 374, 210, "返回", 0U, 0U);
     (void)axk_set_upd_btn(u, 235, 374, 210, "重试", 1U, 3U);
+    axk_set_edge(u);
+
+    } else {
+    /* U7 更新失败：下载中断/校验失败；不能复用检查失败的文案 */
+    char fb[128];
+
+    (void)snprintf(fb, sizeof(fb), "更新包下载中断，请检查网络后重试\n当前版本 %s 仍可正常使用",
+                   axk_ui_fw_ver());
+    (void)axk_set_back(u, "系统更新", axk_set_back_cb);
+    axk_set_upd_big_icon(u, 0xFFB020U, 26, 0xFFB020U, 107, &axk_set_icon_warn);
+    (void)axk_set_center_label(u, "更新失败", 0xFFFFFFU, &axk_set_font_title23, 197);
+    s_upd_fail_sub = axk_set_center_label(u, fb, AXK_SET_COL_DIM, &axk_set_font_body14, 234);
+    (void)s_upd_fail_sub;
+    (void)axk_set_upd_btn(u, 15, 374, 210, "返回", 0U, 0U);
+    (void)axk_set_upd_btn(u, 235, 374, 210, "重试", 1U, 4U);
     axk_set_edge(u);
     }
     axk_home_gesture_bubble(u);
@@ -5560,7 +5585,7 @@ static void axk_set_upd_progress_set(uint32_t pct)
 }
 
 /**
- * @brief 系统更新视图切到第 idx 页（U1 检查/U2 最新/U3 进度/U4 迁移/U5 失败 等）
+ * @brief 系统更新视图切到第 idx 页（U1 检查/U2 最新/U3 发现/U4 下载/U6/U7 失败）
  */
 static void axk_set_upd_show(uint8_t idx)
 {
@@ -5599,7 +5624,8 @@ static void axk_set_upd_show(uint8_t idx)
              (idx == AXK_SET_U_CHECK) ? "U1 checking" :
              (idx == AXK_SET_U_LATEST) ? "U2 latest" :
              (idx == AXK_SET_U_FOUND) ? "U3 found" :
-             (idx == AXK_SET_U_DOWN) ? "U4 downloading" : "U5 failed",
+             (idx == AXK_SET_U_DOWN) ? "U4 downloading" :
+             (idx == AXK_SET_U_CHECK_FAIL) ? "U6 check failed" : "U7 update failed",
              (unsigned)0U);
     if (s_upd_pg_pending_release != 0U) {
         axk_set_release_schedule();
@@ -5767,7 +5793,7 @@ static void axk_set_upd_timer_cb(lv_timer_t *t)
             axk_wifi_get_status(&conn, NULL, NULL);
             if (!conn) {
                 AXK_LOGI("[ui] set update: check failed (no wifi)");
-                axk_set_upd_show(AXK_SET_U_FAIL);
+                axk_set_upd_show(AXK_SET_U_CHECK_FAIL);
             } else if (st == AXK_LAN_OTA_AVAILABLE) {
                 const axk_lan_ota_manifest_t *m = axk_lan_ota_manifest();
 
@@ -5778,8 +5804,8 @@ static void axk_set_upd_timer_cb(lv_timer_t *t)
                 AXK_LOGI("[ui] set update: check -> already latest");
                 axk_set_upd_show(AXK_SET_U_LATEST);
             } else if (el >= 8000U) {
-                AXK_LOGI("[ui] set update: check timeout -> failed");
-                axk_set_upd_show(AXK_SET_U_FAIL);
+                AXK_LOGI("[ui] set update: check timeout -> check failed");
+                axk_set_upd_show(AXK_SET_U_CHECK_FAIL);
             }
         }
     } else if ((s_upd_page == AXK_SET_U_DOWN) && (s_upd_done == 0U)) {
@@ -5799,8 +5825,8 @@ static void axk_set_upd_timer_cb(lv_timer_t *t)
             lv_label_set_text(s_upd_bm_r, "校验通过");
             AXK_LOGI("[ui] set update: lan ota done -> rebooting");
         } else if (st == AXK_LAN_OTA_FAILED) {
-            AXK_LOGI("[ui] set update: lan ota failed -> U5");
-            axk_set_upd_show(AXK_SET_U_FAIL);
+            AXK_LOGI("[ui] set update: lan ota failed -> U7 update failed");
+            axk_set_upd_show(AXK_SET_U_UPDATE_FAIL);
         }
     }
 }
@@ -6589,7 +6615,7 @@ static void axk_set_close_anim(int8_t dir)
     AXK_LOGI("[ui] set close down (anim 350ms)");
 }
 
-/** @brief 创建整个系统设置页（ST1–ST4）与更新视图（U1–U5） */
+/** @brief 创建整个系统设置页（ST1–ST4）与更新视图（U1–U4/U6/U7） */
 static void axk_home_set_create(lv_obj_t *s)
 {
     uint8_t i;
@@ -6626,7 +6652,7 @@ static void axk_home_set_create(lv_obj_t *s)
      * 晚于 axk_home_settings_restore()，之前在这里重置会把已恢复的休眠档位/关灯开关冲掉。 */
     s_set_info_timer = lv_timer_create(axk_set_info_timer_cb, 1000U, NULL);
     s_set_upd_timer = lv_timer_create(axk_set_upd_timer_cb, 100U, NULL);
-    AXK_LOGI("[ui] set ui ready (lazy pages ST1-ST4 + U1-U5)");
+    AXK_LOGI("[ui] set ui ready (lazy pages ST1-ST4 + U1-U4/U6/U7)");
 }
 
 /**
