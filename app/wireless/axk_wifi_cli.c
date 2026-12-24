@@ -122,8 +122,21 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
-    AXK_LOGI("wifi status | wifi ps on|off | wifi listen <1..100> | wifi reconnect");
+    if (strcmp(argv[1], "scan") == 0) {
+        int32_t sr;
+
+        if ((argc >= 3) && (strcmp(argv[2], "full") == 0)) {
+            sr = axk_wifi_scan_start();
+            AXK_LOGI("[cli] wifi scan full rc=%d", (int)sr);
+        } else {
+            sr = axk_wifi_scan_start_targets();
+            AXK_LOGI("[cli] wifi scan targets rc=%d", (int)sr);
+        }
+        return 0;
+    }
+
+    AXK_LOGI("wifi status | wifi ps on|off | wifi listen <1..100> | wifi reconnect | wifi scan [full]");
     return 0;
 }
 
-SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi setcred <ssid> <key> | wifi savecred <ssid> <key> [bssid]");
+SHELL_CMD_EXPORT_ALIAS(cmd_wifi, wifi, "WiFi status / power save (DTIM): wifi status | wifi scan [full] | wifi setcred <ssid> <key> | wifi savecred <ssid> <key> [bssid]");
