@@ -419,58 +419,74 @@ static uint8_t s_gc_live_sig_valid;
 #define GC_LIVE_FORCE 1U
 
 /**
- * @brief 计算实时卡片页当前可见数据的 FNV-1a 签名
+ * @brief 把一段字节混入 FNV-1a 签名
  *
- * @return uint32_t 可见状态/值/有效性/stale/名称签名
- * @note 不含 seq/updated_ms（它们每次轮询都变但显示内容可能不变）；含字段 stale 翻转，
- *       因此 idle 超过 9s 的“过期”标签仍会在下一拍刷新。偶发哈希碰撞最多延迟一次刷新。
+ * @param[in] h 当前签名
+ * @param[in] data 字节起始
+ * @param[in] len 字节数
+ * @return uint32_t 新签名
+ */
+static uint32_t gc_live_hash_bytes(uint32_t h, const void *data, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+
+    for (size_t i = 0U; i < len; i++) {
+        h = (h ^ p[i]) * 16777619U;
+    }
+    return h;
+}
+
+/**
+ * @brief 把一个槽位快照混入脏签名（覆盖 manifest 全部显示元数据 + 值 + stale 秒数）
+ *
+ * @param[in] h 累计签名
+ * @param[in] sl 槽位快照（调用方持有；本函数只读）
+ * @param[in] now 本轮统一的单调毫秒时间
+ * @return uint32_t 新签名
+ * @note 去掉每次轮询都变但显示无关的 seq/updated_ms/value_ts_ms/fail_cnt；其余结构体全量哈希，
+ *       因此 options/scale/unit/summary/field name 等所有 manifest 变化都能触发重建；stale>9s 时
+ *       把“过期 Ns”的秒数混入，保证计数继续每秒递增。一次渲染用同一份 sl 计算签名，避免 TOCTOU。
+ */
+static uint32_t gc_live_slot_hash(uint32_t h, const axk_ch_slot_t *sl, uint32_t now)
+{
+    axk_ch_slot_t t = *sl;
+    uint32_t i;
+
+    t.seq = 0U;
+    t.updated_ms = 0U;
+    t.fail_cnt = 0U;
+    for (i = 0U; i < AXK_DDCP_MANIFEST_FIELDS_MAX; i++) {
+        t.value_ts_ms[i] = 0U;
+    }
+    h = gc_live_hash_bytes(h, &t, sizeof(t));
+    for (i = 0U; i < sl->manifest.field_cnt && i < AXK_DDCP_MANIFEST_FIELDS_MAX; i++) {
+        if ((((sl->value_valid >> i) & 1U) != 0U) && (sl->value_ts_ms[i] != 0U) &&
+            (now > sl->value_ts_ms[i]) && ((now - sl->value_ts_ms[i]) > 9000U)) {
+            h = (h ^ ((now - sl->value_ts_ms[i]) / 1000U)) * 16777619U;
+        }
+    }
+    return h;
+}
+
+/**
+ * @brief 计算当前六路槽位可见状态签名（候选判定用）
+ *
+ * @return uint32_t 可见状态签名
  */
 static uint32_t gc_live_state_sig(void)
 {
     uint32_t h = 2166136261U;
     uint32_t now = axk_board_time_ms();
     uint32_t i;
-    uint32_t fi;
 
     for (i = 0U; i < AXK_CH_DDCP_NUM; i++) {
         axk_ch_slot_t sl;
-        const char *ptrs[4];
 
         (void)memset(&sl, 0, sizeof(sl));
-        if (axk_ch_ddcp_slot_copy((uint8_t)i, &sl) != AXK_OK) {
+        if (axk_ch_ddcp_slot_copy((uint8_t)i, &sl) == AXK_OK) {
+            h = gc_live_slot_hash(h, &sl, now);
+        } else {
             h = (h ^ 0xFFFFFFFFU) * 16777619U;
-            continue;
-        }
-        h = (h ^ (uint32_t)sl.state) * 16777619U;
-        h = (h ^ (uint32_t)sl.plugin_id) * 16777619U;
-        h = (h ^ (uint32_t)sl.value_valid) * 16777619U;
-        ptrs[0] = sl.name;
-        ptrs[1] = sl.version;
-        ptrs[2] = sl.manifest.title;
-        ptrs[3] = sl.manifest.card;
-        for (uint32_t pi = 0U; pi < 4U; pi++) {
-            for (const char *p = ptrs[pi]; *p != '\0'; p++) {
-                h = (h ^ (uint8_t)*p) * 16777619U;
-            }
-            h = (h ^ 0x1FU) * 16777619U;   /* 字符串边界分隔符 */
-        }
-        h = (h ^ (uint32_t)sl.manifest.field_cnt) * 16777619U;
-        for (fi = 0U; fi < sl.manifest.field_cnt && fi < AXK_DDCP_MANIFEST_FIELDS_MAX; fi++) {
-            const axk_ddcp_manifest_field_t *f = &sl.manifest.fields[fi];
-            uint8_t valid = (uint8_t)((sl.value_valid >> fi) & 1U);
-            uint8_t stale = 0U;
-
-            if ((valid != 0U) && (sl.value_ts_ms[fi] != 0U) && (now > sl.value_ts_ms[fi]) &&
-                ((now - sl.value_ts_ms[fi]) > 9000U)) {
-                stale = 1U;
-            }
-            h = (h ^ (uint32_t)(uint16_t)sl.value[fi]) * 16777619U;
-            h = (h ^ (uint32_t)(valid | (uint8_t)(stale << 1))) * 16777619U;
-            for (const char *p = f->name; *p != '\0'; p++) {
-                h = (h ^ (uint8_t)*p) * 16777619U;
-            }
-            h = (h ^ (uint32_t)f->cap) * 16777619U;
-            h = (h ^ (uint32_t)(uint16_t)f->arg) * 16777619U;
         }
     }
     return h;
@@ -486,6 +502,8 @@ static void gc_live_page_show_ex(uint8_t force)
 {
     static const char *const chn[6] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6"};
     uint32_t sig;
+    uint32_t render_h = 2166136261U;
+    uint32_t now = axk_board_time_ms();
     uint8_t ch;
 
     if (s_gc_content == NULL) {
@@ -495,8 +513,6 @@ static void gc_live_page_show_ex(uint8_t force)
     if ((force == 0U) && (s_gc_live_sig_valid != 0U) && (s_gc_live_sig == sig)) {
         return;     /* 无可见变化：不 lv_obj_clean/不重建、不产生1s一次的全量重绘 */
     }
-    s_gc_live_sig = sig;
-    s_gc_live_sig_valid = 1U;
     lv_obj_clean(s_gc_content);
     for (ch = 0U; ch < 6U; ch++) {
         axk_ch_slot_t sl;
@@ -512,7 +528,6 @@ static void gc_live_page_show_ex(uint8_t force)
         uint8_t any_invalid = 0U;
         uint8_t any_stale = 0U;
         uint32_t max_age = 0U;
-        uint32_t now = axk_board_time_ms();
         lv_obj_t *card;
 
         (void)memset(&v, 0, sizeof(v));
@@ -529,6 +544,7 @@ static void gc_live_page_show_ex(uint8_t force)
         v.unit = "";
 
         have = (axk_ch_ddcp_slot_copy(ch, &sl) == AXK_OK) ? 1U : 0U;
+        render_h = gc_live_slot_hash(render_h, &sl, now);
         if ((have != 0U) && (sl.state == AXK_CH_DDCP_SLOT_READY)) {
             const axk_ddcp_manifest_t *m = &sl.manifest;
 
@@ -633,6 +649,8 @@ static void gc_live_page_show_ex(uint8_t force)
             lv_obj_add_event_cb(card, gc_live_card_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)(ch + 1U));
         }
     }
+    s_gc_live_sig = render_h;     /* 与本次真正渲染用的是同一组 sl 快照，消除 TOCTOU 漏刷新 */
+    s_gc_live_sig_valid = 1U;
 }
 
 /**
