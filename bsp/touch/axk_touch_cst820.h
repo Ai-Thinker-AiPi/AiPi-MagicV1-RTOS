@@ -65,6 +65,13 @@ int32_t axk_touch_read(axk_touch_point_t *point);
 int32_t axk_touch_lvgl_init(void);
 
 /**
+ * @brief 在 LVGL 上下文把触摸 read timer 置 ready（只由渲染任务消费触摸通知时调用）
+ *
+ * @return void
+ */
+void axk_touch_lvgl_kick(void);
+
+/**
  * @brief 直接读 CST820 的一段寄存器（调试用）
  *
  * @param[in]  reg   起始寄存器

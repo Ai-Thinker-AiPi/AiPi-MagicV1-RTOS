@@ -52,6 +52,15 @@ uint8_t axk_lcd_lvgl_get_rotation(void);
 void axk_lcd_lvgl_set_rotation(uint8_t quarter);
 
 /**
+ * @brief 通知 LVGL 渲染任务立刻处理新触摸样本（触摸输入任务上下文调用）
+ *
+ * @return void
+ * @note 仅做任务通知，不直接碰 LVGL 对象/定时器；渲染任务醒来后在 LVGL 上下文把
+ *       indev read timer 置 ready，从而无需等下一个 10ms 轮询周期。
+ */
+void axk_lcd_lvgl_notify_input(void);
+
+/**
  * @brief 读最近一个统计窗口的出图帧率
  *
  * @param[out] fps   帧率（每秒成功提交上屏的帧数），可为 NULL

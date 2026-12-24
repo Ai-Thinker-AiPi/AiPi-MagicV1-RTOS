@@ -46,7 +46,7 @@ static uint8_t s_bl_led_cut;
 
 /** @brief 各状态下的 LVGL 刷新周期（ms）：交互要 1 ms，静态可回 4 ms，暗屏/熄屏时不必 */
 #define AXK_BL_REFR_ACTIVE_MS LV_DEF_REFR_PERIOD  /**< ACTIVE 快速：与 LVGL 配置一致（1ms） */
-#define AXK_BL_REFR_ACTIVE_SLOW_MS 4U             /**< ACTIVE 静态：触摸/动画结束 500ms 后回 4ms */
+#define AXK_BL_REFR_ACTIVE_SLOW_MS 32U            /**< ACTIVE 静态：触摸/动画结束 500ms 后回32ms（省空闲唤醒；触摸即时 notify 唤醒，不影响响应） */
 #define AXK_BL_FAST_HOLD_MS   500U               /**< 最后一次触摸后保持 1ms 的时长（覆盖松手后的收尾动画） */
 #define AXK_BL_REFR_DIM_MS    33U
 #define AXK_BL_REFR_OFF_MS    100U
@@ -133,6 +133,13 @@ static void axk_bl_active_refr_tick(void)
     }
     fast = (axk_touch_idle_ms() < AXK_BL_FAST_HOLD_MS) || (lv_anim_count_running() != 0U);
     axk_bl_set_refr(fast ? AXK_BL_REFR_ACTIVE_MS : AXK_BL_REFR_ACTIVE_SLOW_MS);
+}
+
+void axk_backlight_lvgl_touch_kick(void)
+{
+    if ((s_bl_state == AXK_BL_STATE_ACTIVE) && (s_bl_target_state == AXK_BL_STATE_ACTIVE)) {
+        axk_bl_set_refr(AXK_BL_REFR_ACTIVE_MS);
+    }
 }
 
 static void axk_bl_timer_cb(lv_timer_t *t)

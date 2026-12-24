@@ -60,6 +60,8 @@ static struct bflb_device_s *s_axk_touch_gpio;
 
 /** @brief 轮询兜底间隔（ms）：INT 不触发时仍能感知触摸 */
 #define AXK_TOUCH_FALLBACK_MS 15U
+/** @brief 按住时输入任务采样间隔（ms）：1000Hz 采样，配合 LVGL 即时唤醒把触摸响应压到毫秒级 */
+#define AXK_TOUCH_PRESS_POLL_MS 1U
 
 /** @brief 最近一次按下的时间戳（ms），用于空闲自动调光 */
 static volatile uint32_t s_axk_touch_last_ms;
@@ -70,6 +72,10 @@ static volatile int32_t s_axk_touch_x;          /* 逻辑坐标（已做旋转�
 static volatile int32_t s_axk_touch_y;
 /** @brief 独立输入采样任务（I2C 只在它里面做）；LVGL 读回调只拷贝快照 */
 static TaskHandle_t s_axk_touch_task;
+/** @brief LVGL 输入设备（只用于渲染任务上下文把 read timer 置 ready） */
+static lv_indev_t *s_axk_touch_indev;
+/** @brief 最近一次是否向 LVGL 通知过按压：按下期间每样本通知，抬手时补一次 */
+static uint8_t s_axk_touch_notified_down;
 /** @brief 1 = 硬件初始化完成（axk_touch_init 成功后才允许采样） */
 static volatile uint8_t s_axk_touch_ready;
 /** @brief 熄屏唤醒的那一下：从按下到抬手整段吞掉，不交给 LVGL（避免点亮瞬间误点控件） */
@@ -377,11 +383,15 @@ static void axk_touch_input_task(void *arg)
         }
         __sync_synchronize();
         s_axk_touch_seq = s_axk_touch_seq + 1U;
+        if ((down != 0U) || (s_axk_touch_notified_down != 0U)) {
+            s_axk_touch_notified_down = (down != 0U) ? 1U : 0U;
+            axk_lcd_lvgl_notify_input();    /* 唤醒 LVGL 立即读快照；抬手也补一次 */
+        }
         if (s_axk_touch_pressed != 0U) {
             /* 采样节拍上限 100Hz：TP_INT 可能每几 ms 就抖一次通知，不能让它一直
              * 打断 LVGL（高优先级任务）；按住时固定 10ms 采一次，期间累积的重复
              * 通知清掉，到点直接采（skip_wait）不再多等一个 timeout。 */
-            vTaskDelay(pdMS_TO_TICKS(10U));
+            vTaskDelay(pdMS_TO_TICKS(AXK_TOUCH_PRESS_POLL_MS));
             (void)ulTaskNotifyTake(pdTRUE, 0U);
             skip_wait = 1U;
         }
@@ -443,6 +453,8 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 
     if (pressed != 0U) {
+        /* 触摸事件在同一 LVGL 上下文：立刻把显示刷新周期切回1ms，不等100ms背光轮询 */
+        axk_backlight_lvgl_touch_kick();
 
         /* 熄屏（OFF/SLEEP，或正在渐暗到熄屏）与暗屏（DIM，或正向 DIM 渐暗）时的触摸：
          * 都只负责唤醒屏幕（回全亮）。这一按从按下到抬手都不上报 PRESSED（只回 RELEASED），
@@ -504,6 +516,19 @@ static void axk_touch_indev_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
+void axk_touch_lvgl_kick(void)
+{
+    lv_timer_t *t;
+
+    if (s_axk_touch_indev == NULL) {
+        return;
+    }
+    t = lv_indev_get_read_timer(s_axk_touch_indev);
+    if (t != NULL) {
+        lv_timer_ready(t);    /* 已在 LVGL 渲染任务上下文：把本次触摸 read timer 提前到本轮执行 */
+    }
+}
+
 int32_t axk_touch_lvgl_init(void)
 {
     lv_indev_t *indev = lv_indev_create();
@@ -511,16 +536,18 @@ int32_t axk_touch_lvgl_init(void)
     if (indev == NULL) {
         return -1;
     }
+    s_axk_touch_indev = indev;
 
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, axk_touch_indev_cb);
 
-    /* 触摸轮询 20 ms（默认周期更慢），交互优先 */
+    /* 输入任务每个新样本都会通知 LVGL 任务并把 read timer 置 ready；这里把周期降到1s作为兜底，
+     * 不再让 10ms 空轮询平白唤醒渲染任务（空闲功耗/显示 busy 的主要来源之一）。 */
     {
         lv_timer_t *t = lv_indev_get_read_timer(indev);
 
         if (t != NULL) {
-            lv_timer_set_period(t, 10U);
+            lv_timer_set_period(t, 1000U);
         }
     }
 

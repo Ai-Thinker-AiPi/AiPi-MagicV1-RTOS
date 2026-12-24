@@ -26,6 +26,7 @@
 #include "axk_lcd_co5300.h"
 #include "axk_lcd_lvgl.h"
 #include "axk_lcd_rotate.h"
+#include "axk_touch_cst820.h"
 #include "shell.h"
 
 /** @brief 渲染任务栈（字节）；xTaskCreate 的栈深单位是“字”，必须除以 sizeof(StackType_t) */
@@ -76,6 +77,21 @@ static volatile uint32_t s_last_fps;
 static volatile uint32_t s_last_flips;
 static const void *s_last_submit;
 
+
+static TaskHandle_t s_axk_lvgl_task_h;
+/** @brief 触摸输入任务刚发布了新样本：只做事件计数，实际 LVGL API 由渲染任务在自身上下文消费 */
+static volatile uint32_t s_axk_lvgl_input_seq;
+static uint32_t s_axk_lvgl_input_seen;
+
+void axk_lcd_lvgl_notify_input(void)
+{
+    TaskHandle_t h = s_axk_lvgl_task_h;
+
+    s_axk_lvgl_input_seq = s_axk_lvgl_input_seq + 1U;
+    if (h != NULL) {
+        (void)xTaskNotifyGive(h);
+    }
+}
 
 static uint32_t axk_lvgl_tick_cb(void)
 {
@@ -393,6 +409,7 @@ static void axk_lvstat_summary(void)
 static void axk_lvgl_task(void *param)
 {
     (void)param;
+    s_axk_lvgl_task_h = xTaskGetCurrentTaskHandle();
 
     for (;;) {
         static uint32_t s_log_ms;
@@ -408,6 +425,11 @@ static void axk_lvgl_task(void *param)
         uint32_t tslp;
 #endif
 
+        if (s_axk_lvgl_input_seen != s_axk_lvgl_input_seq) {
+            /* 新触摸快照：在 LVGL 上下文把 indev read timer 立即置 ready，不等固定轮询周期 */
+            s_axk_lvgl_input_seen = s_axk_lvgl_input_seq;
+            axk_touch_lvgl_kick();
+        }
         next_ms = lv_timer_handler();
         s_wakes++;
 #if AXK_LVSTAT_ENABLE
@@ -457,7 +479,7 @@ static void axk_lvgl_task(void *param)
             tsleep0 = (uint32_t)bflb_mtimer_get_time_us();
         }
 #endif
-        vTaskDelay(pdMS_TO_TICKS(next_ms));
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(next_ms));
 #if AXK_LVSTAT_ENABLE
         if (s_lvstat_on != 0U) {
             tslp = (uint32_t)bflb_mtimer_get_time_us() - tsleep0;

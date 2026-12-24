@@ -43,6 +43,14 @@ bool axk_backlight_is_dim(void);
 
 
 /**
+ * @brief 在 LVGL 触摸回调上下文把显示刷新周期立即切到交互档（1ms）
+ *
+ * @return void
+ * @note 只能由 LVGL 任务上下文调用；用于消除动态刷新轮询的 ≤100ms 切换延迟。
+ */
+void axk_backlight_lvgl_touch_kick(void);
+
+/**
  * @brief 设置“自动休眠（无操作后）”时长（系统设置 ST4）
  *
  * @param[in] ms 毫秒；0 = 永不（同时关闭自动 DIM/OFF）
