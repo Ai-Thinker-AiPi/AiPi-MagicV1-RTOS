@@ -216,6 +216,15 @@ static void axk_orient_timer_cb(lv_timer_t *timer)
         s_orient_prev_valid = 0U;
         return;
     }
+    if (axk_touch_is_active()) {
+        /* 触摸最高优先级且与 IMU/RTC 共用 I2C：按住期间停掉 IMU 通讯，松手后的下一拍恢复。
+         * 清 prev/candidate 避免把触摸期间的时间差/旧姿态当成新一次去抖。 */
+        s_orient_cand = AXK_ORIENT_CAND_NONE;
+        s_orient_cand_cnt = 0U;
+        s_orient_settling = 0U;
+        s_orient_prev_valid = 0U;
+        return;
+    }
     if (axk_imu_read(&x, &y, &z) != 0) {
         /* 读失败：清空计数，避免中断时长被算进去抖/settle、恢复后首样本就应用 */
         s_orient_cand = AXK_ORIENT_CAND_NONE;

@@ -13,6 +13,7 @@
 #define AXK_TOUCH_CST820_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 /** @brief CST820 7 bit I2C 地址 */
 #define AXK_TOUCH_CST820_ADDR        0x15U
@@ -81,6 +82,14 @@ void axk_touch_lvgl_kick(void);
  * @note 触摸上报寄存器映射厂商未公开在数据手册里，上板时先用它抓原始字节定位。
  */
 int32_t axk_touch_read_raw(uint8_t reg, uint8_t *buf, uint8_t len);
+
+/**
+ * @brief 当前触摸采样是否处于按下状态（供 RTC/IMU 周期通讯让路）
+ *
+ * @return bool true=正在触摸；false=未触摸/已松开
+ * @note 读的是输入任务最近发布的快照，可在任意任务只读。
+ */
+bool axk_touch_is_active(void);
 
 /**
  * @brief 距上一次触摸按下的毫秒数

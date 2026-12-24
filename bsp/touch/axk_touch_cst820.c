@@ -564,6 +564,11 @@ int32_t axk_touch_lvgl_init(void)
     return 0;
 }
 
+bool axk_touch_is_active(void)
+{
+    return (s_axk_touch_pressed != 0U);
+}
+
 uint32_t axk_touch_idle_ms(void)
 {
     return bflb_mtimer_get_time_ms() - s_axk_touch_last_ms;

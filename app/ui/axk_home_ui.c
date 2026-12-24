@@ -7375,7 +7375,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     }
     s_refresh_count++;
 
-    if (axk_rtc_read(&tm) == 0) {
+    if (!axk_touch_is_active() && (axk_rtc_read(&tm) == 0)) {
         axk_home_update_time(&tm);
     }
 
