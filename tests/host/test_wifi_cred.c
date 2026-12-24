@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "FreeRTOS.h"
+#include "semphr.h"
 #include "axk_wifi_cred.h"
 #include "axk_crc32.h"
 
@@ -33,6 +35,12 @@ int axk_board_flash_erase(uint32_t addr, uint32_t len)
     memset(g_flash, 0xFF, sizeof(g_flash));
     return 0;
 }
+
+/* host mutex stubs (cred module uses a FreeRTOS mutex to guard its static workspace) */
+static int g_lock_depth;
+SemaphoreHandle_t xSemaphoreCreateMutex(void) { static int dummy; return &dummy; }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks) { (void)sem; (void)ticks; g_lock_depth++; return pdTRUE; }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) { (void)sem; g_lock_depth--; return pdTRUE; }
 
 typedef struct {
     uint32_t magic, ver;
@@ -143,6 +151,8 @@ int main(void)
     /* 6) clear */
     CHECK(axk_wifi_cred_clear() == 0);
     CHECK(axk_wifi_cred_count() == 0U);
+
+    CHECK(g_lock_depth == 0);
 
     if (g_fail != 0) {
         printf("FAILED (%d of %d checks failed)\n", g_fail, g_checks);

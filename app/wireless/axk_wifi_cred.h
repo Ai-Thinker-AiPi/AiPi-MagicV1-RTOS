@@ -9,6 +9,9 @@
 #include <stdbool.h>
 
 #define AXK_WIFI_CRED_MAX_HISTORY 10U
+
+/** @brief 初始化凭据模块互斥锁（在创建 axk_wifi 任务前调用一次） */
+void axk_wifi_cred_init(void);
 typedef struct { char ssid[33]; char key[65]; uint8_t bssid[6]; uint16_t freq1; uint16_t freq2; uint32_t last_seq; } axk_wifi_cred_entry_t;
 uint32_t axk_wifi_cred_count(void);
 bool axk_wifi_cred_get(uint32_t index, axk_wifi_cred_entry_t *out);

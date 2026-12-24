@@ -770,6 +770,7 @@ int32_t axk_wifi_start(const char *ssid_24g, const char *ssid_5g, const char *ke
     if (s_axk_wifi_scan_lock == NULL) {
         s_axk_wifi_scan_lock = xSemaphoreCreateMutex();
     }
+    axk_wifi_cred_init();
     if (xTaskCreate(axk_wifi_task, "axk_wifi", (4U * 1024U) / sizeof(StackType_t), NULL, tskIDLE_PRIORITY + 3U,
                     &s_axk_wifi_task) != pdPASS) {
         s_axk_wifi_task = NULL;
