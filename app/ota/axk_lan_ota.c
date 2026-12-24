@@ -39,6 +39,7 @@
 #define AXK_LO_RX_CAP          1024U
 #define AXK_LO_BLK_SIZE        16384U
 #define AXK_LO_HDR_MAX         400U
+#define AXK_LO_DL_TIMEOUT_MS   600000U   /* 整包下载/写 bank 超时：10 分钟 */
 /* lwIP recv callback → OTA task ring；回调只拷贝并立即 tcp_recved，Flash 写放回任务上下文 */
 #define AXK_LO_DL_RING_SIZE    262144U
 #define AXK_LO_DL_RING_MASK    (AXK_LO_DL_RING_SIZE - 1U)
@@ -902,7 +903,8 @@ static int axk_lo_download(void)
         bool ps_was_wanted = axk_wifi_ps_wanted_get();
 
         /* HTTP 下载期间退出 WiFi DTIM 省电：listen_interval=10 时吞吐会掉到极低，
-         * 120s 超时只下到约 1MB。下载结束后恢复原来的期望态。 */
+         * 原先 120s 超时在 2.4G 下只下到约 1MB；整包下载超时放宽到 10 分钟。
+         * 下载结束后恢复原来的期望态。 */
         if (ps_was_wanted) {
             (void)axk_wifi_ps_set(false);
         }
@@ -913,8 +915,9 @@ static int axk_lo_download(void)
             axk_lo_set_state(AXK_LAN_OTA_FAILED);
             return -11;
         }
-        AXK_LOGI("[lanota] http start (dl on, timeout 120s, ps_off=%u)", (unsigned)ps_was_wanted);
-        rc = axk_lo_http_start(url, 1U, NULL, 0U, 120000U);
+        AXK_LOGI("[lanota] http start (dl on, timeout %us, ps_off=%u)",
+                 (unsigned)(AXK_LO_DL_TIMEOUT_MS / 1000U), (unsigned)ps_was_wanted);
+        rc = axk_lo_http_start(url, 1U, NULL, 0U, AXK_LO_DL_TIMEOUT_MS);
         if (s_lo_manifest.compression == AXK_LO_FORMAT_XZ) {
             axk_lo_dl_xz_end();
         }
