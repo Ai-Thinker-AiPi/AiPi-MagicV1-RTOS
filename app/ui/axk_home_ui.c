@@ -6524,23 +6524,23 @@ static void axk_set_open_done(lv_anim_t *a)
     }
 }
 
+static lv_timer_t *s_set_close_cleanup_timer;
+
 /**
- * @brief 设置页折叠动画完成回调：释放页面/清动画状态
+ * @brief 折叠后延迟释放设置页全部对象
+ *
+ * 之前 close_done 内同步删除整棵 ST 页/更新页 LVGL 对象：动画最后一步刚到屏幕底部，
+ * 主页还没绘制就花几十 ms 删树 → 用户看到「折叠回到主页停一下」。改为动画完成后
+ * 延迟 60ms：先让主页露出并渲染一帧，再在空闲拍删对象。若期间用户又开始上滑，
+ * 清理 timer 会被取消，旧页被复用，不会误删正在用的页面。
  */
-static void axk_set_close_done(lv_anim_t *a)
+static void axk_set_close_cleanup_now(void)
 {
     uint8_t i;
 
-    (void)a;
     if (s_set == NULL) {
         return;
     }
-    lv_obj_set_pos(s_set, 0, 460);
-    lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
-    s_set_closing = 0U;
-    s_set_animating = 0U;
-    axk_set_slide_end(false);          /* 关闭完成：恢复圆角（cover 已删） */
-    /* 折叠：pending 状态清掉（下面照旧全量 release） */
     s_set_pg_pending_release = 0U;
     s_upd_pg_pending_release = 0U;
     s_upd_root_pending_delete = 0U;
@@ -6567,10 +6567,69 @@ static void axk_set_close_done(lv_anim_t *a)
     for (i = 0U; i < AXK_SET_P_NUM; i++) {
         axk_set_page_release(i);           /* 折叠：设置页全部内容释放 */
     }
+    AXK_LOGI("[ui] set closed cleanup done (pages released)");
+}
+
+static void axk_set_close_cleanup_timer_cb(lv_timer_t *t)
+{
+    s_set_close_cleanup_timer = NULL;
+    lv_timer_delete(t);
+    /* 用户在延迟窗口内又开始手势：保留已建页面供复用，交给下一次折叠再回收。 */
+    if ((s_set_open != 0U) || (s_set_closing != 0U) || (s_set_animating != 0U) ||
+        (s_set_drag != 0U) || (s_set_drag_shown != 0U) ||
+        (s_set_close_drag != 0U) || (s_set_close_shown != 0U)) {
+        return;
+    }
+    axk_set_close_cleanup_now();
+}
+
+static void axk_set_close_cleanup_schedule(void)
+{
+    if (s_set_close_cleanup_timer != NULL) {
+        return;
+    }
+    s_set_close_cleanup_timer = lv_timer_create(axk_set_close_cleanup_timer_cb, 60U, NULL);
+    if (s_set_close_cleanup_timer == NULL) {
+        axk_set_close_cleanup_now();
+    }
+}
+
+static void axk_set_close_cleanup_cancel(void)
+{
+    if (s_set_close_cleanup_timer != NULL) {
+        lv_timer_delete(s_set_close_cleanup_timer);
+        s_set_close_cleanup_timer = NULL;
+        AXK_LOGI("[ui] set close cleanup cancelled (reopened)");
+    }
+}
+
+/**
+ * @brief 设置页折叠动画完成回调：隐藏页面并预约延迟释放（避免起帧停顿）
+ */
+static void axk_set_close_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_set == NULL) {
+        return;
+    }
+    lv_obj_set_pos(s_set, 0, 460);
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+    s_set_closing = 0U;
+    s_set_animating = 0U;
+    axk_set_slide_end(false);          /* 关闭完成：恢复圆角（cover 已删） */
+    s_set_pg_pending_release = 0U;
+    s_upd_pg_pending_release = 0U;
+    s_upd_root_pending_delete = 0U;
+    s_set_release_hold = 0U;
+    if (s_set_release_timer != NULL) {
+        lv_timer_delete(s_set_release_timer);
+        s_set_release_timer = NULL;
+    }
     s_upd_active = 0U;
     s_upd_animating = 0U;
     s_set_cur = AXK_SET_P_MAIN;
-    AXK_LOGI("[ui] set closed (pages released)");
+    AXK_LOGI("[ui] set closed (cleanup deferred 60ms)");
+    axk_set_close_cleanup_schedule();
 }
 
 /**
@@ -6600,6 +6659,7 @@ static void axk_set_open_commit(void)
     if ((s_set == NULL) || (s_set_open != 0U) || (s_set_closing != 0U)) {
         return;
     }
+    axk_set_close_cleanup_cancel();   /* 延迟清理窗口内又打开：取消回收，复用旧页 */
     s_set_open = 1U;
     s_set_closing = 0U;
     s_set_animating = 1U;
@@ -6982,6 +7042,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             s_rgb_drag_shown = 0U;
             s_cc_drag = 0U;
             s_cc_drag_shown = 0U;
+            axk_set_close_cleanup_cancel();   /* 折叠后60ms内又开始上滑：保留旧页复用 */
             lv_obj_remove_flag(s_set, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_set);
             axk_set_slide_begin();          /* 跟手中：撤 cover + 临时方角（不遮住上方主页） */
