@@ -4895,6 +4895,13 @@ static void axk_set_page_main_create(lv_obj_t *pg)
         lv_obj_t *it = axk_home_box(pg, 12, y, 436, ih, 19, AXK_SET_COL_CARD, LV_OPA_COVER,
                                     AXK_SET_COL_CARDBD, LV_OPA_COVER, 1);
         lv_obj_t *ic = axk_home_pic(it, icons[i], 15, (ih - 33) / 2);
+        if (i == 1) {
+            /* 预览稿：WiFi 线条图标 34×34、#4AA3FF。复用 18px 图源，以左上角为锚放大约 34px 并重上色。 */
+            lv_image_set_pivot(ic, 0, 0);
+            lv_image_set_scale(ic, 484U);
+            lv_obj_set_style_image_recolor(ic, lv_color_hex(0x4AA3FFU), 0);
+            lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, 0);
+        }
         if (i == 4) {
             lv_obj_set_style_image_recolor(ic, lv_color_hex(0xFF6B6DU), 0);
             lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, 0);
