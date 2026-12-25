@@ -45,6 +45,7 @@
 #include "axk_orient.h"
 
 #include "bflb_mtimer.h"
+#include "shell.h"
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
@@ -1051,6 +1052,7 @@ static axk_wifi_prov_state_t s_wfg_pst_seen; /* 上一轮 poll 已处理的配�
 static uint8_t s_wfg_prev_enabled;          /* 进入配网前 WiFi 是否 enabled（退出按原状态恢复，A6） */
 static uint8_t s_wfg_restore_on;            /* 关闭后是否把 WiFi 恢复为 enabled */
 static volatile uint8_t s_wfg_paused;       /* 1=worker 为配网暂停过 STA（此时 enabled=0 是自找的，不是用户设置） */
+static volatile uint8_t s_dbg_wfg_req;      /* 1=open 2=close（wfg 调试命令，由 1s 刷新 timer 在 LVGL 上下文消费） */
 static uint8_t s_wfg_ap_was_conn;        /* 本会话见过 AP 客户端已连接（离开兜底只在曾连接过时启用，防 AP_STA_ADD 未到就误回退） */
 /* 配网门户的启停（A7）：LVGL 回调里不再 vTaskDelay(300)/同步 portal_start（擦写配网页 Flash 会卡帧），
  * 改为给 worker 投递「带参数的命令消息」到 FreeRTOS 队列，worker 在独立任务里阻塞等队列。
@@ -8325,6 +8327,16 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     axk_rtc_time_t tm;
     uint8_t gc_visible;
 
+    if (s_dbg_wfg_req != 0U) {
+        uint8_t req = s_dbg_wfg_req;
+
+        s_dbg_wfg_req = 0U;
+        if ((req == 1U) && (s_wfg_modal == NULL)) {
+            axk_home_wfg_open();
+        } else if ((req == 2U) && (s_wfg_modal != NULL)) {
+            axk_home_wfg_close();
+        }
+    }
     axk_gcard_preview_poll(s_home_screen);
     gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
                   (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
@@ -8773,3 +8785,17 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     AXK_LOGI("[ui] home built (V7 narrow clock / stretched cards, blue)");
     return s;
 }
+
+/** @brief 调试用：wfg open | close（由 LVGL 1s 刷新 timer 在 LVGL 上下文消费） */
+static int wfg_cmd(int argc, char **argv)
+{
+    if ((argc >= 2) && (strcmp(argv[1], "open") == 0)) {
+        s_dbg_wfg_req = 1U;
+    } else if ((argc >= 2) && (strcmp(argv[1], "close") == 0)) {
+        s_dbg_wfg_req = 2U;
+    } else {
+        AXK_LOGI("wfg: open | close");
+    }
+    return 0;
+}
+SHELL_CMD_EXPORT_ALIAS(wfg_cmd, wfg, "WiFi guide debug: wfg open|close");
