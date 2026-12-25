@@ -148,7 +148,22 @@ int main(void)
     CHECK(axk_wifi_cred_get(0U, &e) && strcmp(e.ssid, "Net05") == 0 && strcmp(e.key, "newpw") == 0);
     CHECK(axk_wifi_cred_get(1U, &e) && strcmp(e.ssid, "Net10") == 0);
 
-    /* 6) clear */
+    /* 6) cred generation: save/clear bump it (WLAN state signature O(1) depends on it changing) */
+    {
+        uint32_t g0 = axk_wifi_cred_generation();
+
+        CHECK(axk_wifi_cred_save("GenNet", "pw", 2412U, 0U, NULL) == 0);
+        CHECK(axk_wifi_cred_generation() != g0);
+        g0 = axk_wifi_cred_generation();
+        CHECK(axk_wifi_cred_save("GenNet", "pw", 2412U, 0U, NULL) == 0);
+        CHECK(axk_wifi_cred_generation() != g0);
+        g0 = axk_wifi_cred_generation();
+        CHECK(axk_wifi_cred_clear() == 0);
+        CHECK(axk_wifi_cred_generation() != g0);
+        CHECK(axk_wifi_cred_count() == 0U);
+    }
+
+    /* 7) clear */
     CHECK(axk_wifi_cred_clear() == 0);
     CHECK(axk_wifi_cred_count() == 0U);
 
