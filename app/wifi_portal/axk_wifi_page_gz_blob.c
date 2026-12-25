@@ -1,6 +1,7 @@
 /**
  * @file    axk_wifi_page_gz
  * @brief   AiPi 配网页的 gzip 压缩版本（12391 字节 / 原 38456 字节）：Accept-Encoding: gzip 的客户端发这份
+ *          由 tools/portal/gen_wifi_page_blob.py 从 tools/portal/axk_wifi_page.html 生成
  */
 #include <stdint.h>
 #include "axk_ui_res.h"

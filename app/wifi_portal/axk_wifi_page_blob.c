@@ -1,7 +1,7 @@
 /**
  * @file    axk_wifi_page_blob
  * @brief   AiPi 配网页（手机 Web）源内容：编译进固件，首次进入配网时写入 Flash 0x300000
- *          源: /mnt/d/Users/Seahi/WorkBuddy/塞尔达开源项目/AiPi配网页_手机Web.html（38456 字节）
+ *          源: tools/portal/axk_wifi_page.html（38456 字节）—— 由 tools/portal/gen_wifi_page_blob.py 生成，勿手改
  */
 #include <stdint.h>
 #include "axk_ui_res.h"

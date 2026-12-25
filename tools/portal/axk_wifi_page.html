@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F2F2F7">
+<meta name="format-detection" content="telephone=no">
+<title>小安魔盒1代 · WiFi 配网</title>
+<!--
+  AiPi 配网页面（iPhone / iOS 风格 · 内置 Web / Captive Portal 单文件）
+  ------------------------------------------------------------
+  · 单文件自包含：无外部 CSS / JS / 字体 / 图片请求，可整体嵌入固件（约 30KB）
+  · 由设备 SoftAP 提供：http://192.168.4.1/ ；手机连上 AiPi-MagicV1-xxxx 热点后，
+    iOS Captive Portal（CNA）会自动弹出本页；未弹出时用 Safari 打开该地址
+  · 交互：点选 WiFi 后从底部滑出密码输入弹窗（iOS Bottom Sheet）→ 连接 →
+    配网中 → 成功 / 失败弹窗；选「其他…」可手动填 SSID + 密码
+  · 接入真实固件：替换下方 JS「设备接口」段的 scanNetworks() 与 submitWifi()，
+    当前为本地模拟（?demo=fail 可预览失败弹窗）
+  · 仅提交 WiFi 名称与密码给设备，不在前端保存或上报
+-->
+<style>
+  :root{
+    --bg:#F2F2F7;--card:#FFFFFF;--label:#000000;--sep:rgba(60,60,67,.22);
+    --blue:#007AFF;--green:#34C759;--red:#FF3B30;--gray:#8E8E93;--gray2:#AEAEB2;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html{-webkit-text-size-adjust:100%}
+  body{background:var(--bg);color:var(--label);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","PingFang SC","Helvetica Neue",Arial,sans-serif;min-height:100vh;-webkit-font-smoothing:antialiased}
+  [hidden]{display:none!important}
+  button,input{font-family:inherit}
+  body.modal-open{overflow:hidden}
+  .page{max-width:430px;margin:0 auto;padding:10px 16px 30px;padding:10px 16px calc(30px + env(safe-area-inset-bottom))}
+  .top{padding:6px 0 0}
+  .logo{display:block;width:88px;height:21px;color:#1C1C1E}
+  .logo svg{display:block;width:100%;height:100%}
+  h1{margin-top:14px;font-size:32px;font-weight:700;letter-spacing:.2px;line-height:1.2}
+  .lead{margin-top:4px;font-size:15px;line-height:1.45;color:var(--gray);letter-spacing:.1px}
+
+  .sec-h{display:flex;align-items:baseline;justify-content:space-between;padding:20px 16px 6px}
+  .sec-h span{font-size:13px;line-height:18px;color:#6D6D72;letter-spacing:.2px}
+  .linkbtn{display:inline-flex;align-items:center;gap:4px;min-height:22px;padding:0;border:none;background:transparent;color:var(--blue);font-size:15px;line-height:20px;letter-spacing:-.1px}
+  .linkbtn svg{width:14px;height:14px;display:block}
+  .linkbtn.scanning svg{animation:spin .8s linear infinite;-webkit-animation:spin .8s linear infinite;transform-origin:50% 50%;-webkit-transform-origin:50% 50%;transform-box:fill-box}
+
+  .group{background:var(--card);border-radius:10px;overflow:hidden}
+  .cell{display:flex;align-items:center;gap:10px;min-height:50px;padding:0 16px;border-bottom:.5px solid var(--sep);font-size:17px;line-height:22px;color:var(--label);letter-spacing:-.2px}
+  .cell:last-child{border-bottom:none}
+
+  .net{width:100%;border:none;background:var(--card);text-align:left;cursor:pointer;-webkit-appearance:none}
+  .net:active{background:#E5E5EA}
+  .net .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cur .chk{display:flex;align-items:center;justify-content:center;width:18px;height:18px;flex:none;margin-left:-2px;color:var(--blue)}
+  .cur .chk svg{width:15px;height:15px;display:block}
+  .lk{display:flex;align-items:center;color:var(--gray);flex:none}
+  .lk svg{width:14px;height:14px;display:block}
+  .sig{display:inline-flex;align-items:flex-end;gap:2px;height:13px;flex:none}
+  .sig i{width:3px;border-radius:1px;background:#D1D1D6;display:block}
+  .sig i:nth-child(1){height:5px}.sig i:nth-child(2){height:9px}.sig i:nth-child(3){height:13px}
+  .sig i.on{background:#48484A}
+  .cur .sub{flex:none;font-size:15px;color:var(--gray);letter-spacing:-.1px}
+  .other{width:100%;border:none;background:var(--card);text-align:left;cursor:pointer;-webkit-appearance:none;color:var(--blue)}
+  .other:active{background:#E5E5EA}
+  .other .plus{display:flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:-2px;color:var(--blue);flex:none}
+  .other .plus svg{width:16px;height:16px;display:block}
+
+  .foot{margin:7px 16px 0;font-size:13px;line-height:1.45;color:#6D6D72;letter-spacing:.1px}
+  .foot.err{color:var(--red);font-weight:500}
+
+  .help{margin-top:10px;padding:0 4px}
+  .help summary{list-style:none;display:flex;align-items:center;justify-content:center;gap:3px;padding:6px 0;color:var(--blue);font-size:15px;letter-spacing:-.1px;cursor:pointer}
+  .help summary::-webkit-details-marker{display:none}
+  .help summary::after{content:"›";font-size:17px;line-height:1;display:inline-block;transition:transform .18s}
+  .help[open] summary::after{transform:rotate(90deg)}
+  .help p{margin-top:6px;padding:0 8px;font-size:13px;line-height:1.7;color:#6D6D72;letter-spacing:.1px}
+
+  .statecard{border-radius:10px;background:var(--card);padding:26px 16px 18px;text-align:center;margin-top:20px}
+  .statecard h2{margin-top:14px;font-size:21px;font-weight:600;line-height:26px;letter-spacing:-.2px;color:var(--label)}
+  .state-p{max-width:300px;margin:6px auto 0;font-size:14px;line-height:1.5;color:#6D6D72;letter-spacing:.1px}
+  .state-p b{font-weight:600;color:var(--label)}
+  .iosspin{position:relative;width:32px;height:32px;margin:2px auto 0}
+  .iosspin i{position:absolute;left:50%;top:2px;width:3.5px;height:9px;margin-left:-1.75px;border-radius:2px;background:var(--gray);transform-origin:1.75px 14px;-webkit-transform-origin:1.75px 14px;animation:iosfade 1s linear infinite;-webkit-animation:iosfade 1s linear infinite}
+  .iosspin i:nth-child(1){transform:rotate(0deg);animation-delay:-.875s}
+  .iosspin i:nth-child(2){transform:rotate(45deg);animation-delay:-.75s}
+  .iosspin i:nth-child(3){transform:rotate(90deg);animation-delay:-.625s}
+  .iosspin i:nth-child(4){transform:rotate(135deg);animation-delay:-.5s}
+  .iosspin i:nth-child(5){transform:rotate(180deg);animation-delay:-.375s}
+  .iosspin i:nth-child(6){transform:rotate(225deg);animation-delay:-.25s}
+  .iosspin i:nth-child(7){transform:rotate(270deg);animation-delay:-.125s}
+  .iosspin i:nth-child(8){transform:rotate(315deg);animation-delay:0s}
+  @keyframes iosfade{0%{opacity:1}100%{opacity:.2}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @-webkit-keyframes iosfade{0%{opacity:1}100%{opacity:.2}}
+  @-webkit-keyframes spin{to{-webkit-transform:rotate(360deg)}}
+
+  .steps{list-style:none;margin:20px 0 0;text-align:left;border-top:.5px solid var(--sep)}
+  .steps li{display:flex;align-items:center;gap:10px;height:46px;border-bottom:.5px solid var(--sep);font-size:15px;color:var(--gray);letter-spacing:-.1px}
+  .steps li:last-child{border-bottom:none}
+  .sico{position:relative;width:20px;height:20px;border-radius:50%;border:1.5px solid #C7C7CC;flex:none;display:flex;align-items:center;justify-content:center}
+  .steps li.active{color:var(--label);font-weight:500}
+  .steps li.active .sico{border-color:#E5E5EA;border-top-color:var(--blue);border-right-color:var(--blue);animation:spin .8s linear infinite;-webkit-animation:spin .8s linear infinite}
+  .steps li.done{color:var(--label)}
+  .steps li.done .sico{background:var(--blue);border-color:var(--blue)}
+  .steps li.done .sico::after{content:"";position:absolute;left:5px;top:3px;width:4px;height:8px;border-right:2px solid #fff;border-bottom:2px solid #fff;transform:rotate(42deg)}
+
+  .bigico{width:64px;height:64px;margin:0 auto;border-radius:50%;display:flex;align-items:center;justify-content:center}
+  .bigico svg{width:32px;height:32px;display:block}
+  .bigico.ok{background:var(--green);color:#fff}
+  .kv{justify-content:space-between}
+  .kv .lbl{flex:none;color:var(--label)}
+  .kv .val{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--gray);text-align:right;font-size:17px}
+  .done-actions{margin-top:16px}
+  .primary{display:flex;align-items:center;justify-content:center;width:100%;height:50px;margin-top:22px;border:none;border-radius:14px;background:var(--blue);color:#fff;font-size:17px;font-weight:600;letter-spacing:.2px;-webkit-appearance:none}
+  .primary:active{background:#0062CC}
+  .done-actions .primary{margin-top:0}
+  .foot.center{text-align:center;margin:12px 0 0}
+
+  /* 底部滑出密码弹窗（iOS Bottom Sheet） */
+  .sheet-mask{position:fixed;top:0;right:0;bottom:0;left:0;inset:0;z-index:25;background:rgba(0,0,0,.36);display:flex;align-items:flex-end;justify-content:center;opacity:0;transition:opacity .26s ease}
+  .sheet-mask.show{opacity:1}
+  .sheet{width:100%;max-width:430px;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 16px;padding:8px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -12px 40px rgba(0,0,0,.16);transform:translateY(100%);transition:transform .3s cubic-bezier(.32,.72,0,1);max-height:92vh;max-height:var(--sheet-max,92vh);overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+  .sheet-mask.show .sheet{transform:translateY(0)}
+  /* 键盘弹起：弹窗贴键盘上沿，底部不再留 Home 指示条安全区 */
+  .sheet-mask.kb-open .sheet{padding-bottom:16px}
+  .grab{width:36px;height:5px;border-radius:3px;background:#C7C7CC;margin:0 auto 12px}
+  .sh-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;height:44px}
+  .sh-icon{display:flex;align-items:center;justify-content:center;width:42px;height:42px;flex:none;border:none;border-radius:50%;-webkit-appearance:none}
+  .sh-icon svg{display:block}
+  .sh-x{background:#F2F2F7;color:#1C1C1E}
+  .sh-x:active{background:#E5E5EA}
+  .sh-ok{background:#E9E9EB;color:#AEAEB2;transition:background-color .2s,color .2s}
+  .sh-ok:active{background:#DCDCE0}
+  .sh-ok.ready{background:var(--green);color:#fff}
+  .sh-ok.ready:active{background:#2DBE55}
+  .sh-title{flex:1;min-width:0;text-align:center;font-size:17px;font-weight:600;line-height:22px;letter-spacing:-.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sh-sub{margin-top:2px;font-size:13px;color:var(--gray);text-align:center;line-height:18px;letter-spacing:.1px}
+  .sh-field{position:relative;display:flex;align-items:center;gap:10px;margin-top:14px;height:50px;padding:0 14px;border-radius:12px;background:var(--bg);border:1px solid transparent}
+  .sh-field:focus-within{border-color:rgba(0,122,255,.5);box-shadow:0 0 0 3px rgba(0,122,255,.12)}
+  .sh-field input{flex:1;min-width:0;height:48px;padding:0;border:none;background:transparent;font-size:17px;color:var(--label);outline:none;text-align:left;letter-spacing:-.2px;-webkit-appearance:none}
+  .sh-field input::placeholder{color:var(--gray2)}
+  .eye{display:flex;align-items:center;justify-content:center;width:38px;height:42px;margin-right:-10px;flex:none;border:none;background:transparent;color:var(--gray)}
+  .eye svg{width:20px;height:20px;display:block}
+  /* 默认（输入中，密码是圆点）：显示「带斜线的闭眼」；.show=明文：显示睁眼 */
+  .eye .eye-open{display:none}
+  .eye.show .eye-closed{display:none}
+  .eye.show .eye-open{display:block}
+  .sh-err{margin:8px 4px 0;text-align:left}
+
+  /* iOS 风格提示框（配网失败） */
+  .alert-mask{position:fixed;top:0;right:0;bottom:0;left:0;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:0 34px;background:rgba(0,0,0,.26);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+  .ios-alert{width:100%;max-width:280px;background:rgba(249,249,249,.95);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);border-radius:14px;overflow:hidden;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.24)}
+  .ios-alert .a-title{padding:19px 16px 0;font-size:17px;font-weight:600;line-height:22px;color:#000;letter-spacing:-.2px}
+  .ios-alert .a-msg{padding:4px 16px 17px;font-size:13px;line-height:1.38;color:#000;letter-spacing:-.1px}
+  .ios-alert .a-actions{display:flex;border-top:.5px solid rgba(60,60,67,.22)}
+  .ios-alert .a-actions button{flex:1;height:44px;border:none;background:transparent;color:var(--blue);font-size:17px;letter-spacing:-.2px}
+  .ios-alert .a-actions button:active{background:rgba(0,0,0,.05)}
+  .ios-alert .a-actions button + button{border-left:.5px solid rgba(60,60,67,.22)}
+  .ios-alert .a-actions button.bold{font-weight:600}
+
+  .toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));z-index:40;max-width:86vw;padding:10px 16px;border-radius:999px;background:rgba(28,28,30,.92);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#fff;font-size:13px;font-weight:500;letter-spacing:.1px;white-space:nowrap;opacity:0;transform:translate(-50%,14px);transition:opacity .2s,transform .2s;pointer-events:none}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  @media (prefers-reduced-motion:reduce){.sheet,.sheet-mask{transition:none}}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="logo"><svg viewBox="0 0 772.77 185.25" fill="currentColor" aria-label="AiPi"><path d="M421.57.15h-65.7c-5.1,0-7.8.9-11.5,3.8-1.3,1.1-2.6,3.4-3.8,7.1-2.5,7.3-7.2,20.8-14.2,40.5,0,.2,0,.4.2.5h72.3c2.2,0,4.3-1.2,6.1-3.5v-.2c.1,0,16.9-47.5,16.9-47.5,0-.3,0-.6-.3-.7h-.2" vector-effect="non-scaling-stroke"/><path d="M433.77,51.95h135.5c.3,0,.5,0,.8.2,2.3,1,3.1,2.6,2.2,4.8-4.6,12.7-7.2,19.8-7.7,21.3-1.1,3.6-2.6,6.2-4.3,7.6-2.8,2.3-5.7,3.5-8.6,3.5h-111.5c-5.4,0-9.3.4-11.5,1.3-5.3,2.1-9.6,5.6-12.7,10.8,0,0,0,.2-.1.2l-29.3,83.1c0,.2,0,.3.2.4h77.5c.2,0,.5-.2.5-.4,5.3-15.5,9.4-27.5,12.4-36.2,2.1-5.9,5.6-7.5,12-7.5h91.8c19.3-.3,35.9-12.1,45.5-27.9,2.7-4.5,5.8-12,9.3-22.6,6.8-20.7,11.4-34.3,13.7-40.9,1.9-5.3,3-9.5,3.3-12.4,2.4-18.4-8-37-28.1-37h-173c-.3,0-.6.2-.7.5l-17.9,50.7c0,.2,0,.5.3.6h.2" vector-effect="non-scaling-stroke"/><path d="M772.27.15h-65.8c-5.1,0-7.9.9-11.5,3.8-1.3,1.1-2.6,3.4-3.9,7.1-2.5,7.4-7.2,20.9-14.2,40.5,0,.2,0,.4.2.5h72.5c2.2,0,4.3-1.2,6.1-3.5,0,0,.1-.2.2-.2L772.77.75c0-.3,0-.6-.3-.7h-.2" vector-effect="non-scaling-stroke"/><path d="M194.27,77.15c-.9,15-2.1,32.1-3.5,51.5,0,1.3-.7,2.4-1.7,3.3-20.2,17.3-41,34.9-62.3,52.9,0,0-.1.2,0,.3h133.7c3.3,0,5-1.4,5.2-4.3,3.3-48.6,7.3-108.7,12-180.4,0-.2-.2-.4-.4-.4h-72.9c-7.1-.2-12.3.2-15.5,1.2-5.7,1.7-10.3,4.2-13.5,7.5C132.07,51.65,73.97,109.15.97,181.15c-.9.9-1.2,2.1-.8,3.5,0,.3.3.5.6.5h83.4c.3,0,.6,0,.9-.3l108.9-107.9c.1-.1.3-.1.4,0v.2" vector-effect="non-scaling-stroke"/><path d="M279.37,185.15h77.5c.2,0,.4,0,.5-.3l40.1-113.9c0-.1,0-.3-.2-.3h-65c-5.5,0-8.7.9-12.5,3.9-1.3,1-2.8,3.9-4.4,8.5-13,36.6-25,70.5-36.1,101.9,0,0,0,.2.1.3h0" vector-effect="non-scaling-stroke"/><path d="M629.77,185.05h77.6c.2,0,.4,0,.5-.2l40.3-113.9c0-.1,0-.3-.2-.3h-65c-5.5,0-8.7.9-12.5,3.9-1.3,1-2.8,3.9-4.5,8.5-13,36.6-25.1,70.5-36.3,101.8,0,0,0,.2.1.3h0" vector-effect="non-scaling-stroke"/></svg></div>
+    <h1>WiFi 配网</h1>
+    <p class="lead">将小安魔盒1代连接到家里的 WiFi</p>
+  </header>
+
+  <main id="formView">
+    <div class="sec-h"><span>当前 WiFi</span></div>
+    <div class="group">
+      <div class="cell cur">
+        <span class="chk"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.6l3.4 3.4L13.2 4.2"/></svg></span>
+        <span class="nm" id="apName">未连接</span>
+        <span class="sub" id="apSub">—</span>
+      </div>
+    </div>
+
+    <div class="sec-h">
+      <span>选取网络</span>
+      <button class="linkbtn" id="rescan" type="button" aria-label="刷新网络列表">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v5h-5"/></svg>刷新
+      </button>
+    </div>
+    <div class="group" id="netList"></div>
+    <p class="foot">点「刷新」搜索附近 WiFi（约需 5–10 秒）；也可点「其他…」手动填写，或点选网络后输入密码。</p>
+
+    <details class="help">
+      <summary>连接不上？</summary>
+      <p>1. 确认输入的是正确的 WiFi 名称与密码；<br>2. 设备离路由器近一些再试；<br>3. 列表为空时点右上角「刷新」，或点「其他…」手动填写名称。</p>
+    </details>
+  </main>
+
+  <main id="connectingView" hidden>
+    <div class="statecard">
+      <div class="iosspin" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <h2>正在配网…</h2>
+      <p class="state-p">正在把 <b id="connSsid">FAE@Seahi</b> 的配置发送给小安魔盒1代，请保持连接设备热点。</p>
+      <ul class="steps">
+        <li id="step1" class="active"><span class="sico"></span>正在连接路由器</li>
+        <li id="step2"><span class="sico"></span>获取 IP 地址</li>
+        <li id="step3"><span class="sico"></span>完成配网</li>
+      </ul>
+    </div>
+  </main>
+
+  <main id="doneView" hidden>
+    <div class="statecard">
+      <div class="bigico ok"><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 20.6l6.8 6.6L29.8 13"/></svg></div>
+      <h2>配网成功</h2>
+      <p class="state-p">小安魔盒1代已接入家庭网络，设备热点即将关闭。</p>
+    </div>
+    <div class="group" style="margin-top:16px">
+      <div class="cell kv"><span class="lbl">WiFi 名称</span><span class="val" id="doneSsid">FAE@Seahi</span></div>
+      <div class="cell kv"><span class="lbl">IP 地址</span><span class="val" id="doneIp">192.168.1.42</span></div>
+    </div>
+    <div class="done-actions"><button class="primary" id="finish" type="button">完成</button></div>
+    <p class="foot center">请将 iPhone 切换回家庭 WiFi 继续使用</p>
+  </main>
+</div>
+
+<!-- 选择 WiFi 后从底部滑出的密码弹窗 -->
+<div class="sheet-mask" id="sheetView" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="shTitle">
+    <div class="grab"></div>
+    <div class="sh-bar">
+      <button class="sh-icon sh-x" id="shCancel" type="button" aria-label="取消">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4.5 4.5l11 11M15.5 4.5l-11 11"/></svg>
+      </button>
+      <div class="sh-title" id="shTitle">连接到“FAE@Seahi”</div>
+      <button class="sh-icon sh-ok" id="shGo" type="button" aria-label="连接">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 10.4l4.1 4.1L16.4 5.6"/></svg>
+      </button>
+    </div>
+    <div class="sh-sub" id="shSub">请输入 WiFi 密码</div>
+    <label class="sh-field" id="shSsidWrap" hidden>
+      <input id="shSsid" type="text" placeholder="输入 WiFi 名称" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    </label>
+    <label class="sh-field">
+      <input id="shPwd" type="password" placeholder="输入 WiFi 密码" autocomplete="new-password" enterkeyhint="done">
+      <button class="eye" id="shEye" type="button" aria-label="显示或隐藏密码" aria-pressed="false">
+        <svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 5.7A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3.2 3.9M6.2 7.2A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5c1.3 0 2.5-.3 3.5-.8"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+      </button>
+    </label>
+    <p class="foot err sh-err" id="shErr" hidden></p>
+  </div>
+</div>
+
+<div class="alert-mask" id="failView" hidden>
+  <div class="ios-alert" role="alertdialog" aria-modal="true" aria-labelledby="failTitle">
+    <div class="a-title" id="failTitle">无法加入网络</div>
+    <div class="a-msg" id="failMsg">无法连接到 WiFi，请检查密码后重试。</div>
+    <div class="a-actions">
+      <button id="cancelFail" type="button">取消</button>
+      <button id="retry" type="button" class="bold">重新输入</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ===================== 设备接口（真实固件 /api） =====================
+     GET  /api/wifi/scan   → [{ssid, signal(1-3), lock}]（设备真扫描，可能 2~5 s）
+     POST /api/wifi        {"ssid":"...","password":"..."} → {ok:true}
+     GET  /api/wifi/status → {state:"connecting|gotip|ok|fail", step, ip, msg, sta_ssid}
+  ===================================================================== */
+  function apiJson(url, opt, timeoutMs) {
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || 15000) : null;
+    var o = opt || {};
+    if (ctrl) o.signal = ctrl.signal;
+    return fetch(url, o).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (d) {
+      if (timer) clearTimeout(timer);
+      return d;
+    }, function (e) {
+      if (timer) clearTimeout(timer);
+      throw e;
+    });
+  }
+  function normalizeScan(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (n) { return n && n.ssid; }).map(function (n) {
+      return { ssid: String(n.ssid), signal: Math.max(1, Math.min(3, n.signal | 0)), lock: !!n.lock };
+    });
+  }
+  function scanNetworks() {
+    /* 立即发起扫描（设备回 pending）；扫频时热点可能瞬断，所以之后轮询结果接口并自动重试，
+       不依赖发起扫描的那条 TCP 连接一直活着。 */
+    var started = apiJson('/api/wifi/scan', { cache: 'no-store' }, 6000).catch(function () {});
+    /* 必须等 /api/wifi/scan 的受理回包（服务端已把上一代 fresh 清 0）之后再开始轮询；
+       否则并发时 /result 可能先被处理，仍拿到上一代列表。 */
+    return started.then(function () {
+    return new Promise(function (resolve, reject) {
+      var t0 = Date.now();
+      (function poll() {
+        apiJson('/api/wifi/scan/result', { cache: 'no-store' }, 4000).then(function (d) {
+          if (Array.isArray(d)) { resolve(normalizeScan(d)); return; }
+          if (Date.now() - t0 > 30000) { reject(new Error('scan timeout')); return; }
+          setTimeout(poll, 500);
+        }, function () {
+          if (Date.now() - t0 > 30000) { reject(new Error('scan timeout')); return; }
+          setTimeout(poll, 800);
+        });
+      })();
+    });
+    });
+  }
+  function submitWifi(ssid, password) {
+    return apiJson('/api/wifi', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid: ssid, password: password || '' })
+    }, 12000).then(function (res) {
+      if (res && res.ok === false) {
+        return { ok: false, msg: res.msg || ('无法连接到 ' + ssid + '，请检查 WiFi 密码后重试。') };
+      }
+      return { ok: true };
+    }, function () {
+      return { ok: false, msg: '请求超时，请确认 iPhone 仍连接设备热点后重试。' };
+    });
+  }
+
+  /* ===================== 页面逻辑 ===================== */
+  var $ = function (id) { return document.getElementById(id); };
+  var formView = $('formView'), connectingView = $('connectingView'), doneView = $('doneView'), failView = $('failView');
+  var sheetView = $('sheetView'), netList = $('netList');
+  var shTitle = $('shTitle'), shSub = $('shSub'), shSsidWrap = $('shSsidWrap'), shSsid = $('shSsid'), shPwd = $('shPwd'), shErr = $('shErr');
+  var toast = $('toast');
+  var busy = false, sheetOpen = false;
+  var current = null;          // { ssid, lock, manual }
+  var lastAttempt = null;      // 用于失败弹窗「重新输入」
+
+  var LOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg>';
+  var PLUS_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+
+  function renderNetworks(list) {
+    netList.innerHTML = '';
+    list.forEach(function (n) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cell net';
+      b.setAttribute('data-ssid', n.ssid);
+      var bars = '';
+      for (var k = 1; k <= 3; k++) bars += '<i class="' + (k <= n.signal ? 'on' : '') + '"></i>';
+      b.innerHTML = '<span class="nm"></span>' +
+        (n.lock ? '<span class="lk">' + LOCK_SVG + '</span>' : '') +
+        '<span class="sig" aria-hidden="true">' + bars + '</span>';
+      b.querySelector('.nm').textContent = n.ssid;
+      b.addEventListener('click', function () { openSheet({ ssid: n.ssid, lock: !!n.lock, manual: false }); });
+      netList.appendChild(b);
+    });
+    var other = document.createElement('button');
+    other.type = 'button';
+    other.className = 'cell other';
+    other.innerHTML = '<span class="plus">' + PLUS_SVG + '</span><span class="nm">其他…</span>';
+    other.addEventListener('click', function () { openSheet({ ssid: '', lock: true, manual: true }); });
+    netList.appendChild(other);
+  }
+
+  /* ---------- 底部滑出密码弹窗 ---------- */
+  function clearSheetErr() { shErr.hidden = true; shErr.textContent = ''; }
+  function showSheetErr(msg) { shErr.textContent = msg; shErr.hidden = false; }
+  function updateOk() {
+    var ready;
+    if (!current) ready = false;
+    else if (current.manual) ready = shSsid.value.trim().length > 0 && shPwd.value.length >= 8;
+    else ready = current.lock ? shPwd.value.length >= 8 : true;
+    $('shGo').classList.toggle('ready', ready);
+  }
+  function resetEye() {
+    shPwd.type = 'password';
+    $('shEye').classList.remove('show');
+    $('shEye').setAttribute('aria-pressed', 'false');
+  }
+  function openSheet(net, initialPwd) {
+    if (busy) return;
+    current = net;
+    shTitle.textContent = net.manual ? '加入其他网络' : ('连接到“' + net.ssid + '”');
+    shSub.textContent = net.manual ? '请输入网络名称与密码' : (net.lock ? '请输入 WiFi 密码' : '此网络无需密码，点击右上角 ✓ 即可连接');
+    shSsidWrap.hidden = !net.manual;
+    shSsid.value = net.manual ? net.ssid : '';
+    shPwd.value = typeof initialPwd === 'string' ? initialPwd : '';
+    clearSheetErr();
+    resetEye();
+    updateOk();
+    sheetOpen = true;
+    sheetView.hidden = false;
+    sheetView.classList.remove('show');
+    document.body.classList.add('modal-open');
+    // 必须在用户点击的同一手势调用栈里同步 focus，iOS 才允许自动弹出键盘（放进 setTimeout 会被拦截）
+    focusEl(net.manual ? shSsid : shPwd);
+    // 同步加 .show（配合强制重排仍可触发 CSS transition）。旧版 Android WebView（CaptivePortalLogin）
+    // 里嵌套 requestAnimationFrame 不一定回调；若只靠 rAF 加 .show，sheet 会永远停在 opacity:0 / translateY(100%)。
+    void sheetView.offsetWidth;
+    sheetView.classList.add('show');
+    requestAnimationFrame(function () { sheetView.classList.add('show'); });
+    layoutSheet();
+    scheduleLayout();
+  }
+  function focusEl(el) {
+    try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
+  }
+  function closeSheet(cb) {
+    if (!sheetOpen) { if (cb) cb(); return; }
+    sheetOpen = false;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    sheetView.classList.remove('show');
+    applyKb(0);
+    sheetView.style.removeProperty('--sheet-max');
+    document.body.classList.remove('modal-open');
+    setTimeout(function () {
+      sheetView.hidden = true;
+      resetEye();
+      shPwd.value = '';
+      clearSheetErr();
+      if (cb) cb();
+    }, 280);
+  }
+  $('shCancel').addEventListener('click', function () { closeSheet(); });
+  sheetView.addEventListener('click', function (e) { if (e.target === sheetView) closeSheet(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && sheetOpen) closeSheet(); });
+  shSsid.addEventListener('input', function () { clearSheetErr(); updateOk(); });
+  shPwd.addEventListener('input', function () { clearSheetErr(); updateOk(); });
+  shPwd.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('shGo').click(); } });
+  shSsid.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); shPwd.focus(); } });
+  $('shEye').addEventListener('click', function () {
+    var show = shPwd.type === 'password';
+    shPwd.type = show ? 'text' : 'password';
+    this.classList.toggle('show', show);
+    this.setAttribute('aria-pressed', show ? 'true' : 'false');
+  });
+
+  $('shGo').addEventListener('click', function () {
+    if (!current) return;
+    var ssid = current.manual ? shSsid.value.trim() : current.ssid;
+    var pwd = shPwd.value;
+    if (!ssid) { showSheetErr('请输入 WiFi 名称'); shSsid.focus(); return; }
+    if (current.lock && pwd.length < 8) {
+      showSheetErr(pwd ? '密码至少 8 位，请检查后重试' : '请输入 WiFi 密码');
+      shPwd.focus();
+      return;
+    }
+    var attempt = { ssid: ssid, lock: current.lock, pwd: pwd };
+    closeSheet(function () { startConnect(attempt); });
+  });
+
+  /* ---------- 视图与配网流程 ---------- */
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(function () { toast.classList.remove('show'); }, 2000);
+  }
+  function setView(view) {
+    formView.hidden = view !== formView;
+    connectingView.hidden = view !== connectingView;
+    doneView.hidden = view !== doneView;
+    window.scrollTo(0, 0);
+  }
+  $('rescan').addEventListener('click', function () {
+    var btn = this;
+    if (btn.classList.contains('scanning') || busy) return;
+    btn.classList.add('scanning');
+    var btnTxt = btn.lastChild;
+    if (btnTxt && btnTxt.nodeType === 3) btnTxt.nodeValue = '正在搜索…';
+    function restoreBtn() { btn.classList.remove('scanning'); if (btnTxt && btnTxt.nodeType === 3) btnTxt.nodeValue = '刷新'; }
+    scanNetworks().then(function (list) {
+      renderNetworks(list);
+      restoreBtn();
+      if (list && list.length > 0) showToast('网络列表已刷新');
+      else showToast('附近没有搜到 WiFi，可靠近路由器再点「刷新」，或点「其他…」手动填写');
+    }).catch(function () {
+      restoreBtn();
+      showToast('刷新失败，请再点「刷新」重试，或点「其他…」手动填写名称');
+    });
+  });
+
+  var connectSeq = 0;
+  function setStep(n) {
+    ['step1', 'step2', 'step3'].forEach(function (id, i) {
+      $(id).className = (i + 1 < n) ? 'done' : ((i + 1 === n) ? 'active' : '');
+    });
+  }
+  function stopConnectTimer() {
+    if (startConnect._t) { clearTimeout(startConnect._t); startConnect._t = null; }
+  }
+  function showFailMsg(msg) {
+    busy = false;
+    stopConnectTimer();
+    connectSeq++;
+    setView(formView);
+    $('failMsg').textContent = msg || '无法连接到 WiFi，请检查密码后重试。';
+    failView.hidden = false;
+  }
+  /* 「当前 WiFi」行副标签按 STA 实际：/api/wifi/status 的 lock(boolean)/sta_ssid 由设备给 */
+  function setApInfo(st) {
+    var nm = (st && st.sta_ssid) ? st.sta_ssid : '';
+    var sub = document.getElementById('apSub');
+    document.getElementById('apName').textContent = nm || '未连接';
+    if (sub) {
+      if (!nm || typeof st.lock !== 'boolean') sub.textContent = '—';
+      else sub.textContent = st.lock ? '已加密' : '无密码';
+    }
+  }
+  function startConnect(attempt, resume) {
+    if (busy) return;
+    busy = true;
+    lastAttempt = { ssid: attempt.ssid, lock: attempt.lock, pwd: attempt.pwd };
+    var my = ++connectSeq;
+    $('connSsid').textContent = attempt.ssid;
+    setStep(1);
+    setView(connectingView);
+    (resume ? Promise.resolve({ ok: true }) : submitWifi(attempt.ssid, attempt.pwd)).then(function (res) {
+      if (my !== connectSeq) return;
+      if (!res || res.ok !== true) {
+        showFailMsg(res && res.msg);
+        return;
+      }
+      var t0 = Date.now();
+      (function poll() {
+        if (my !== connectSeq) return;
+        apiJson('/api/wifi/status', { cache: 'no-store' }, 5000).then(function (st) {
+          if (my !== connectSeq) return;
+          var state = st && st.state;
+          setApInfo(st);
+          if (state === 'ok') {
+            busy = false;
+            stopConnectTimer();
+            ['step1', 'step2', 'step3'].forEach(function (id) { $(id).className = 'done'; });
+            $('doneSsid').textContent = attempt.ssid;
+            $('doneIp').textContent = (st.ip && st.ip !== '0.0.0.0') ? st.ip : '--';
+            setView(doneView);
+            return;
+          }
+          if (state === 'fail') {
+            showFailMsg(st.msg || '无法连接到该 WiFi，请检查密码后重试。');
+            return;
+          }
+          if (state === 'gotip' || (st && st.step === 2)) { setStep(2); }
+          else if (state === 'connecting' || (st && st.step === 1)) { setStep(1); }
+          if (Date.now() - t0 > 100000) {
+            showFailMsg('连接超时，请确认 WiFi 名称和密码后重试。');
+            return;
+          }
+          startConnect._t = setTimeout(poll, 450);
+        }, function () {
+          if (my !== connectSeq) return;
+          if (Date.now() - t0 > 100000) {
+            showFailMsg('与设备通信失败，请确认仍连接设备热点后重试。');
+            return;
+          }
+          startConnect._t = setTimeout(poll, 700);
+        });
+      })();
+    });
+  }
+
+  $('cancelFail').addEventListener('click', function () { failView.hidden = true; });
+  $('retry').addEventListener('click', function () {
+    failView.hidden = true;
+    if (lastAttempt) openSheet({ ssid: lastAttempt.ssid, lock: lastAttempt.lock, manual: false }, lastAttempt.pwd);
+  });
+  $('finish').addEventListener('click', function () {
+    showToast('配网已完成，可关闭本页面');
+  });
+
+  /* ---------- 键盘避让（确保键盘不挡住输入框） ----------
+     1) 键盘高度取自 visualViewport（键盘浮层不改变布局视口时用它抬升）；无该 API 的旧 WebView
+        键盘会让布局视口整体变小，position:fixed 的弹窗自然贴在键盘上方，无需额外抬升
+     2) .sheet-mask 加 padding-bottom = 键盘高度，把弹窗整体顶到键盘上沿
+     3) 可用高度写进 --sheet-max：弹窗最高只到键盘上方的可见区域，超出在弹窗内滚动
+     4) 聚焦后 80/260/520ms 各重算一次，兜住键盘动画与不派发 resize 的浏览器
+     5) 聚焦输入框若被裁切，则在 .sheet 内部滚动把它露出来（不滚动页面） */
+  var vv = window.visualViewport || null;
+  var kbTimers = [];
+  var sheetEl = sheetView.firstElementChild;
+
+  function keyboardHeight() {
+    if (!vv) return 0;
+    return Math.max(0, Math.round(window.innerHeight - vv.height - (vv.offsetTop || 0)));
+  }
+  function applyKb(kb) {
+    kb = Math.max(0, kb | 0);
+    sheetView.style.paddingBottom = kb > 0 ? kb + 'px' : '';
+    sheetView.classList.toggle('kb-open', kb > 0);
+  }
+  function revealField() {
+    var el = document.activeElement;
+    if (!sheetOpen || !sheetEl || !el || !sheetEl.contains(el)) return;
+    var fr = el.getBoundingClientRect(), sr = sheetEl.getBoundingClientRect(), pad = 14;
+    if (fr.bottom > sr.bottom - pad) sheetEl.scrollTop += fr.bottom - sr.bottom + pad;
+    else if (fr.top < sr.top + pad) sheetEl.scrollTop -= sr.top + pad - fr.top;
+  }
+  function layoutSheet() {
+    if (!sheetOpen) { applyKb(0); return; }
+    var kb = keyboardHeight();
+    var visH = vv ? vv.height : window.innerHeight;
+    applyKb(kb);
+    sheetView.style.setProperty('--sheet-max', Math.max(160, Math.round(Math.min(visH, window.innerHeight) * 0.94)) + 'px');
+    revealField();
+  }
+  function scheduleLayout() {
+    for (var i = 0; i < kbTimers.length; i++) clearTimeout(kbTimers[i]);
+    kbTimers = [];
+    [80, 260, 520].forEach(function (ms) { kbTimers.push(setTimeout(layoutSheet, ms)); });
+  }
+  if (vv) {
+    vv.addEventListener('resize', layoutSheet);
+    vv.addEventListener('scroll', layoutSheet);
+  }
+  window.addEventListener('resize', scheduleLayout);
+  window.addEventListener('orientationchange', function () { setTimeout(layoutSheet, 250); });
+  sheetView.addEventListener('focusin', scheduleLayout);
+  sheetView.addEventListener('focusout', scheduleLayout);
+
+  /* 初始：取设备热点名 + 真实扫描结果 */
+  apiJson('/api/wifi/status', { cache: 'no-store' }, 5000).then(function (st) {
+    if (st) { setApInfo(st); }
+    if (st && (st.state === 'connecting' || st.state === 'gotip')) {
+      /* 页面重载/重开续显：设备仍在连接 → 直接回连接页并继续轮询（不再重复提交） */
+      startConnect({ ssid: st.sta_ssid || '', lock: true, pwd: '' }, true);
+      return;
+    }
+    if (st && st.state === 'ok') {
+      ['step1', 'step2', 'step3'].forEach(function (id) { $(id).className = 'done'; });
+      $('doneSsid').textContent = st.sta_ssid || '';
+      $('doneIp').textContent = (st.ip && st.ip !== '0.0.0.0') ? st.ip : '--';
+      setView(doneView);
+      return;
+    }
+    if (st && st.state === 'fail') { failView.hidden = false; $('failMsg').textContent = st.msg || '无法连接到 WiFi，请检查密码后重试。'; }
+  }, function () {});
+  /* 首屏不再自动全信道扫描：单射频全信道扫描会切走 SoftAP 信道 → 手机掉线。
+     改为用户点「刷新」时再扫（或点「其他…」手动填写）。 */
+  renderNetworks([]);   /* 生成「其他…」手动入口（首屏不自动扫描） */
+  showToast('点「刷新」搜索附近 WiFi');
+})();
+</script>
+</body>
+</html>
