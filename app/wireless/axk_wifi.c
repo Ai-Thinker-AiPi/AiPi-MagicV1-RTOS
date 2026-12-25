@@ -957,6 +957,8 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     memset(s_axk_wifi_key, 0, sizeof(s_axk_wifi_key));
     (void)strncpy(s_axk_wifi_ssid_24g, ssid, sizeof(s_axk_wifi_ssid_24g) - 1U);
     (void)strncpy(s_axk_wifi_ssid_5g, ssid, sizeof(s_axk_wifi_ssid_5g) - 1U);
+    /* 同步本次目标 SSID：wifi 任务处理 switch_req 前（≤~2s）status 的 prov_ssid 不能还是上一轮的值 */
+    (void)snprintf(s_axk_wifi_ssid, sizeof(s_axk_wifi_ssid), "%s", ssid);
     if (key != NULL) {
         (void)strncpy(s_axk_wifi_key, key, sizeof(s_axk_wifi_key) - 1U);
     }

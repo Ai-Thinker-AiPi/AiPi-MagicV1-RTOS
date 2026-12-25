@@ -809,6 +809,10 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
             (void)snprintf(failmsg, sizeof(failmsg),
                            "无法连接到 %s（DHCP 异常），请稍后重试", prov);
             msg = failmsg;
+        } else if ((why != NULL) && (strstr(why, "disconnected") != NULL)) {
+            (void)snprintf(failmsg, sizeof(failmsg),
+                           "与 %s 的连接中断，请确认 WiFi 信号与密码后重试", prov);
+            msg = failmsg;
         } else {
             (void)snprintf(failmsg, sizeof(failmsg), "无法连接到 %s，请检查密码后重试", prov);
             msg = failmsg;
