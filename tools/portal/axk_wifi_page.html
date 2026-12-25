@@ -631,7 +631,7 @@
       startConnect({ ssid: st.prov_ssid || st.sta_ssid || '', lock: true, pwd: '' }, true);
       return;
     }
-    if (st && st.state === 'ok') {
+    if (st && st.state === 'ok' && st.ip && st.ip !== '0.0.0.0') {
       ['step1', 'step2', 'step3'].forEach(function (id) { $(id).className = 'done'; });
       $('doneSsid').textContent = st.prov_ssid || st.sta_ssid || '';
       $('doneIp').textContent = (st.ip && st.ip !== '0.0.0.0') ? st.ip : '--';

@@ -324,8 +324,9 @@ static void axk_wifi_task(void *arg)
                 break;          /* 本次配网失败：停止换频段重试，等用户重新提交 */
             }
             if (s_axk_wifi_dhcp_failed) {
+                /* 不 break：与 70s 超时一样走下面的标准收尾（clear quick → disconnect → 1s → 下一 band），
+                 * 否则会跳过 disconnect/回退普通连接/换频段。 */
                 s_axk_wifi_dhcp_failed = false;
-                break;          /* DHCP 超时/中止事件：本频段立即结束（IDLE → 外层 5s 后重试） */
             }
             if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
                 (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {

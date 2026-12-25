@@ -1640,16 +1640,19 @@ static void axk_home_wfg_build_g3(void)
 
     axk_wifi_prov_state_t pst = axk_wifi_prov_state_get();
     bool obtaining = (pst == AXK_WIFI_PROV_OBTAINING_IP);
+    bool submitted = (pst == AXK_WIFI_PROV_CONNECTING) || obtaining;   /* 只有收到提交才算「已提交」 */
 
     axk_home_wfg_header(panel, "2 / 2", false);
-    (void)axk_home_label(panel, obtaining ? "正在获取 IP 地址…" : "正在连接路由器…",
+    (void)axk_home_label(panel, obtaining ? "正在获取 IP 地址…" : (submitted ? "正在连接路由器…" : "请在手机上完成网络配置"),
                          AXK_WFG_COL_TEXT, &axk_set_font_bold17, 17, 55);
-    (void)axk_home_label(panel, "已收到手机提交的配置，请保持手机连接设备热点", AXK_WFG_COL_DIM,
-                         &axk_set_font_small13, 17, sub_y);
+    (void)axk_home_label(panel, submitted ? "已收到手机提交的配置，请保持手机连接设备热点"
+                                          : "选择 WiFi、输入密码并提交，设备会自动接收",
+                         AXK_WFG_COL_DIM, &axk_set_font_small13, 17, sub_y);
     card = axk_home_wfg_status_card(panel, card_y, 3U);
     axk_home_wfg_status_row(card, 0U, "手机连接设备热点", 0U, "已连接");
-    axk_home_wfg_status_row(card, 1U, "手机打开配网页面", 0U, "已提交");
-    axk_home_wfg_status_row(card, 2U, "网络配置", 1U, obtaining ? "获取 IP 中（最长约 1 分钟）…" : "连接路由器中…");
+    axk_home_wfg_status_row(card, 1U, "手机打开配网页面", 0U, submitted ? "已提交" : "已打开");
+    axk_home_wfg_status_row(card, 2U, "网络配置", 1U,
+                            submitted ? (obtaining ? "获取 IP 中（最长约 1 分钟）…" : "连接路由器中…") : "等待提交…");
     lbl = axk_home_label(panel, "配置完成后本页会自动更新，无需点击", AXK_WFG_COL_DIM,
                          &axk_set_font_small13, 17, note_y);
     lv_obj_set_width(lbl, 400);
@@ -1853,10 +1856,8 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
     if (pst != s_wfg_pst_seen) {
         s_wfg_pst_seen = pst;
         if ((pst == AXK_WIFI_PROV_CONNECTING) || (pst == AXK_WIFI_PROV_OBTAINING_IP)) {
-            if ((s_wfg_state != AXK_WFG_G3) || (pst == AXK_WIFI_PROV_OBTAINING_IP)) {
-                AXK_LOGI("[ui] provisioning in progress -> G3");
-                axk_home_wfg_show(AXK_WFG_G3);   /* OBTAINING 也要重建：文案变成「正在获取 IP 地址…」 */
-            }
+            AXK_LOGI("[ui] provisioning in progress -> G3");
+            axk_home_wfg_show(AXK_WFG_G3);   /* CONNECTING/OBTAINING 文案不同：边沿都重建 G3 */
         } else if (pst == AXK_WIFI_PROV_OK) {
             if (s_wfg_state != AXK_WFG_G4) {
                 AXK_LOGI("[ui] wifi STA connected -> show G4");
