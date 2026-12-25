@@ -82,6 +82,7 @@ static bool s_axk_wifi_bssid_valid;             /* true=可按保存的 BSSID �
 static volatile bool s_axk_wifi_switch_req;   /* 新提交了凭据：打断当前连接/等待，重新连 */
 static volatile bool s_axk_wifi_switching;    /* 主动断旧连接中：那一次 DISCONNECT 事件不算失败 */
 static volatile bool s_axk_wifi_dhcp_failed;   /* 收到 DHCP 超时/中止/参数错事件（IDLE 也要立刻结束等待） */
+static const char *s_axk_wifi_fail_why;   /* 最近一次配网失败原因（prov_fail 的 why；成功/重试可重置） */
 static volatile bool s_axk_wifi_associated;  /* 本次尝试已收到 CONNECTED（用于 GOT_IP 事件丢失兜底） */
 static volatile uint32_t s_axk_wifi_switch_expire; /* switching 的失效 tick */
 
@@ -382,6 +383,7 @@ static void axk_wifi_prov_fail(const char *why)
     if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
         (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {
         s_axk_wifi_prov_state = AXK_WIFI_PROV_FAIL;
+        s_axk_wifi_fail_why = why;
         AXK_LOGW("[wifi] provisioning failed -> FAIL (%s)", why);
     }
 }
@@ -961,6 +963,7 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
     s_axk_wifi_bssid_valid = false; /* 新网络不能沿用旧 AP 的 BSSID 锁定 */
     s_axk_wifi_error = false;
     s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
+    s_axk_wifi_fail_why = NULL;
     s_axk_wifi_switch_req = true; /* 让后台任务：当前若在线/在连 → 断旧、用新凭据重连 */
     AXK_LOGI("[wifi] set credentials \"%s\" -> connect", ssid);
     return 0;
@@ -972,6 +975,12 @@ int32_t axk_wifi_set_credentials(const char *ssid, const char *key)
 axk_wifi_prov_state_t axk_wifi_prov_state_get(void)
 {
     return (axk_wifi_prov_state_t)s_axk_wifi_prov_state;
+}
+
+/** @brief 最近一次配网失败原因（prov_fail 的分类串，如 "timeout waiting for IP"）；无/成功时为 NULL */
+const char *axk_wifi_prov_fail_reason(void)
+{
+    return s_axk_wifi_fail_why;
 }
 
 /**

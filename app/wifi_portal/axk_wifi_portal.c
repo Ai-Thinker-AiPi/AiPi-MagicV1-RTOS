@@ -769,15 +769,30 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
         name = "ok"; step = 3;
         (void)axk_wifi_prov_ip_get(ip, sizeof(ip));
         break;
-    case AXK_WIFI_PROV_FAIL:
+    case AXK_WIFI_PROV_FAIL: {
+        const char *why = axk_wifi_prov_fail_reason();
+
         name = "fail"; step = 0;
-        if (sta[0] != 0) {
-            (void)snprintf(failmsg, sizeof(failmsg), "无法连接到 %s，请检查密码后重试", sta);
+        if (sta[0] == '\0') {
+            msg = "无法连接到 WiFi，请检查密码后重试";
+        } else if ((why != NULL) && (strstr(why, "waiting for IP") != NULL)) {
+            (void)snprintf(failmsg, sizeof(failmsg),
+                           "已连上 %s，但未获取到 IP 地址，请检查路由器 DHCP 后重试", sta);
+            msg = failmsg;
+        } else if ((why != NULL) && (strstr(why, "association") != NULL)) {
+            (void)snprintf(failmsg, sizeof(failmsg),
+                           "无法连接到 %s（连接超时），请确认 WiFi 信号与密码后重试", sta);
+            msg = failmsg;
+        } else if ((why != NULL) && (strstr(why, "dhcp/params") != NULL)) {
+            (void)snprintf(failmsg, sizeof(failmsg),
+                           "无法连接到 %s（DHCP 异常），请稍后重试", sta);
             msg = failmsg;
         } else {
-            msg = "无法连接到 WiFi，请检查密码后重试";
+            (void)snprintf(failmsg, sizeof(failmsg), "无法连接到 %s，请检查密码后重试", sta);
+            msg = failmsg;
         }
         break;
+    }
     default:
         break;
     }
