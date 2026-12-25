@@ -587,6 +587,7 @@ static void axk_wifi_mark_got_ip(const char *why)
     if (s_axk_wifi_prov_state != AXK_WIFI_PROV_IDLE) {
         s_axk_wifi_prov_state = AXK_WIFI_PROV_OK;
     }
+    s_axk_wifi_fail_why = NULL;
     /* 拿到 IP 才算连接成功 → 交给任务上下文把 SSID/密码/频率写 Flash（下次 quickconnect） */
     s_axk_wifi_got_freq = (ch <= 14U) ? (uint16_t)(2407U + 5U * ch) : (uint16_t)(5000U + 5U * ch);
     s_axk_wifi_save_pending = true;
@@ -817,6 +818,7 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
                 ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
                  (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP))) {
                 s_axk_wifi_prov_state = AXK_WIFI_PROV_FAIL;   /* 配网途中断线/认证失败 */
+                s_axk_wifi_fail_why = "disconnected/auth";
             }
             AXK_LOGW("[wifi] disconnected, retry in 3 s (val=%lu expected=%d pst=%u)",
                      (unsigned long)ev->value, (int)expected, (unsigned)s_axk_wifi_prov_state);
@@ -983,6 +985,17 @@ const char *axk_wifi_prov_fail_reason(void)
     return s_axk_wifi_fail_why;
 }
 
+/** @brief 本次配网尝试的目标 SSID（set_credentials 设置的 s_axk_wifi_ssid；与「当前在线 SSID」不同） */
+int32_t axk_wifi_prov_target_ssid_get(char *buf, uint32_t len)
+{
+    if ((buf == NULL) || (len == 0U)) return -1;
+    buf[0] = '\0';
+    if (s_axk_wifi_ssid[0] == '\0') return -1;
+    (void)strncpy(buf, s_axk_wifi_ssid, len - 1U);
+    buf[len - 1U] = '\0';
+    return 0;
+}
+
 /**
  * @brief 重置配网状态为 IDLE（重开配网弹窗 / 新一轮配网会话开始时调）
  *
@@ -1005,6 +1018,7 @@ void axk_wifi_prov_retry(void)
 {
     if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || (s_axk_wifi_prov_state == AXK_WIFI_PROV_IDLE)) {
         s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
+        s_axk_wifi_fail_why = NULL;
         s_axk_wifi_switch_req = true;
         AXK_LOGI("[wifi] prov retry -> CONNECTING");
     }

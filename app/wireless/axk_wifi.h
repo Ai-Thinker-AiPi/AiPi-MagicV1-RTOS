@@ -86,6 +86,7 @@ typedef struct {
  */
 axk_wifi_prov_state_t axk_wifi_prov_state_get(void);
 const char *axk_wifi_prov_fail_reason(void);
+int32_t axk_wifi_prov_target_ssid_get(char *buf, uint32_t len);
 
 /**
  * @brief 重置配网流程状态为 IDLE（重开配网弹窗 / 新一轮配网会话开始时调）

@@ -724,6 +724,10 @@ static int axk_wfp_json_get_str(const char *body, const char *key, char *out, ui
     return AXK_WFP_JSON_OK;
 }
 
+static char s_axk_wfp_lock_ssid[33];   /* cred-load 回退的 lock 缓存（按 cred generation + SSID） */
+static uint32_t s_axk_wfp_lock_gen;
+static int32_t s_axk_wfp_lock_val = -1;
+
 /** @brief 按配网状态拼 /api/wifi/status 的 JSON */
 static void axk_wfp_build_status_json(char *buf, uint32_t sz)
 {
@@ -735,25 +739,43 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
     char failmsg[192];
     char sta[33];
     char sta_esc[128];
+    char prov[33];
+    char prov_esc[128];
     char lockjson[24] = "";
     const char *msg = "";
 
     ip[0] = '\0';
     sta[0] = '\0';
+    prov[0] = '\0';
     (void)axk_wifi_current_ssid_get(sta, (uint32_t)sizeof(sta));
     (void)axk_wfp_json_escape(sta_esc, (uint16_t)sizeof(sta_esc), sta);
+    /* 本次配网目标 SSID（供失败文案 / 页面重载续显用；不能拿「当前在线 SSID」代替） */
+    if (axk_wifi_prov_target_ssid_get(prov, (uint32_t)sizeof(prov)) != 0) prov[0] = '\0';
+    (void)axk_wfp_json_escape(prov_esc, (uint16_t)sizeof(prov_esc), prov);
     if (sta[0] != '\0') {
         int32_t lk = axk_wifi_ssid_lock_get(sta);
 
         if (lk < 0) {
-            /* 刚进门户/扫描结果还没到时，用 Flash 保存的同一 SSID 密码判断是否加密。 */
-            char saved_ssid[33];
-            char saved_key[65];
+            /* 刚进门户/扫描结果还没到时，用 Flash 保存的同一 SSID 密码判断是否加密。
+             * 缓存 (SSID, cred generation) → 结果：否则 /api/wifi/status 每 450ms 都 cred_load 一次。 */
+            uint32_t gen = axk_wifi_cred_generation();
 
-            if (axk_wifi_cred_load(saved_ssid, sizeof(saved_ssid), saved_key, sizeof(saved_key),
-                                   NULL, NULL, NULL) &&
-                (strcmp(saved_ssid, sta) == 0)) {
-                lk = (saved_key[0] != '\0') ? 1 : 0;
+            if ((gen == s_axk_wfp_lock_gen) && (strcmp(s_axk_wfp_lock_ssid, sta) == 0)) {
+                lk = s_axk_wfp_lock_val;
+            } else {
+                int32_t v = -1;
+                char saved_ssid[33];
+                char saved_key[65];
+
+                if (axk_wifi_cred_load(saved_ssid, sizeof(saved_ssid), saved_key, sizeof(saved_key),
+                                       NULL, NULL, NULL) &&
+                    (strcmp(saved_ssid, sta) == 0)) {
+                    v = (saved_key[0] != '\0') ? 1 : 0;
+                }
+                (void)snprintf(s_axk_wfp_lock_ssid, sizeof(s_axk_wfp_lock_ssid), "%s", sta);
+                s_axk_wfp_lock_gen = gen;
+                s_axk_wfp_lock_val = v;
+                lk = v;
             }
         }
         if (lk >= 0) {
@@ -773,22 +795,22 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
         const char *why = axk_wifi_prov_fail_reason();
 
         name = "fail"; step = 0;
-        if (sta[0] == '\0') {
+        if (prov[0] == '\0') {
             msg = "无法连接到 WiFi，请检查密码后重试";
         } else if ((why != NULL) && (strstr(why, "waiting for IP") != NULL)) {
             (void)snprintf(failmsg, sizeof(failmsg),
-                           "已连上 %s，但未获取到 IP 地址，请检查路由器 DHCP 后重试", sta);
+                           "已连上 %s，但未获取到 IP 地址，请检查路由器 DHCP 后重试", prov);
             msg = failmsg;
         } else if ((why != NULL) && (strstr(why, "association") != NULL)) {
             (void)snprintf(failmsg, sizeof(failmsg),
-                           "无法连接到 %s（连接超时），请确认 WiFi 信号与密码后重试", sta);
+                           "无法连接到 %s（连接超时），请确认 WiFi 信号与密码后重试", prov);
             msg = failmsg;
         } else if ((why != NULL) && (strstr(why, "dhcp/params") != NULL)) {
             (void)snprintf(failmsg, sizeof(failmsg),
-                           "无法连接到 %s（DHCP 异常），请稍后重试", sta);
+                           "无法连接到 %s（DHCP 异常），请稍后重试", prov);
             msg = failmsg;
         } else {
-            (void)snprintf(failmsg, sizeof(failmsg), "无法连接到 %s，请检查密码后重试", sta);
+            (void)snprintf(failmsg, sizeof(failmsg), "无法连接到 %s，请检查密码后重试", prov);
             msg = failmsg;
         }
         break;
@@ -798,8 +820,8 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
     }
     (void)axk_wfp_json_escape(esc, sizeof(esc), msg);
     (void)snprintf(buf, sz,
-                   "{\"state\":\"%s\",\"step\":%d,\"ip\":\"%s\",\"msg\":\"%s\",\"sta_ssid\":\"%s\"%s}",
-                   name, step, ip, esc, sta_esc, lockjson);
+                   "{\"state\":\"%s\",\"step\":%d,\"ip\":\"%s\",\"msg\":\"%s\",\"sta_ssid\":\"%s\",\"prov_ssid\":\"%s\"%s}",
+                   name, step, ip, esc, sta_esc, prov_esc, lockjson);
 }
 
 /**

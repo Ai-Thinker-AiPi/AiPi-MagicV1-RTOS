@@ -234,8 +234,8 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
 
     cred_lock();
     r = cred_save_locked(ssid, key, freq1, freq2, bssid);
+    if (r == 0) s_cred_gen++;   /* 锁内自增：并发 save/clear 不丢计数 */
     cred_unlock();
-    if (r == 0) s_cred_gen++;
     return r;
 }
 
@@ -250,9 +250,9 @@ int32_t axk_wifi_cred_clear(void)
 
     cred_lock();
     r = axk_board_flash_erase(AXK_WCRED_BASE, 4096U);
+    if (r == 0) s_cred_gen++;
     cred_unlock();
     if (r != 0) return -1;
-    s_cred_gen++;
     AXK_LOGI("[wcred] cleared");
     return 0;
 }

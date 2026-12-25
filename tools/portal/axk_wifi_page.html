@@ -373,7 +373,7 @@
   function updateOk() {
     var ready;
     if (!current) ready = false;
-    else if (current.manual) ready = shSsid.value.trim().length > 0 && shPwd.value.length >= 8;
+    else if (current.manual) ready = shSsid.value.trim().length > 0 && (shPwd.value.length === 0 || shPwd.value.length >= 8);
     else ready = current.lock ? shPwd.value.length >= 8 : true;
     $('shGo').classList.toggle('ready', ready);
   }
@@ -445,12 +445,12 @@
     var ssid = current.manual ? shSsid.value.trim() : current.ssid;
     var pwd = shPwd.value;
     if (!ssid) { showSheetErr('请输入 WiFi 名称'); shSsid.focus(); return; }
-    if (current.lock && pwd.length < 8) {
+    if (current.lock && pwd.length < 8 && !(current.manual && pwd.length === 0)) {
       showSheetErr(pwd ? '密码至少 8 位，请检查后重试' : '请输入 WiFi 密码');
       shPwd.focus();
       return;
     }
-    var attempt = { ssid: ssid, lock: current.lock, pwd: pwd };
+    var attempt = { ssid: ssid, lock: current.manual ? (pwd.length > 0) : current.lock, pwd: pwd };
     closeSheet(function () { startConnect(attempt); });
   });
 
@@ -628,17 +628,21 @@
     if (st) { setApInfo(st); }
     if (st && (st.state === 'connecting' || st.state === 'gotip')) {
       /* 页面重载/重开续显：设备仍在连接 → 直接回连接页并继续轮询（不再重复提交） */
-      startConnect({ ssid: st.sta_ssid || '', lock: true, pwd: '' }, true);
+      startConnect({ ssid: st.prov_ssid || st.sta_ssid || '', lock: true, pwd: '' }, true);
       return;
     }
     if (st && st.state === 'ok') {
       ['step1', 'step2', 'step3'].forEach(function (id) { $(id).className = 'done'; });
-      $('doneSsid').textContent = st.sta_ssid || '';
+      $('doneSsid').textContent = st.prov_ssid || st.sta_ssid || '';
       $('doneIp').textContent = (st.ip && st.ip !== '0.0.0.0') ? st.ip : '--';
       setView(doneView);
       return;
     }
-    if (st && st.state === 'fail') { failView.hidden = false; $('failMsg').textContent = st.msg || '无法连接到 WiFi，请检查密码后重试。'; }
+    if (st && st.state === 'fail') {
+      var fs = st.prov_ssid || st.sta_ssid || '';
+      if (fs) lastAttempt = { ssid: fs, lock: true, pwd: '' };   /* 重载后「重新输入」仍可用 */
+      failView.hidden = false; $('failMsg').textContent = st.msg || '无法连接到 WiFi，请检查密码后重试。';
+    }
   }, function () {});
   /* 首屏不再自动全信道扫描：单射频全信道扫描会切走 SoftAP 信道 → 手机掉线。
      改为用户点「刷新」时再扫（或点「其他…」手动填写）。 */

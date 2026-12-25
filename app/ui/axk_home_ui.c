@@ -1208,6 +1208,7 @@ static void axk_home_wfg_portal_worker(void *arg)
                 /* 失败后关窗：保持 FAIL（任务在 while(FAIL) 里等下一次显式重试），
                  * 不要 prov_reset→IDLE（会落入无限后台重试），也不要走 set_enabled(true) 的 FAIL 清除分支。 */
                 AXK_LOGI("[wfg] close after FAIL: keep FAIL (no background retry)");
+                if (m.restore_on == 0U) axk_wifi_set_enabled(false);   /* 原本 WiFi 关 → 恢复关闭，别留 enabled=true */
                 s_wfg_paused = 0U;
                 continue;
             }
@@ -6634,7 +6635,15 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
         lv_obj_t *fb;
         lv_obj_t *tl;
 
-        (void)snprintf(msg, sizeof(msg), "无法连接到 %s，请检查密码后重试", s_wlan_fail_ssid);
+        {
+            const char *why = axk_wifi_prov_fail_reason();
+
+            if ((why != NULL) && (strstr(why, "waiting for IP") != NULL)) {
+                (void)snprintf(msg, sizeof(msg), "已连上 %s，但未获取到 IP，请检查路由器 DHCP 后重试", s_wlan_fail_ssid);
+            } else {
+                (void)snprintf(msg, sizeof(msg), "无法连接到 %s，请检查密码后重试", s_wlan_fail_ssid);
+            }
+        }
         fb = axk_home_box(pg, 24, 66, 412, 40, 12, 0x3A1418U, LV_OPA_COVER, 0x7A2E36U, LV_OPA_COVER, 1);
         tl = axk_home_label(fb, msg, 0xFF7B7BU, &axk_set_font_small13, 0, 0);
         lv_obj_set_width(tl, 384);
