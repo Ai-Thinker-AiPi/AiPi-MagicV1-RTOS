@@ -4680,17 +4680,15 @@ static void axk_set_wlan_reload(void);
 /** @brief WLAN 页关心的状态签名：enabled / connected / 历史条数 / 各条 last_seq */
 static uint32_t axk_set_wlan_state_sig(void)
 {
-    axk_wifi_cred_entry_t e;
-    uint32_t h = 2166136261U, n = axk_wifi_cred_count(), i;
+    uint32_t h = 2166136261U;
     bool conn = false;
 
+    /* O(1)：用凭据模块的保存/清空变化号（generation），不再每拍 count + n 次 cred_get
+     * （那是一次锁 + 一次 1.2KB Flash 读 + CRC；10 条凭据时每秒约 11 次）。*/
     axk_wifi_get_status(&conn, NULL, NULL);
     h = (h ^ (axk_wifi_is_enabled() ? 1U : 2U)) * 16777619U;
     h = (h ^ (conn ? 3U : 5U)) * 16777619U;
-    h = (h ^ n) * 16777619U;
-    for (i = 0U; i < n; i++) {
-        if (axk_wifi_cred_get(i, &e)) h = (h ^ e.last_seq) * 16777619U;
-    }
+    h = (h ^ axk_wifi_cred_generation()) * 16777619U;
     return h;
 }
 static void axk_home_cc_press_cb(lv_event_t *e);   /* 前向声明：WLAN scroll 也要挂 INDEV_RESET 兜底 */

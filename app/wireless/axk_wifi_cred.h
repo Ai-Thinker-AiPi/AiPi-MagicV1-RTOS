@@ -15,6 +15,7 @@ void axk_wifi_cred_init(void);
 typedef struct { char ssid[33]; char key[65]; uint8_t bssid[6]; uint16_t freq1; uint16_t freq2; uint32_t last_seq; } axk_wifi_cred_entry_t;
 uint32_t axk_wifi_cred_count(void);
 bool axk_wifi_cred_get(uint32_t index, axk_wifi_cred_entry_t *out);
+uint32_t axk_wifi_cred_generation(void);   /* 保存/清空时递增（O(1) 变化号） */
 
 /**
  * @brief 读取已保存的 WiFi 凭据

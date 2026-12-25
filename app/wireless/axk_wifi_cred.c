@@ -33,6 +33,7 @@ static axk_wifi_cred_v3_t s_cred_v;
 static axk_wifi_cred_v3_t s_cred_old;
 static axk_wifi_cred_ent_t s_cred_tmp[AXK_WCRED_MAX];
 static SemaphoreHandle_t s_cred_lock;
+static volatile uint32_t s_cred_gen;   /* 每次保存/清空 +1；供 UI 做 O(1) 状态签名（不再每拍读 Flash） */
 
 void axk_wifi_cred_init(void)
 {
@@ -234,7 +235,13 @@ int32_t axk_wifi_cred_save(const char *ssid, const char *key, uint16_t freq1, ui
     cred_lock();
     r = cred_save_locked(ssid, key, freq1, freq2, bssid);
     cred_unlock();
+    if (r == 0) s_cred_gen++;
     return r;
+}
+
+uint32_t axk_wifi_cred_generation(void)
+{
+    return s_cred_gen;
 }
 
 int32_t axk_wifi_cred_clear(void)
@@ -245,6 +252,7 @@ int32_t axk_wifi_cred_clear(void)
     r = axk_board_flash_erase(AXK_WCRED_BASE, 4096U);
     cred_unlock();
     if (r != 0) return -1;
+    s_cred_gen++;
     AXK_LOGI("[wcred] cleared");
     return 0;
 }
