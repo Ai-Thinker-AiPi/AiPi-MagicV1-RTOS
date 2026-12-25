@@ -1130,6 +1130,12 @@ int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
  * @note 配网门户会暂时停 STA；此时页面「当前 WiFi」仍应显示已保存的 SSID。
  *       仅回退到 Flash 的有效凭据，不回退到本次失败尝试的 s_axk_wifi_ssid。
  */
+/* 离线回退的「最近成功 SSID」RAM 缓存：/api/wifi/status 每 450ms 调一次、每次 cred_load 是一整块
+ * Flash 读+CRC。按 cred 模块 generation 失效（保存/清空会 +1），避免重复读 Flash。 */
+static char s_axk_wifi_saved_ssid_cache[33];
+static uint32_t s_axk_wifi_saved_ssid_gen;
+static bool s_axk_wifi_saved_ssid_valid;
+
 int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
 {
     char live[33];
@@ -1152,12 +1158,23 @@ int32_t axk_wifi_current_ssid_get(char *buf, uint32_t len)
         }
     }
     {
-        char ss[33];
-        char key[65];
+        uint32_t gen = axk_wifi_cred_generation();
 
-        if (axk_wifi_cred_load(ss, sizeof(ss), key, sizeof(key), NULL, NULL, NULL) &&
-            (ss[0] != '\0')) {
-            (void)strncpy(buf, ss, len - 1U);
+        if (!s_axk_wifi_saved_ssid_valid || (gen != s_axk_wifi_saved_ssid_gen)) {
+            char ss[33];
+            char key[65];
+
+            s_axk_wifi_saved_ssid_valid = false;
+            s_axk_wifi_saved_ssid_gen = gen;
+            if (axk_wifi_cred_load(ss, sizeof(ss), key, sizeof(key), NULL, NULL, NULL) &&
+                (ss[0] != '\0')) {
+                (void)strncpy(s_axk_wifi_saved_ssid_cache, ss, sizeof(s_axk_wifi_saved_ssid_cache) - 1U);
+                s_axk_wifi_saved_ssid_cache[sizeof(s_axk_wifi_saved_ssid_cache) - 1U] = '\0';
+                s_axk_wifi_saved_ssid_valid = true;
+            }
+        }
+        if (s_axk_wifi_saved_ssid_valid) {
+            (void)strncpy(buf, s_axk_wifi_saved_ssid_cache, len - 1U);
             buf[len - 1U] = '\0';
             return 0;
         }
