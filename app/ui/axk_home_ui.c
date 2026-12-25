@@ -4664,7 +4664,8 @@ static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
 static uint8_t s_wlan_refreshing;       /* WLAN 扫描刷新中：显示下拉刷新指示并对列表下移 40px */
-#define AXK_WLAN_REFRESH_TIMEOUT_MS 120000U   /* 定向队列最多 10 个 SSID，每轮要等下一拍 service（1s）+ 扫描 ~1s */
+#define AXK_WLAN_REFRESH_TIMEOUT_MS 120000U
+#define AXK_WLAN_CONNECT_TIMEOUT_MS 100000U   /* 页面级兜底：后端 15s 关联 + 70s DHCP 之外 */   /* 定向队列最多 10 个 SSID，每轮要等下一拍 service（1s）+ 扫描 ~1s */
 static uint32_t s_wlan_refresh_t0;      /* 刷新开始时刻（超时兜底，避免扫描丢事件永远挂刷新态） */
 static uint8_t s_wlan_pull_sliding;
 static int32_t s_wlan_pull_y0;
@@ -4675,6 +4676,7 @@ static char s_wlan_conn_ssid[33];        /* 「正在连接…」的目标 SSID 
 static uint8_t s_wlan_connecting;        /* 1 = 目标行显示 正在连接…（点行后置位，成功/失败清除） */
 static char s_wlan_fail_ssid[33];        /* 最近一次连接失败的 SSID */
 static uint32_t s_wlan_fail_ms;          /* 失败提示起始时刻（0=无提示；4s 后自动消失） */
+static uint32_t s_wlan_conn_t0;          /* 「正在连接…」开始时刻（页面级 100s 兜底超时） */
 static void axk_set_wlan_reload(void);
 
 /** @brief WLAN 页关心的状态签名：enabled / connected / 历史条数 / 各条 last_seq */
@@ -6392,6 +6394,7 @@ static void axk_set_wlan_row_cb(lv_event_t *e)
     if (axk_wifi_prov_connect(it.ssid, it.key, 0U) == 0) {
         (void)snprintf(s_wlan_conn_ssid, sizeof(s_wlan_conn_ssid), "%s", it.ssid);
         s_wlan_connecting = 1U;
+        s_wlan_conn_t0 = axk_board_time_ms();
         s_wlan_fail_ms = 0U;
         s_wlan_fail_ssid[0] = '\0';
         axk_set_wlan_reload();   /* 该行进入「正在连接…」态 */
@@ -6466,6 +6469,7 @@ static void axk_set_wlan_sw_cb(lv_event_t *e)
 {
     if (!axk_home_click_is_tap(e)) return;
     axk_wifi_set_enabled(!axk_wifi_is_enabled());
+    if (!axk_wifi_is_enabled()) s_wlan_connecting = 0U;   /* 关 WiFi：取消连接态，别留 spinner */
     AXK_LOGI("[ui] wlan switch -> %s", axk_wifi_is_enabled() ? "on" : "off");
     axk_set_wlan_reload();
 }
@@ -6743,7 +6747,7 @@ static void axk_set_show_page(uint8_t p)
     }
     /* 进 WLAN 页自动做一次历史 SSID 定向扫描（此前只有下拉才扫，SDK scanlist 15s 过期后全是"不在范围"） */
     if ((p == AXK_SET_P_WLAN) && (s_set_open != 0U) && (axk_wifi_is_enabled() != 0) &&
-        (axk_wifi_scan_start_targets() == 0) && (s_wlan_scroll != NULL)) {
+        (s_wlan_connecting == 0U) && (axk_wifi_scan_start_targets() == 0) && (s_wlan_scroll != NULL)) {
         axk_set_wlan_show_refresh(s_wlan_scroll);
     }
     if (s_set_open != 0U) {
@@ -6854,6 +6858,13 @@ static void axk_set_info_timer_cb(lv_timer_t *t)
                 wlan_reloaded = 1U;
             } else if (pst == AXK_WIFI_PROV_FAIL) {
                 AXK_LOGW("[ui] wlan connect failed: \"%s\"", s_wlan_conn_ssid);
+                (void)snprintf(s_wlan_fail_ssid, sizeof(s_wlan_fail_ssid), "%s", s_wlan_conn_ssid);
+                s_wlan_fail_ms = axk_board_time_ms();
+                s_wlan_connecting = 0U;
+                axk_set_wlan_reload();
+                wlan_reloaded = 1U;
+            } else if ((uint32_t)(axk_board_time_ms() - s_wlan_conn_t0) >= AXK_WLAN_CONNECT_TIMEOUT_MS) {
+                AXK_LOGW("[ui] wlan connect timeout (page): \"%s\"", s_wlan_conn_ssid);
                 (void)snprintf(s_wlan_fail_ssid, sizeof(s_wlan_fail_ssid), "%s", s_wlan_conn_ssid);
                 s_wlan_fail_ms = axk_board_time_ms();
                 s_wlan_connecting = 0U;
@@ -8372,7 +8383,7 @@ static void axk_home_cc_press_cb(lv_event_t *e)
                 s_wlan_pull_sliding = 0U;
                 s_wlan_pull_armed = 0U;
                 if ((s_wlan_refreshing == 0U) && (axk_wifi_is_enabled() != 0) &&
-                    (axk_wifi_scan_start_targets() == 0)) {
+                    (s_wlan_connecting == 0U) && (axk_wifi_scan_start_targets() == 0)) {
                     lv_obj_scroll_to_y(s_wlan_scroll, 0, LV_ANIM_OFF);
                     AXK_LOGI("[ui] wlan slide-down refresh -> scan start, show indicator");
                     axk_set_wlan_show_refresh(s_wlan_scroll);
@@ -8773,6 +8784,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_wlan_pull_y0 = 0;
     s_wlan_state_sig = 0U;
     s_wlan_connecting = 0U;
+    s_wlan_conn_t0 = 0U;
     s_wlan_scroll_keep = 0;
     s_wlan_conn_ssid[0] = '\0';
     s_wlan_fail_ssid[0] = '\0';
