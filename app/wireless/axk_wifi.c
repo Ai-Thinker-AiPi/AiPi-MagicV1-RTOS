@@ -81,6 +81,7 @@ static uint8_t s_axk_wifi_bssid[6];             /* 上次成功连接并保存�
 static bool s_axk_wifi_bssid_valid;             /* true=可按保存的 BSSID 锁定接入 */
 static volatile bool s_axk_wifi_switch_req;   /* 新提交了凭据：打断当前连接/等待，重新连 */
 static volatile bool s_axk_wifi_switching;    /* 主动断旧连接中：那一次 DISCONNECT 事件不算失败 */
+static volatile bool s_axk_wifi_dhcp_failed;   /* 收到 DHCP 超时/中止/参数错事件（IDLE 也要立刻结束等待） */
 static volatile bool s_axk_wifi_associated;  /* 本次尝试已收到 CONNECTED（用于 GOT_IP 事件丢失兜底） */
 static volatile uint32_t s_axk_wifi_switch_expire; /* switching 的失效 tick */
 
@@ -257,6 +258,7 @@ static void axk_wifi_task(void *arg)
             s_axk_wifi_band = band_order[bi];
             s_axk_wifi_connecting = false;
             s_axk_wifi_ip = false;
+            s_axk_wifi_dhcp_failed = false;
 
             if (!axk_wifi_begin()) {
                 if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
@@ -275,8 +277,8 @@ static void axk_wifi_task(void *arg)
                     uint32_t nowt = (uint32_t)xTaskGetTickCount();
 
                     if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || s_axk_wifi_switch_req ||
-                        !s_axk_wifi_enabled) {
-                        break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 */
+                        !s_axk_wifi_enabled || s_axk_wifi_dhcp_failed) {
+                        break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) / DHCP 事件失败 → 不傻等 */
                     }
                     if (s_axk_wifi_associated) {
                         uint32_t dhcp_ms = 70000U;   /* 所有状态都等 > SDK DHCP 默认 64s（event_only=1 后 SDK 不自动重连；15s 会杀慢 DHCP 的成功） */
@@ -319,6 +321,10 @@ static void axk_wifi_task(void *arg)
             }
             if (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) {
                 break;          /* 本次配网失败：停止换频段重试，等用户重新提交 */
+            }
+            if (s_axk_wifi_dhcp_failed) {
+                s_axk_wifi_dhcp_failed = false;
+                break;          /* DHCP 超时/中止事件：本频段立即结束（IDLE → 外层 5s 后重试） */
             }
             if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
                 (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) {
@@ -628,8 +634,8 @@ static int32_t axk_wifi_scan_target_call(uint32_t idx)
     memset(&scan, 0, sizeof(scan));
     scan.ssid_length = (uint8_t)sl;
     memcpy(scan.ssid_array, s_axk_wifi_scan_targets[idx], sl);
-    scan.probe_cnt = 1U;
-    scan.duration = 45U;
+    scan.probe_cnt = 0U;   /* 0=SDK 默认 2 probes（45TU/1probe 会漏 beacon） */
+    scan.duration = 0U;    /* 0=SDK 默认 110ms/信道 */
     return wifi_mgmr_sta_scan(&scan);
 }
 
@@ -768,14 +774,18 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
         case CODE_WIFI_ON_GOT_IP_TIMEOUT:
         case CODE_WIFI_ON_GOT_IP_ABORT:
         case CODE_WIFI_ON_PARAMS_ERROR: {
-            bool own_switch = (s_axk_wifi_switching != false) ||
-                              ((int32_t)(s_axk_wifi_switch_expire - (uint32_t)xTaskGetTickCount()) > 0);
+            uint32_t nowtick = (uint32_t)xTaskGetTickCount();
+            /* 窗口有界：只看 expire 未到（旧写法 switching 为真时永不过期 → 一次 DISCONNECT 丢事件就把
+             * 28/29/32 全吞掉）。且只有 29（取消旧 DHCP 的回声）可被窗口忽略；28/32 是真失败。 */
+            bool own_switch = (ev->code == CODE_WIFI_ON_GOT_IP_ABORT) &&
+                              (s_axk_wifi_switch_expire != 0U) &&
+                              ((int32_t)(s_axk_wifi_switch_expire - nowtick) > 0);
 
             if (own_switch) {
-                /* 我们主动断旧连接会取消 DHCP → SDK 回 GOT_IP_ABORT(29) 等；这是回声，不能算到新尝试头上 */
-                AXK_LOGI("[wifi] dhcp/params event %u ignored during own switch window", (unsigned)ev->code);
+                AXK_LOGI("[wifi] GOT_IP_ABORT ignored during own switch window");
             } else {
                 AXK_LOGW("[wifi] dhcp/params event %u -> FAIL", (unsigned)ev->code);
+                s_axk_wifi_dhcp_failed = true;   /* IDLE 下 prov_fail 是 noop，用 flag 让等待循环立即退出 */
                 axk_wifi_prov_fail("dhcp/params event");
             }
             break;

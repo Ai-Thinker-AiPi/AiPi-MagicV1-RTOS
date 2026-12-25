@@ -1200,10 +1200,11 @@ static void axk_home_wfg_portal_worker(void *arg)
             }
             axk_wifi_portal_stop();
             if (axk_wifi_prov_state_get() == AXK_WIFI_PROV_FAIL) {
-                /* 失败后关窗：enabled 往往已是 true（提交时置的）→ set_enabled(true) 会早退，
-                 * FAIL 永不清，任务卡在 while(FAIL)。这里显式复位，让任务恢复正常重连。 */
-                axk_wifi_prov_reset();
-                AXK_LOGI("[wfg] close clears prov FAIL -> background retry resumes");
+                /* 失败后关窗：保持 FAIL（任务在 while(FAIL) 里等下一次显式重试），
+                 * 不要 prov_reset→IDLE（会落入无限后台重试），也不要走 set_enabled(true) 的 FAIL 清除分支。 */
+                AXK_LOGI("[wfg] close after FAIL: keep FAIL (no background retry)");
+                s_wfg_paused = 0U;
+                continue;
             }
             axk_wifi_set_enabled(m.restore_on != 0U);
             s_wfg_paused = 0U;
@@ -1527,9 +1528,11 @@ static void axk_home_wfg_retry_cb(lv_event_t *e)
         /* 必须回到 CONNECTING 并让后台重新发起一次尝试；只 prov_reset 成 IDLE 的话
          * 重试成功后 mark_got_ip 不会置 OK、失败也不会再置 FAIL → UI 永远停 G2/G3。 */
         axk_wifi_prov_retry();
-        /* 不覆盖 s_wfg_pst_seen（仍为 FAIL），poll 才能把 CONNECTING 的边沿转成 G3 */
-        axk_home_wfg_show(AXK_WFG_G2);
-        AXK_LOGI("[ui] wifi guide G5 retry -> G2 (re-arm CONNECTING)");
+        /* 直接进 G3 并把 seen 置 CONNECTING：若任务在下一个 100ms poll 前就又在 CONNECTING→FAIL，
+         * poll 会看到 FAIL != CONNECTING 的边沿 → 正常回 G5，不会永久卡在 G2。 */
+        s_wfg_pst_seen = AXK_WIFI_PROV_CONNECTING;
+        axk_home_wfg_show(AXK_WFG_G3);
+        AXK_LOGI("[ui] wifi guide G5 retry -> G3 (re-arm CONNECTING)");
     }
 }
 
@@ -4661,12 +4664,13 @@ static uint8_t s_set_open;
 static uint8_t s_set_closing;
 static uint8_t s_set_animating;         /* 开合平移动画进行中 */
 static uint8_t s_wlan_refreshing;       /* WLAN 扫描刷新中：显示下拉刷新指示并对列表下移 40px */
-#define AXK_WLAN_REFRESH_TIMEOUT_MS 60000U   /* 定向队列最多 10 个 SSID，每轮要等下一拍 service（1s）+ 扫描 ~1s */
+#define AXK_WLAN_REFRESH_TIMEOUT_MS 120000U   /* 定向队列最多 10 个 SSID，每轮要等下一拍 service（1s）+ 扫描 ~1s */
 static uint32_t s_wlan_refresh_t0;      /* 刷新开始时刻（超时兜底，避免扫描丢事件永远挂刷新态） */
 static uint8_t s_wlan_pull_sliding;
 static int32_t s_wlan_pull_y0;
 static uint8_t s_wlan_pull_armed;         /* 已到列表顶部后才开始计位移（中部滚回顶不触发刷新） */
 static uint32_t s_wlan_state_sig;        /* 上次建页时的连接/凭据签名（变了→重建） */
+static int32_t s_wlan_scroll_keep;       /* reload 前保存的列表滚动位置（重建后恢复） */
 static char s_wlan_conn_ssid[33];        /* 「正在连接…」的目标 SSID */
 static uint8_t s_wlan_connecting;        /* 1 = 目标行显示 正在连接…（点行后置位，成功/失败清除） */
 static char s_wlan_fail_ssid[33];        /* 最近一次连接失败的 SSID */
@@ -6405,7 +6409,8 @@ static void axk_set_wlan_row(lv_obj_t *card, int32_t y, const char *name, uint8_
     lv_obj_t *nm = axk_home_label(row, name, off ? 0x5C6470U : AXK_SET_COL_TEXT, &axk_set_font_item19, 33, 0);
 
     if (connecting != 0U) lv_obj_set_style_text_color(nm, lv_color_hex(0x4AA3FFU), 0);
-    lv_obj_set_width(nm, (connecting != 0U) ? 190 : 238);
+    lv_obj_set_width(nm, 238);
+    lv_obj_set_height(nm, 23);   /* 自动高度下 LONG_DOT 不省略而会换行（2~3 行会被 54 行高裁掉） */
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
     lv_obj_align(nm, LV_ALIGN_LEFT_MID, 33, 0);
     if (off != 0U) {
@@ -6453,6 +6458,7 @@ static void axk_set_page_ensure(uint8_t p);
 static void axk_set_wlan_reload(void)
 {
     if ((s_set != NULL) && (s_set_cur == AXK_SET_P_WLAN) && (s_set_pg[AXK_SET_P_WLAN] != NULL)) {
+        if (s_wlan_scroll != NULL) s_wlan_scroll_keep = lv_obj_get_scroll_top(s_wlan_scroll);
         axk_set_page_release(AXK_SET_P_WLAN);
         axk_set_page_ensure(AXK_SET_P_WLAN);
     }
@@ -6624,6 +6630,11 @@ static void axk_set_page_wlan_create(lv_obj_t *pg)
         lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
         lv_obj_center(tl);
         lv_obj_move_foreground(fb);
+    }
+    if (s_wlan_scroll_keep > 0) {
+        lv_obj_update_layout(scroll);
+        lv_obj_scroll_to_y(scroll, s_wlan_scroll_keep, LV_ANIM_OFF);
+        s_wlan_scroll_keep = 0;
     }
     axk_set_edge(pg);
 }
@@ -6872,7 +6883,8 @@ static void axk_set_info_timer_cb(lv_timer_t *t)
             s_wlan_refreshing = 0U;
             axk_wifi_scan_reset();
             axk_set_wlan_reload();
-        } else if ((s_wlan_refreshing == 0U) && (axk_set_wlan_state_sig() != s_wlan_state_sig)) {
+        } else if ((s_wlan_refreshing == 0U) && (s_wlan_connecting == 0U) &&
+                   (axk_set_wlan_state_sig() != s_wlan_state_sig)) {
             axk_set_wlan_reload();   /* 连接成功/断开/凭据重排后重建页面 */
         }
     }
@@ -8763,6 +8775,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_wlan_pull_y0 = 0;
     s_wlan_state_sig = 0U;
     s_wlan_connecting = 0U;
+    s_wlan_scroll_keep = 0;
     s_wlan_conn_ssid[0] = '\0';
     s_wlan_fail_ssid[0] = '\0';
     s_wlan_fail_ms = 0U;
