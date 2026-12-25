@@ -1900,6 +1900,7 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
             axk_wifi_portal_client_seen_clear();
             axk_wifi_portal_page_opened_clear();
             s_wfg_seen_ms = 0U;
+            s_wfg_ap_was_conn = 0U;   /* 回退后需重新见到 AP_STA_ADD 才再武装离开兜底，防再次抖动 */
             axk_home_wfg_show(prev);
             AXK_LOGI("[ui] wifi guide: AP client left -> auto back to G%u", (unsigned)(prev + 1U));
             return;
