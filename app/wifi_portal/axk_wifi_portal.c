@@ -1422,7 +1422,7 @@ int32_t axk_wifi_portal_start(const char *ssid)
     ap.ssid = (char *)ssid;
     ap.key = NULL;                   /* 开放网络（无密码） */
     s_axk_wfp_ap_open = (ap.key == NULL) ? 1U : 0U;
-    ap.channel = 6;                  /* 2.4G */
+    ap.channel = 1;                  /* 2.4G：ch6 在本环境 Windows 扫不到/连不上，ch1 实测可扫描+连接+DHCP */
     ap.use_ipcfg = true;
     ap.use_dhcpd = true;
     ap.ap_ipaddr = ipaddr_addr("192.168.4.1");
@@ -1436,7 +1436,7 @@ int32_t axk_wifi_portal_start(const char *ssid)
         return -1;
     }
     strncpy(s_axk_wfp_ssid, ssid, sizeof(s_axk_wfp_ssid) - 1U);
-    AXK_LOGI("[wfp] SoftAP started: ssid=%s (open, 2.4G ch6) ip=192.168.4.1/24 dhcp .2~17", s_axk_wfp_ssid);
+    AXK_LOGI("[wfp] SoftAP started: ssid=%s (open, 2.4G ch%u) ip=192.168.4.1/24 dhcp .2~17", s_axk_wfp_ssid, (unsigned)ap.channel);
     AXK_LOGI("[wfp] ap state after start: %d ext=%d", wifi_mgmr_ap_state_get(), wifi_mgmr_ap_state_get_ext());
 
     axk_wfp_pcb_dump("before-start");
