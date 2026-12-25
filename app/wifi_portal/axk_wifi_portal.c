@@ -731,7 +731,8 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
     const char *name = "idle";
     int step = 0;
     char ip[24];
-    char esc[96];
+    char esc[256];
+    char failmsg[192];
     char sta[33];
     char sta_esc[128];
     char lockjson[24] = "";
@@ -769,7 +770,14 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
         (void)axk_wifi_prov_ip_get(ip, sizeof(ip));
         break;
     case AXK_WIFI_PROV_FAIL:
-        name = "fail"; step = 0; msg = "无法连接到 WiFi，请检查密码后重试"; break;
+        name = "fail"; step = 0;
+        if (sta[0] != 0) {
+            (void)snprintf(failmsg, sizeof(failmsg), "无法连接到 %s，请检查密码后重试", sta);
+            msg = failmsg;
+        } else {
+            msg = "无法连接到 WiFi，请检查密码后重试";
+        }
+        break;
     default:
         break;
     }
