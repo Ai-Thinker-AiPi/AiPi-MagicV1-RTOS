@@ -1052,7 +1052,12 @@ static axk_wifi_prov_state_t s_wfg_pst_seen; /* 上一轮 poll 已处理的配�
 static uint8_t s_wfg_prev_enabled;          /* 进入配网前 WiFi 是否 enabled（退出按原状态恢复，A6） */
 static uint8_t s_wfg_restore_on;            /* 关闭后是否把 WiFi 恢复为 enabled */
 static volatile uint8_t s_wfg_paused;       /* 1=worker 为配网暂停过 STA（此时 enabled=0 是自找的，不是用户设置） */
+#ifndef AXK_UI_WFG_DEBUG_SHELL
+#define AXK_UI_WFG_DEBUG_SHELL 0   /* 1=编入 wfg open|close 调试 shell 命令（仅研发/产测验证用，发布固件保持 0） */
+#endif
+#if AXK_UI_WFG_DEBUG_SHELL
 static volatile uint8_t s_dbg_wfg_req;      /* 1=open 2=close（wfg 调试命令，由 1s 刷新 timer 在 LVGL 上下文消费） */
+#endif
 static uint8_t s_wfg_ap_was_conn;        /* 本会话见过 AP 客户端已连接（离开兜底只在曾连接过时启用，防 AP_STA_ADD 未到就误回退） */
 /* 配网门户的启停（A7）：LVGL 回调里不再 vTaskDelay(300)/同步 portal_start（擦写配网页 Flash 会卡帧），
  * 改为给 worker 投递「带参数的命令消息」到 FreeRTOS 队列，worker 在独立任务里阻塞等队列。
@@ -8434,6 +8439,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
     axk_rtc_time_t tm;
     uint8_t gc_visible;
 
+#if AXK_UI_WFG_DEBUG_SHELL
     if (s_dbg_wfg_req != 0U) {
         uint8_t req = s_dbg_wfg_req;
 
@@ -8444,6 +8450,7 @@ static void axk_home_refresh_cb(lv_timer_t *t)
             axk_home_wfg_close();
         }
     }
+#endif
     axk_gcard_preview_poll(s_home_screen);
     gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
                   (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
@@ -8899,6 +8906,7 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     return s;
 }
 
+#if AXK_UI_WFG_DEBUG_SHELL
 /** @brief 调试用：wfg open | close（由 LVGL 1s 刷新 timer 在 LVGL 上下文消费） */
 static int wfg_cmd(int argc, char **argv)
 {
@@ -8912,3 +8920,4 @@ static int wfg_cmd(int argc, char **argv)
     return 0;
 }
 SHELL_CMD_EXPORT_ALIAS(wfg_cmd, wfg, "WiFi guide debug: wfg open|close");
+#endif /* AXK_UI_WFG_DEBUG_SHELL */
