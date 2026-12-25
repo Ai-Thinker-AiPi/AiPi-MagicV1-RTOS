@@ -14,6 +14,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
@@ -103,6 +106,7 @@ static volatile uint8_t s_axk_wfp_scan_wanted;   /* /api/wifi/scan 已请求 →
 static uint8_t s_axk_wfp_csa_wait;       /* 已发 CSA，等 CODE_WIFI_ON_AP_CSA_DONE（带 3s 超时兜底） */
 static uint32_t s_axk_wfp_scan_t0;       /* 本轮门户扫描发起时刻（watchdog 用；0=无在途） */
 static uint32_t s_axk_wfp_scan_retry_ms; /* 非 0 = 该时刻之后允许重试 scan_start */
+static volatile uint8_t s_axk_wfp_scan_fresh; /* 1 = 当前 ready 快照属于最近一次 /api/wifi/scan 请求 */
 static volatile uint8_t s_axk_wfp_submit_pending;/* 收到 POST /api/wifi，等 poll 里切 AP 信道 + 发起连接 */
 static char s_axk_wfp_sub_ssid[33];
 static char s_axk_wfp_sub_key[65];
@@ -511,6 +515,16 @@ bool axk_wifi_portal_pending_submit_flush(void)
     }
     s_axk_wfp_submit_pending = 0U;
     s_axk_wfp_conn_due = 0U;
+    if (s_axk_wfp_csa_wait != 0U) {
+        uint32_t waited = 0U;
+
+        while ((waited < 3000U) && !axk_wifi_ap_csa_done()) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            waited += 20U;
+        }
+        s_axk_wfp_csa_wait = 0U;
+        AXK_LOGI("[wfp] flush: waited CSA %u ms (done=%d)", (unsigned)waited, (int)axk_wifi_ap_csa_done());
+    }
     (void)axk_wifi_set_enabled(true);
     (void)axk_wifi_prov_connect(s_axk_wfp_sub_ssid, s_axk_wfp_sub_key, s_axk_wfp_sub_channel);
     AXK_LOGI("[wfp] pending submit flushed: \"%s\" (ch=%u)", s_axk_wfp_sub_ssid,
@@ -834,12 +848,13 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
          * 扫频会短暂切信道（AP 客户端可能掉线重连），所以立即回 pending，页面拿
          * /api/wifi/scan/result 轮询结果 —— 不依赖这条 TCP 连接活到扫描结束。 */
         s_axk_wfp_scan_wanted = 1U;
+        s_axk_wfp_scan_fresh = 0U;   /* 旧 ready 快照不能当作本次刷新的结果（页面发完 /scan 立刻来 /result） */
         AXK_LOGI("[wfp] api scan requested");
         axk_wfp_send_json(c, 200, "{\"pending\":true}");
         return;
     }
     if ((strcmp(path, "/api/wifi/scan/result") == 0) && !is_post) {
-        if (axk_wifi_scan_ready()) {
+        if (axk_wifi_scan_ready() && (s_axk_wfp_scan_fresh != 0U)) {
             bool got = false;
             uint32_t cnt;
 
@@ -995,6 +1010,7 @@ void axk_wifi_portal_poll(void)
     }
     if ((s_axk_wfp_scan_t0 != 0U) && axk_wifi_scan_ready()) {
         s_axk_wfp_scan_t0 = 0U;      /* ready：结果保留在快照里等页面取（幂等，不再 ack 即失效） */
+        s_axk_wfp_scan_fresh = 1U;   /* 这份 ready 快照属于本轮请求 */
     } else if ((s_axk_wfp_scan_t0 != 0U) && axk_wifi_scan_busy() &&
                ((uint32_t)(now - s_axk_wfp_scan_t0) > 10000U)) {
         /* 丢过 SCAN_DONE 会永远 state==1 → 之后 scan_start 静默 no-op；看门狗复位后重试 */
@@ -1394,6 +1410,7 @@ int32_t axk_wifi_portal_start(const char *ssid)
     s_axk_wfp_scan_t0 = 0U;
     s_axk_wfp_scan_retry_ms = 0U;
     s_axk_wfp_csa_wait = 0U;
+    s_axk_wfp_scan_fresh = 0U;
     /* 从这里起任何一步失败都交给 axk_wifi_portal_stop() 统一回收（pcb / AP / started）。
      * 以前失败早退时 started 还是 0，stop() 会直接 return → http 监听 pcb 泄漏。 */
     s_axk_wfp_started = 1U;
@@ -1519,6 +1536,13 @@ void axk_wifi_portal_stop(void)
     axk_wfp_pcb_dump("after-stop");
     (void)wifi_mgmr_ap_stop();
     AXK_LOGI("[wfp] ap state after stop: %d ext=%d", wifi_mgmr_ap_state_get(), wifi_mgmr_ap_state_get_ext());
+    /* 关门户后不把 ready 状态留给别的消费者（ST6 定时器等） */
+    s_axk_wfp_scan_wanted = 0U;
+    s_axk_wfp_scan_t0 = 0U;
+    s_axk_wfp_scan_retry_ms = 0U;
+    s_axk_wfp_csa_wait = 0U;
+    s_axk_wfp_scan_fresh = 0U;
+    axk_wifi_scan_reset();
     AXK_LOGI("[wfp] portal stopped (SoftAP off); req=%u redir=%u dns=%u",
              (unsigned)s_axk_wfp_req_n, (unsigned)s_axk_wfp_redir_n, (unsigned)s_axk_wfp_dns_n);
 }

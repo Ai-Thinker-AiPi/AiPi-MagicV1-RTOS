@@ -279,8 +279,11 @@ static void axk_wifi_task(void *arg)
                         break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 */
                     }
                     if (s_axk_wifi_associated) {
+                        uint32_t dhcp_ms = ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
+                                            (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) ? 70000U : 15000U;
+
                         if (t_assoc == 0U) t_assoc = nowt;
-                        if ((uint32_t)(nowt - t_assoc) >= (uint32_t)pdMS_TO_TICKS(70000U)) {
+                        if ((uint32_t)(nowt - t_assoc) >= (uint32_t)pdMS_TO_TICKS(dhcp_ms)) {
                             axk_wifi_prov_fail("timeout waiting for IP");
                             break;
                         }
@@ -469,6 +472,7 @@ static bool axk_wifi_begin(void)
 
             axk_wifi_bssid_to_str(s_axk_wifi_bssid, bstr);
             conn_param.use_dhcp = 1U;
+            conn_param.dhcp_timeout_event_only = 1U;   /* 超时发 GOT_IP_TIMEOUT(28) 事件，不由 SDK 静默重连 */
             conn_param.pmf_cfg = 1U;
             conn_param.quick_connect = 1U;
             conn_param.wpa_flags = WIFI_MGMR_STA_PREFER_WPA2;
@@ -517,6 +521,7 @@ static bool axk_wifi_begin(void)
         int32_t ret;
 
         conn_param.use_dhcp = 1U;
+            conn_param.dhcp_timeout_event_only = 1U;   /* 超时发 GOT_IP_TIMEOUT(28) 事件，不由 SDK 静默重连 */
         conn_param.pmf_cfg = 1U;
         (void)strncpy(conn_param.ssid, s_axk_wifi_ssid, MGMR_SSID_LEN);
         (void)strncpy(conn_param.key, s_axk_wifi_key, MGMR_KEY_LEN);
@@ -762,19 +767,20 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             break;
 
         case CODE_WIFI_ON_GOT_IP_TIMEOUT:
-            AXK_LOGW("[wifi] got-ip timeout event");
-            axk_wifi_prov_fail("got-ip timeout event");
-            break;
-
         case CODE_WIFI_ON_GOT_IP_ABORT:
-            AXK_LOGW("[wifi] got-ip abort event");
-            axk_wifi_prov_fail("got-ip abort event");
-            break;
+        case CODE_WIFI_ON_PARAMS_ERROR: {
+            bool own_switch = (s_axk_wifi_switching != false) ||
+                              ((int32_t)(s_axk_wifi_switch_expire - (uint32_t)xTaskGetTickCount()) > 0);
 
-        case CODE_WIFI_ON_PARAMS_ERROR:
-            AXK_LOGW("[wifi] params error event");
-            axk_wifi_prov_fail("params error event");
+            if (own_switch) {
+                /* 我们主动断旧连接会取消 DHCP → SDK 回 GOT_IP_ABORT(29) 等；这是回声，不能算到新尝试头上 */
+                AXK_LOGI("[wifi] dhcp/params event %u ignored during own switch window", (unsigned)ev->code);
+            } else {
+                AXK_LOGW("[wifi] dhcp/params event %u -> FAIL", (unsigned)ev->code);
+                axk_wifi_prov_fail("dhcp/params event");
+            }
             break;
+        }
 
         case CODE_WIFI_ON_LOST_IP:
             if (s_axk_wifi_ip) {
