@@ -70,6 +70,7 @@ static bool axk_wifi_bssid_is_valid(const uint8_t bssid[6]);
 static void axk_wifi_bssid_to_str(const uint8_t bssid[6], char out[18]);
 static volatile uint8_t s_axk_wifi_ap_client;   /* SoftAP 是否有客户端（AP_STA_ADD/DEL 事件维护） */
 static volatile uint8_t s_axk_wifi_ap_gone;     /* 有 AP 客户端断开（待 UI take） */
+static volatile uint8_t s_axk_wifi_ap_csa_done; /* CODE_WIFI_ON_AP_CSA_DONE 事件（AP 信道切换完成） */
 static volatile bool s_axk_wifi_save_pending;   /* GOT IP 后由任务上下文把凭据写 Flash */
 static bool s_axk_wifi_quick;                   /* 本轮凭据来自 Flash 保存 → 用 quickconnect 快连 */
 static uint16_t s_axk_wifi_quick_freq;          /* 保存的频率1 (MHz) */
@@ -101,6 +102,8 @@ static uint8_t s_axk_wifi_scan_target_count;
 static uint8_t s_axk_wifi_scan_target_idx;
 /** @brief SCAN_DONE(事件回调在 vTaskSuspendAll 的 timer daemon 里)只置位；dump+合并+下一轮由任务上下文的 scan_service 做 */
 static uint8_t s_axk_wifi_scan_round_pending;
+/** @brief 最后一次扫描置 ready 的时刻（tick）：扫描后短暂窗口内 AP_STA_DEL 属于离信道副作用 */
+static uint32_t s_axk_wifi_scan_done_ms;
 
 
 /** @brief ssid_lock_get 的上一份结果缓存（tcpip 回调 try-lock 失败时兜底，不阻塞） */
@@ -262,19 +265,38 @@ static void axk_wifi_task(void *arg)
                 continue;
             }
 
-            for (uint32_t i = 0U; (i < 30U) && !s_axk_wifi_ip; i++) {
-                if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || s_axk_wifi_switch_req ||
-                    !s_axk_wifi_enabled) {
-                    break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 15s */
-                }
-                vTaskDelay(pdMS_TO_TICKS(500)); /* 单次最多 15 s */
-                if (!s_axk_wifi_ip && s_axk_wifi_associated && axk_wifi_sta_netif_has_ip()) {
-                    /* 只在本次尝试已经 associated 后才信 netif 的 IP：密码错时 4way
-                     * 握手失败不会来 CODE_WIFI_ON_CONNECTED，此时 netif 上可能还留着上一次
-                     * 成功连接的旧 IP。用 associated 标志而不是 prov_state，重连时
-                     * prov_state 已是 OK，不能因此让同 IP quick 重连的 GOT_IP 兜底失效。 */
-                    axk_wifi_mark_got_ip("poll");   /* GOT_IP 事件被 SDK 吞掉时兜底 */
-                    break;
+            {
+                /* 关联/认证 15s；已关联后等 DHCP 最多 70s（SDK DHCP 默认 64s）。
+                 * 旧代码 30×500ms 从 connect() 起算 15s 就判 FAIL，慢 AP/DHCP 会被误杀。 */
+                uint32_t t_start = (uint32_t)xTaskGetTickCount();
+                uint32_t t_assoc = 0U;
+
+                while (!s_axk_wifi_ip) {
+                    uint32_t nowt = (uint32_t)xTaskGetTickCount();
+
+                    if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || s_axk_wifi_switch_req ||
+                        !s_axk_wifi_enabled) {
+                        break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 */
+                    }
+                    if (s_axk_wifi_associated) {
+                        if (t_assoc == 0U) t_assoc = nowt;
+                        if ((uint32_t)(nowt - t_assoc) >= (uint32_t)pdMS_TO_TICKS(70000U)) {
+                            axk_wifi_prov_fail("timeout waiting for IP");
+                            break;
+                        }
+                    } else if ((uint32_t)(nowt - t_start) >= (uint32_t)pdMS_TO_TICKS(15000U)) {
+                        axk_wifi_prov_fail("timeout waiting for association");
+                        break;
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    if (!s_axk_wifi_ip && s_axk_wifi_associated && axk_wifi_sta_netif_has_ip()) {
+                        /* 只在本次尝试已经 associated 后才信 netif 的 IP：密码错时 4way
+                         * 握手失败不会来 CODE_WIFI_ON_CONNECTED，此时 netif 上可能还留着上一次
+                         * 成功连接的旧 IP。用 associated 标志而不是 prov_state，重连时
+                         * prov_state 已是 OK，不能因此让同 IP quick 重连的 GOT_IP 兜底失效。 */
+                        axk_wifi_mark_got_ip("poll");   /* GOT_IP 事件被 SDK 吞掉时兜底 */
+                        break;
+                    }
                 }
             }
 
@@ -632,6 +654,7 @@ static void axk_wifi_scan_accumulate(void)
             if (it->rssi > s_axk_wifi_scan_accum[j].rssi) {
                 s_axk_wifi_scan_accum[j].rssi = it->rssi;
                 s_axk_wifi_scan_accum[j].lock = lock;
+                s_axk_wifi_scan_accum[j].channel = it->channel;
             }
             continue;
         }
@@ -640,6 +663,7 @@ static void axk_wifi_scan_accumulate(void)
         s_axk_wifi_scan_accum[cnt].ssid[it->ssid_len] = '\0';
         s_axk_wifi_scan_accum[cnt].rssi = it->rssi;
         s_axk_wifi_scan_accum[cnt].lock = lock;
+        s_axk_wifi_scan_accum[cnt].channel = it->channel;
         cnt++;
     }
     s_axk_wifi_scan_accum_n = (uint8_t)cnt;
@@ -653,6 +677,7 @@ static void axk_wifi_scan_target_advance(void)
 {
     if (s_axk_wifi_scan_target_count == 0U) {
         s_axk_wifi_scan_state = 2U;
+        s_axk_wifi_scan_done_ms = (uint32_t)xTaskGetTickCount();
         return;
     }
     if ((uint8_t)(s_axk_wifi_scan_target_idx + 1U) < s_axk_wifi_scan_target_count) {
@@ -666,6 +691,7 @@ static void axk_wifi_scan_target_advance(void)
     }
     s_axk_wifi_scan_target_count = 0U;
     s_axk_wifi_scan_state = 2U;
+    s_axk_wifi_scan_done_ms = (uint32_t)xTaskGetTickCount();
 }
 
 /**
@@ -700,13 +726,9 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             AXK_LOGI("[wifi] scan done");
             (void)wifi_mgmr_sta_scanlist();
             if (s_axk_wifi_scan_state == 1U) {
-                if (s_axk_wifi_scan_target_count != 0U) {
-                    /* 事件回调跑在 vTaskSuspendAll 的 timer daemon 里：不能 xSemaphoreTake(非0)/mutex，会命中
-                     * freeRTOS configASSERT。只置 pending；由任务上下文的 axk_wifi_scan_service() 做 dump→合并→下一轮。 */
-                    s_axk_wifi_scan_round_pending = 1U;
-                } else {
-                    s_axk_wifi_scan_state = 2U;   /* 全量扫描：SDK scanlist 立即可读（无需应用层累积） */
-                }
+                /* 全量/定向都走同一任务上下文服务：先 accumulate 进应用层快照再置 ready。
+                 * 若全量扫描像以前那样直接 state=2，结果只在 SDK scanlist（15s TTL，且下一次扫描就清）里。 */
+                s_axk_wifi_scan_round_pending = 1U;
             }
             break;
 
@@ -724,6 +746,11 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
             AXK_LOGI("[wifi] AP client join");
             break;
 
+        case CODE_WIFI_ON_AP_CSA_DONE:
+            s_axk_wifi_ap_csa_done = 1U;
+            AXK_LOGI("[wifi] AP CSA done");
+            break;
+
         case CODE_WIFI_ON_AP_STA_DEL:
             s_axk_wifi_ap_client = 0U;
             s_axk_wifi_ap_gone = 1U;
@@ -732,6 +759,28 @@ static void axk_wifi_event(async_input_event_t ev, void *priv)
 
         case CODE_WIFI_ON_GOT_IP:
             axk_wifi_mark_got_ip("event");
+            break;
+
+        case CODE_WIFI_ON_GOT_IP_TIMEOUT:
+            AXK_LOGW("[wifi] got-ip timeout event");
+            axk_wifi_prov_fail("got-ip timeout event");
+            break;
+
+        case CODE_WIFI_ON_GOT_IP_ABORT:
+            AXK_LOGW("[wifi] got-ip abort event");
+            axk_wifi_prov_fail("got-ip abort event");
+            break;
+
+        case CODE_WIFI_ON_PARAMS_ERROR:
+            AXK_LOGW("[wifi] params error event");
+            axk_wifi_prov_fail("params error event");
+            break;
+
+        case CODE_WIFI_ON_LOST_IP:
+            if (s_axk_wifi_ip) {
+                AXK_LOGW("[wifi] lost ip");
+            }
+            s_axk_wifi_ip = false;
             break;
 
         case CODE_WIFI_ON_DISCONNECT: {
@@ -925,6 +974,18 @@ void axk_wifi_prov_reset(void)
     s_axk_wifi_prov_state = AXK_WIFI_PROV_IDLE;
 }
 
+/**
+ * @brief 重新武装一次配网尝试（G5 重试）：FAIL/IDLE → CONNECTING 并让后台重新发起连接
+ */
+void axk_wifi_prov_retry(void)
+{
+    if ((s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL) || (s_axk_wifi_prov_state == AXK_WIFI_PROV_IDLE)) {
+        s_axk_wifi_prov_state = AXK_WIFI_PROV_CONNECTING;
+        s_axk_wifi_switch_req = true;
+        AXK_LOGI("[wifi] prov retry -> CONNECTING");
+    }
+}
+
 /** @brief 信道是否合法：2.4G 1..14 或 5G 36..165（0 表示「未知」由调用方另行处理） */
 static bool axk_wifi_channel_valid(uint8_t channel)
 {
@@ -977,9 +1038,16 @@ int32_t axk_wifi_ap_move_channel(uint8_t channel)
         AXK_LOGW("[wifi] ap move bad channel %u", (unsigned)channel);
         return -1;
     }
+    s_axk_wifi_ap_csa_done = 0U;
     ret = wifi_mgmr_ap_chan_switch((int)channel, 10U);
     AXK_LOGI("[wifi] AP chan switch -> ch%u ret=%d", (unsigned)channel, ret);
     return (ret == 0) ? 0 : -1;
+}
+
+/** @brief 自上次 AP 信道切换请求以来，是否已收到 CODE_WIFI_ON_AP_CSA_DONE */
+bool axk_wifi_ap_csa_done(void)
+{
+    return (s_axk_wifi_ap_csa_done != 0U) ? true : false;
 }
 
 /**
@@ -990,6 +1058,7 @@ int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
     uint32_t i;
     uint32_t n;
     int32_t found = -1;
+    int8_t best = -128;
 
     if ((ssid == NULL) || (ssid[0] == '\0') || (ch == NULL)) {
         return -1;
@@ -998,23 +1067,36 @@ int32_t axk_wifi_scan_channel_for_ssid(const char *ssid, uint8_t *ch)
     if (s_axk_wifi_scan_lock != NULL) {
         (void)xSemaphoreTake(s_axk_wifi_scan_lock, portMAX_DELAY);
     }
-    n = wifi_mgmr_sta_scanlist_nums_get();
-    if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
-        n = AXK_WIFI_SCAN_MAX_ITEMS;
+    /* 优先用应用层累积快照：带每轮扫描的 channel，无 15s TTL；同 SSID 取 RSSI 最强 BSS 的信道 */
+    for (i = 0U; i < s_axk_wifi_scan_accum_n; i++) {
+        if ((s_axk_wifi_scan_accum[i].channel != 0U) &&
+            (strcmp(s_axk_wifi_scan_accum[i].ssid, ssid) == 0) &&
+            (s_axk_wifi_scan_accum[i].rssi > best)) {
+            best = s_axk_wifi_scan_accum[i].rssi;
+            *ch = s_axk_wifi_scan_accum[i].channel;
+            found = 0;
+        }
     }
-    if (n > 0U) {
-        n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
-        for (i = 0U; i < n; i++) {
-            wifi_mgmr_scan_item_t *it = &s_axk_wifi_scan_items[i];
+    if (found != 0) {
+        /* 回退：SDK 原始 scanlist（可能已过 15s TTL / 被下一轮清掉） */
+        n = wifi_mgmr_sta_scanlist_nums_get();
+        if (n > AXK_WIFI_SCAN_MAX_ITEMS) {
+            n = AXK_WIFI_SCAN_MAX_ITEMS;
+        }
+        if (n > 0U) {
+            n = wifi_mgmr_sta_scanlist_dump(s_axk_wifi_scan_items, n);
+            for (i = 0U; i < n; i++) {
+                wifi_mgmr_scan_item_t *it = &s_axk_wifi_scan_items[i];
 
-            if ((it->ssid_len <= 0) || ((uint32_t)it->ssid_len > 32U)) {
-                continue;
-            }
-            if ((strlen(ssid) == (size_t)it->ssid_len) &&
-                (memcmp(ssid, it->ssid, (size_t)it->ssid_len) == 0)) {
-                *ch = it->channel;
-                found = 0;
-                break;
+                if ((it->ssid_len <= 0) || ((uint32_t)it->ssid_len > 32U)) {
+                    continue;
+                }
+                if ((strlen(ssid) == (size_t)it->ssid_len) &&
+                    (memcmp(ssid, it->ssid, (size_t)it->ssid_len) == 0)) {
+                    *ch = it->channel;
+                    found = 0;
+                    break;
+                }
             }
         }
     }
@@ -1124,8 +1206,8 @@ int32_t axk_wifi_scan_start(void)
     s_axk_wifi_scan_target_count = 0U;
     s_axk_wifi_scan_accum_n = 0U;
     memset(&scan, 0, sizeof(scan));   /* 全信道 active scan */
-    scan.probe_cnt = 1U;
-    scan.duration = 45U;              /* 45 TU≈46ms/信道：约 1.2s 扫完（默认 110ms → ~4.5s），缩短切信道对 AP 的干扰 */
+    scan.probe_cnt = 0U;              /* 0 = SDK 默认 2 个 Probe Request/信道 */
+    scan.duration = 0U;               /* 0 = SDK 默认 110ms/信道；45TU≈46ms 短于 beacon 周期会漏 AP */
     s_axk_wifi_scan_state = 1U;
     ret = wifi_mgmr_sta_scan(&scan);
     if (ret != 0) {
@@ -1256,6 +1338,7 @@ static uint32_t axk_wifi_scan_results_under_lock(axk_wifi_scan_ap_t *out, uint32
                 if (it->rssi > out[j].rssi) {
                     out[j].rssi = it->rssi;
                     out[j].lock = (it->auth != 0U) ? 1U : 0U;
+                    out[j].channel = it->channel;
                 }
                 break;
             }
@@ -1268,6 +1351,7 @@ static uint32_t axk_wifi_scan_results_under_lock(axk_wifi_scan_ap_t *out, uint32
         out[cnt].ssid[it->ssid_len] = '\0';
         out[cnt].rssi = it->rssi;
         out[cnt].lock = (it->auth != 0U) ? 1U : 0U;
+        out[cnt].channel = it->channel;
         cnt++;
     }
     for (i = 1U; i < cnt; i++) {
@@ -1329,6 +1413,53 @@ uint32_t axk_wifi_scan_results_cached(axk_wifi_scan_ap_t *out, uint32_t max)
         out[j] = t;
     }
     return n;
+}
+
+/**
+ * @brief 同 axk_wifi_scan_results_cached，但锁被占用时立即返回 false（tcpip 回调里用）
+ */
+bool axk_wifi_scan_results_cached_try(axk_wifi_scan_ap_t *out, uint32_t max, uint32_t *count)
+{
+    uint32_t n, i, j;
+
+    if (count != NULL) *count = 0U;
+    if ((out == NULL) || (max == 0U) || (count == NULL)) return false;
+    if (s_axk_wifi_scan_lock != NULL) {
+        if (xSemaphoreTake(s_axk_wifi_scan_lock, 0U) != pdTRUE) return false;
+    }
+    n = s_axk_wifi_scan_accum_n;
+    if (n > max) n = max;
+    if (n > 0U) memcpy(out, s_axk_wifi_scan_accum, n * sizeof(out[0]));
+    if (s_axk_wifi_scan_lock != NULL) {
+        (void)xSemaphoreGive(s_axk_wifi_scan_lock);
+    }
+    for (i = 1U; i < n; i++) {
+        axk_wifi_scan_ap_t t = out[i];
+        j = i;
+        while ((j > 0U) && (out[j - 1U].rssi < t.rssi)) { out[j] = out[j - 1U]; j--; }
+        out[j] = t;
+    }
+    *count = n;
+    return true;
+}
+
+/** @brief 是否正在扫描（state==1） */
+bool axk_wifi_scan_busy(void)
+{
+    return (s_axk_wifi_scan_state == 1U) ? true : false;
+}
+
+/**
+ * @brief 是否处于「扫描导致 AP 客户端可能掉线」的窗口（扫描中或刚结束 ~5s）
+ */
+bool axk_wifi_scan_suppress_ap_gone(void)
+{
+    if (s_axk_wifi_scan_state == 1U) return true;
+    if (s_axk_wifi_scan_state == 2U) {
+        uint32_t now = (uint32_t)xTaskGetTickCount();
+        if ((uint32_t)(now - s_axk_wifi_scan_done_ms) < (uint32_t)pdMS_TO_TICKS(5000)) return true;
+    }
+    return false;
 }
 
 /**
@@ -1600,6 +1731,11 @@ bool axk_wifi_is_enabled(void)
 void axk_wifi_set_enabled(bool on)
 {
     if (on == s_axk_wifi_enabled) {
+        if (on && (s_axk_wifi_prov_state == AXK_WIFI_PROV_FAIL)) {
+            /* 用户显式开 WiFi：解除 FAIL 等待并重连（enabled 已是 true 时以前直接 return 卡死） */
+            s_axk_wifi_prov_state = AXK_WIFI_PROV_IDLE;
+            axk_wifi_reconnect();
+        }
         return;
     }
     s_axk_wifi_enabled = on;

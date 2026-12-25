@@ -76,6 +76,7 @@ typedef struct {
     char ssid[33];  /**< SSID（以 \0 结尾） */
     int8_t rssi;    /**< 信号强度 dBm */
     uint8_t lock;   /**< 1=加密，0=开放 */
+    uint8_t channel; /**< 该 SSID 最强 BSS 的信道（0=未知） */
 } axk_wifi_scan_ap_t;
 
 /**
@@ -94,6 +95,14 @@ axk_wifi_prov_state_t axk_wifi_prov_state_get(void);
 void axk_wifi_prov_reset(void);
 
 /**
+ * @brief 重新武装一次配网尝试（G5「重试」用）：FAIL/IDLE → CONNECTING 并触发后台重连
+ *
+ * @note 仅 prov_reset 成 IDLE 并不会让后续重试成功再置 OK（mark_got_ip 只在非 IDLE 时置 OK）；
+ *       所以「重试」必须回到 CONNECTING，而不是只 reset。
+ */
+void axk_wifi_prov_retry(void);
+
+/**
  * @brief 配网用：新/切换网络普通连接；已知信道只作 freq hint（不走 quickconnect）
  *
  * @param[in] ssid    SSID
@@ -110,6 +119,9 @@ int32_t axk_wifi_prov_connect(const char *ssid, const char *key, uint8_t channel
  * @return int32_t 0 成功排队；<0 失败
  */
 int32_t axk_wifi_ap_move_channel(uint8_t channel);
+
+/** @brief 上次 AP 信道切换（CSA）是否已收到完成事件 CODE_WIFI_ON_AP_CSA_DONE */
+bool axk_wifi_ap_csa_done(void);
 
 /**
  * @brief 在上次扫描结果里查某个 SSID 的信道
@@ -201,6 +213,21 @@ int32_t axk_wifi_scan_service(void);
  * @return bool true=成功；false=缓冲忙（调用方回 pending，下轮重试）
  */
 bool axk_wifi_scan_results_try(axk_wifi_scan_ap_t *out, uint32_t max, uint32_t *count);
+
+/**
+ * @brief 同 axk_wifi_scan_results_cached，但锁被占用时立即返回 false（tcpip 回调里用）
+ */
+bool axk_wifi_scan_results_cached_try(axk_wifi_scan_ap_t *out, uint32_t max, uint32_t *count);
+
+/** @brief 是否正在扫描（state==1） */
+bool axk_wifi_scan_busy(void);
+
+/**
+ * @brief 当前是否处于「扫描导致 AP 客户端可能掉线」的窗口（扫描中或刚结束 ~5s）
+ *
+ * @note WFG 的 AP_STA_DEL → 自动退回上一步 在扫描窗口内应忽略（单射频离信道导致，不是手机离开）。
+ */
+bool axk_wifi_scan_suppress_ap_gone(void);
 
 /**
  * @brief 在上一次扫描结果里查某 SSID 是否加密（配网页「当前 WiFi」副标签按实际显示）

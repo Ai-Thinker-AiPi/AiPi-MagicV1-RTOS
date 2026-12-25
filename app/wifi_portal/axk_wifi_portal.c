@@ -100,6 +100,9 @@ static volatile uint8_t s_axk_wfp_page_opened;   /* 已把配网页 200 回给�
 static volatile uint8_t s_axk_wfp_submit_seen;   /* 已收到 POST /api/wifi */
 static volatile uint8_t s_axk_wfp_result_delivered; /* 手机已取到 status=ok（UI 稍后再关 AP） */
 static volatile uint8_t s_axk_wfp_scan_wanted;   /* /api/wifi/scan 已请求 → 下个 poll 发起扫描 */
+static uint8_t s_axk_wfp_csa_wait;       /* 已发 CSA，等 CODE_WIFI_ON_AP_CSA_DONE（带 3s 超时兜底） */
+static uint32_t s_axk_wfp_scan_t0;       /* 本轮门户扫描发起时刻（watchdog 用；0=无在途） */
+static uint32_t s_axk_wfp_scan_retry_ms; /* 非 0 = 该时刻之后允许重试 scan_start */
 static volatile uint8_t s_axk_wfp_submit_pending;/* 收到 POST /api/wifi，等 poll 里切 AP 信道 + 发起连接 */
 static char s_axk_wfp_sub_ssid[33];
 static char s_axk_wfp_sub_key[65];
@@ -130,7 +133,7 @@ static void axk_wfp_pcb_dump(const char *where)
 }
 static uint32_t s_axk_wfp_slot_full_n;
 /** @brief /api/wifi/scan 应答 JSON 缓冲（PSRAM，无初始化） */
-__attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_wfp_scan_json[2048];
+__attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_wfp_scan_json[4096];
 /** @brief 从 Flash 读出的配网页（HTTP 回包直接从这里分块发） */
 __attribute__((section(".psram_noinit"), aligned(64))) static uint8_t s_axk_wfp_page[AXK_WFP_PAGE_MAX];
 static uint32_t s_axk_wfp_page_len;
@@ -770,13 +773,13 @@ static void axk_wfp_build_status_json(char *buf, uint32_t sz)
  */
 static uint32_t axk_wfp_build_scan_json(char *buf, uint32_t sz, bool *ok)
 {
-    static axk_wifi_scan_ap_t aps[16];
+    static axk_wifi_scan_ap_t aps[64];
     uint32_t n = 0U;
     uint32_t i;
     uint32_t off = 0U;
     int w;
 
-    *ok = axk_wifi_scan_results_try(aps, 16U, &n);
+    *ok = axk_wifi_scan_results_cached_try(aps, 64U, &n);
     if (!*ok) {
         return 0U;
     }
@@ -786,24 +789,25 @@ static uint32_t axk_wfp_build_scan_json(char *buf, uint32_t sz, bool *ok)
     }
     off = (uint32_t)w;
     for (i = 0U; i < n; i++) {
-        char esc[128];
+        char esc[160];
+        char item[320];
         int sig;
-        uint32_t room;
+        int wi;
 
-        if (off + 8U >= sz) {
-            break;
-        }
         (void)axk_wfp_json_escape(esc, sizeof(esc), aps[i].ssid);
         sig = (aps[i].rssi >= -60) ? 3 : ((aps[i].rssi >= -72) ? 2 : 1);
-        room = sz - off;
-        w = snprintf(buf + off, room, "%s{\"ssid\":\"%s\",\"signal\":%d,\"lock\":%s}",
-                     (i == 0U) ? "" : ",", esc, sig, aps[i].lock ? "true" : "false");
-        if ((w < 0) || ((uint32_t)w >= room)) {
+        wi = snprintf(item, sizeof(item), "%s{\"ssid\":\"%s\",\"signal\":%d,\"lock\":%s}",
+                      (i == 0U) ? "" : ",", esc, sig, aps[i].lock ? "true" : "false");
+        if ((wi < 0) || ((uint32_t)wi >= sizeof(item))) {
+            continue;   /* 单条放不下：跳过，不能让半条留在 JSON 里 */
+        }
+        if (off + (uint32_t)wi + 2U > sz) {
             break;
         }
-        off += (uint32_t)w;
+        memcpy(buf + off, item, (size_t)wi);
+        off += (uint32_t)wi;
     }
-    if (off + 2U < sz) {
+    if (off + 2U <= sz) {
         buf[off++] = ']';
         buf[off] = '\0';
     }
@@ -817,10 +821,10 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
         char j[512];
 
         axk_wfp_build_status_json(j, (uint32_t)sizeof(j));
+        axk_wfp_send_json(c, 200, j);
         if (axk_wifi_prov_state_get() == AXK_WIFI_PROV_OK) {
             s_axk_wfp_result_delivered = 1U;
         }
-        axk_wfp_send_json(c, 200, j);
         return;
     }
     if ((strcmp(path, "/api/wifi/scan") == 0) && !is_post) {
@@ -837,17 +841,18 @@ static void axk_wfp_handle_api(axk_wfp_conn_t *c, const char *path, bool is_post
     if ((strcmp(path, "/api/wifi/scan/result") == 0) && !is_post) {
         if (axk_wifi_scan_ready()) {
             bool got = false;
+            uint32_t cnt;
 
-            (void)axk_wfp_build_scan_json(s_axk_wfp_scan_json, (uint32_t)sizeof(s_axk_wfp_scan_json), &got);
+            cnt = axk_wfp_build_scan_json(s_axk_wfp_scan_json, (uint32_t)sizeof(s_axk_wfp_scan_json), &got);
             if (!got) {
-                /* A13：tcpip 回调里不阻塞等锁（LVGL 可能正拿着 mutex 查信道）→ 回 pending，
-                 * 不 ack，页面 500ms 后重试即可 */
+                /* tcpip 回调里不阻塞等锁 → 回 pending，下轮重试 */
                 axk_wfp_send_json(c, 200, "{\"pending\":true}");
                 return;
             }
+            /* 结果保存在应用层快照里：不立即 ack —— HTTP 回包丢失（扫描离信道导致掉线）时
+             * 页面 500ms 后可重复 GET 同一份结果；下一次 /api/wifi/scan 会重新起扫并替换快照。 */
             axk_wfp_send_json(c, 200, s_axk_wfp_scan_json);
-            /* 本份结果已交给页面 → 消费掉，下一次「刷新」才会重新发起扫描而不是拿旧结果 */
-            axk_wifi_scan_ack();
+            AXK_LOGI("[wfp] scan result sent n=%u (idempotent, state stays ready)", (unsigned)cnt);
         } else {
             axk_wfp_send_json(c, 200, "{\"pending\":true}");
         }
@@ -972,8 +977,31 @@ void axk_wifi_portal_poll(void)
         }
     }
     if (s_axk_wfp_scan_wanted != 0U) {
+        int32_t sret;
+
         s_axk_wfp_scan_wanted = 0U;
-        (void)axk_wifi_scan_start();     /* LVGL 任务上下文，不能从 lwIP 回调里调 */
+        sret = axk_wifi_scan_start();     /* LVGL 任务上下文，不能从 lwIP 回调里调 */
+        if (sret == 0) {
+            s_axk_wfp_scan_t0 = now;
+            s_axk_wfp_scan_retry_ms = 0U;
+        } else {
+            AXK_LOGW("[wfp] scan start failed ret=%d -> retry in 1s", (int)sret);
+            s_axk_wfp_scan_retry_ms = now;
+        }
+    } else if ((s_axk_wfp_scan_retry_ms != 0U) &&
+               ((uint32_t)(now - s_axk_wfp_scan_retry_ms) >= 1000U)) {
+        s_axk_wfp_scan_retry_ms = 0U;
+        s_axk_wfp_scan_wanted = 1U;
+    }
+    if ((s_axk_wfp_scan_t0 != 0U) && axk_wifi_scan_ready()) {
+        s_axk_wfp_scan_t0 = 0U;      /* ready：结果保留在快照里等页面取（幂等，不再 ack 即失效） */
+    } else if ((s_axk_wfp_scan_t0 != 0U) && axk_wifi_scan_busy() &&
+               ((uint32_t)(now - s_axk_wfp_scan_t0) > 10000U)) {
+        /* 丢过 SCAN_DONE 会永远 state==1 → 之后 scan_start 静默 no-op；看门狗复位后重试 */
+        AXK_LOGW("[wfp] scan watchdog timeout (state=1 >10s) -> reset + retry");
+        axk_wifi_scan_reset();
+        s_axk_wfp_scan_t0 = 0U;
+        s_axk_wfp_scan_wanted = 1U;
     }
     if (s_axk_wfp_submit_pending != 0U) {
         uint8_t ch = 0U;
@@ -989,7 +1017,8 @@ void axk_wifi_portal_poll(void)
                 if (axk_wifi_ap_move_channel(ch) == 0) {
                     moved = true;
                     now = (uint32_t)axk_board_time_ms();
-                    s_axk_wfp_conn_due = now + 1400U;
+                    s_axk_wfp_csa_wait = 1U;              /* 等 CSA 完成事件（最多 3s 兜底） */
+                    s_axk_wfp_conn_due = now + 3000U;
                 }
             }
             AXK_LOGI("[wfp] submit ssid=\"%s\" target ch=%u ap ch=%u moved=%d",
@@ -999,8 +1028,15 @@ void axk_wifi_portal_poll(void)
             s_axk_wfp_conn_due = now;
         }
     }
+    if ((s_axk_wfp_conn_due != 0U) && (s_axk_wfp_csa_wait != 0U) && axk_wifi_ap_csa_done()) {
+        s_axk_wfp_csa_wait = 0U;
+        s_axk_wfp_conn_due = (uint32_t)axk_board_time_ms();   /* CSA 完成 → 立即到期连接 */
+        now = s_axk_wfp_conn_due;
+        AXK_LOGI("[wfp] AP CSA done -> connect now");
+    }
     if ((s_axk_wfp_conn_due != 0U) && ((int32_t)(now - s_axk_wfp_conn_due) >= 0)) {
         s_axk_wfp_conn_due = 0U;
+        s_axk_wfp_csa_wait = 0U;
         (void)axk_wifi_set_enabled(true);   /* 进配网时若暂停过 STA，这里恢复 WiFi 任务 */
         (void)axk_wifi_prov_connect(s_axk_wfp_sub_ssid, s_axk_wfp_sub_key, s_axk_wfp_sub_channel);
         AXK_LOGI("[wfp] connecting to \"%s\" (ch=%u)", s_axk_wfp_sub_ssid, (unsigned)s_axk_wfp_sub_channel);
@@ -1355,6 +1391,9 @@ int32_t axk_wifi_portal_start(const char *ssid)
     memset(s_axk_wfp_conns, 0, sizeof(s_axk_wfp_conns));
     s_axk_wfp_slot_full_n = 0U;
     axk_wifi_scan_reset();      /* 新一轮门户：上一轮 scan_state==2 的旧结果不能当首屏结果 */
+    s_axk_wfp_scan_t0 = 0U;
+    s_axk_wfp_scan_retry_ms = 0U;
+    s_axk_wfp_csa_wait = 0U;
     /* 从这里起任何一步失败都交给 axk_wifi_portal_stop() 统一回收（pcb / AP / started）。
      * 以前失败早退时 started 还是 0，stop() 会直接 return → http 监听 pcb 泄漏。 */
     s_axk_wfp_started = 1U;

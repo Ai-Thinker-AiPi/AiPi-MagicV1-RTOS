@@ -1196,6 +1196,12 @@ static void axk_home_wfg_portal_worker(void *arg)
                 continue;
             }
             axk_wifi_portal_stop();
+            if (axk_wifi_prov_state_get() == AXK_WIFI_PROV_FAIL) {
+                /* 失败后关窗：enabled 往往已是 true（提交时置的）→ set_enabled(true) 会早退，
+                 * FAIL 永不清，任务卡在 while(FAIL)。这里显式复位，让任务恢复正常重连。 */
+                axk_wifi_prov_reset();
+                AXK_LOGI("[wfg] close clears prov FAIL -> background retry resumes");
+            }
             axk_wifi_set_enabled(m.restore_on != 0U);
             s_wfg_paused = 0U;
             AXK_LOGI("[wfg] portal worker stopped; wifi enabled restored -> %u",
@@ -1514,10 +1520,12 @@ static void axk_home_wfg_retry_cb(lv_event_t *e)
     }
     if (s_wfg_state == AXK_WFG_G5) {
         axk_wifi_portal_page_opened_clear();   /* 回等待页：旧页面的「已打开」不能立刻推 G3 */
-        axk_wifi_prov_reset();                 /* 新一尝试：别让旧 FAIL 留在 /status */
-        s_wfg_pst_seen = axk_wifi_prov_state_get();
+        /* 必须回到 CONNECTING 并让后台重新发起一次尝试；只 prov_reset 成 IDLE 的话
+         * 重试成功后 mark_got_ip 不会置 OK、失败也不会再置 FAIL → UI 永远停 G2/G3。 */
+        axk_wifi_prov_retry();
+        /* 不覆盖 s_wfg_pst_seen（仍为 FAIL），poll 才能把 CONNECTING 的边沿转成 G3 */
         axk_home_wfg_show(AXK_WFG_G2);
-        AXK_LOGI("[ui] wifi guide G5 retry -> G2");
+        AXK_LOGI("[ui] wifi guide G5 retry -> G2 (re-arm CONNECTING)");
     }
 }
 
@@ -1869,6 +1877,12 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
     {
         bool gone = axk_wifi_ap_client_gone_take();     /* 始终消费掉，避免留下陈旧事件 */
 
+        if (gone && axk_wifi_scan_suppress_ap_gone()) {
+            /* 单射频全信道扫描会把 SoftAP 拉离信道 → AP 客户端瞬断；这不是手机离开，不能清
+             * client_seen/page_opened 也不能回退上一页。 */
+            AXK_LOGI("[ui] wifi guide: ignore AP client leave during scan window");
+            gone = false;
+        }
         portal_up = axk_wifi_portal_running();          /* worker 还没把门户起来前的旧 flag / 旧事件不算数 */
         if (gone && portal_up && (s_wfg_state >= AXK_WFG_G2)) {
             /* 手机断开 AP → 自动返回上一页：G2→G1，G3/G5→G2。
