@@ -279,8 +279,7 @@ static void axk_wifi_task(void *arg)
                         break;      /* 配网失败 / 新凭据 / 被暂停(WiFi 关) → 不傻等 */
                     }
                     if (s_axk_wifi_associated) {
-                        uint32_t dhcp_ms = ((s_axk_wifi_prov_state == AXK_WIFI_PROV_CONNECTING) ||
-                                            (s_axk_wifi_prov_state == AXK_WIFI_PROV_OBTAINING_IP)) ? 70000U : 15000U;
+                        uint32_t dhcp_ms = 70000U;   /* 所有状态都等 > SDK DHCP 默认 64s（event_only=1 后 SDK 不自动重连；15s 会杀慢 DHCP 的成功） */
 
                         if (t_assoc == 0U) t_assoc = nowt;
                         if ((uint32_t)(nowt - t_assoc) >= (uint32_t)pdMS_TO_TICKS(dhcp_ms)) {

@@ -1884,6 +1884,10 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
             gone = false;
         }
         portal_up = axk_wifi_portal_running();          /* worker 还没把门户起来前的旧 flag / 旧事件不算数 */
+        if (!gone && portal_up && (s_wfg_state >= AXK_WFG_G2) &&
+            !axk_wifi_scan_suppress_ap_gone() && !axk_wifi_ap_client_connected()) {
+            gone = true;   /* 事件在扫描抑制窗口被吞/漏发：窗口过后客户端确实不在了 → 照样回退 */
+        }
         if (gone && portal_up && (s_wfg_state >= AXK_WFG_G2)) {
             /* 手机断开 AP → 自动返回上一页：G2→G1，G3/G5→G2。
              * 本页会话的两个标志一起清掉（client_seen 会立刻拉 G2，page_opened 会立刻拉 G3）。 */
