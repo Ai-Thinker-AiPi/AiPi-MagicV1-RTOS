@@ -1051,6 +1051,7 @@ static axk_wifi_prov_state_t s_wfg_pst_seen; /* 上一轮 poll 已处理的配�
 static uint8_t s_wfg_prev_enabled;          /* 进入配网前 WiFi 是否 enabled（退出按原状态恢复，A6） */
 static uint8_t s_wfg_restore_on;            /* 关闭后是否把 WiFi 恢复为 enabled */
 static volatile uint8_t s_wfg_paused;       /* 1=worker 为配网暂停过 STA（此时 enabled=0 是自找的，不是用户设置） */
+static uint8_t s_wfg_ap_was_conn;        /* 本会话见过 AP 客户端已连接（离开兜底只在曾连接过时启用，防 AP_STA_ADD 未到就误回退） */
 /* 配网门户的启停（A7）：LVGL 回调里不再 vTaskDelay(300)/同步 portal_start（擦写配网页 Flash 会卡帧），
  * 改为给 worker 投递「带参数的命令消息」到 FreeRTOS 队列，worker 在独立任务里阻塞等队列。
  * 不再用单个 volatile cmd+gen（读 cmd→写 NONE 之间被 LVGL 抢占会丢 STOP 命令）。 */
@@ -1484,6 +1485,7 @@ static void axk_home_wfg_g1_retry_cb(lv_event_t *e)
     s_wfg_seen_ms = 0U;
     (void)axk_wifi_ap_client_gone_take();      /* 清掉上一轮留下的 AP 断开事件 */
     axk_wifi_ap_client_reset();
+    s_wfg_ap_was_conn = 0U;
     axk_wifi_portal_session_reset();           /* 同步清旧 flag（不等 worker 里的 portal_start） */
     axk_wifi_prov_reset();
     s_wfg_pst_seen = axk_wifi_prov_state_get(); /* 旧的后端状态不要重新驱动界面 */
@@ -1793,6 +1795,7 @@ static void axk_home_wfg_open(void)
     s_wfg_close_at = 0U;
     (void)axk_wifi_ap_client_gone_take();       /* 丢弃上一轮 AP 断开事件 */
     axk_wifi_ap_client_reset();                 /* 清陈留的「AP 有客户端」→ 防 A8 立刻误跳 G2 */
+    s_wfg_ap_was_conn = 0U;
     /* 同步清上一轮门户会话 flag（client_seen/page_opened/submit_seen/result_delivered）：
      * worker 里的 portal_start 要等暂停 300ms 后才跑 → 这期间 poll 不能读到旧 flag 跳 G2/G3 */
     axk_wifi_portal_session_reset();
@@ -1884,7 +1887,8 @@ static void axk_home_wfg_poll_cb(lv_timer_t *t)
             gone = false;
         }
         portal_up = axk_wifi_portal_running();          /* worker 还没把门户起来前的旧 flag / 旧事件不算数 */
-        if (!gone && portal_up && (s_wfg_state >= AXK_WFG_G2) &&
+        if (axk_wifi_ap_client_connected()) s_wfg_ap_was_conn = 1U;
+        if (!gone && portal_up && (s_wfg_state >= AXK_WFG_G2) && (s_wfg_ap_was_conn != 0U) &&
             !axk_wifi_scan_suppress_ap_gone() && !axk_wifi_ap_client_connected()) {
             gone = true;   /* 事件在扫描抑制窗口被吞/漏发：窗口过后客户端确实不在了 → 照样回退 */
         }
