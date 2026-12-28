@@ -2,6 +2,8 @@
 
 ## 未发布 — issue #8 产品侧 P2：升级 AiPi-OS v0.0.44 / AXK-RUN v4 接线（2026-12-28）
 
+- **修复 host-control 响应竞态**（`app/host_ctrl/axk_host_ctrl_app.c`）：出站响应或 `capability.report` 分片在发送期间收到新的 0x01/0x02 请求时，原先直接处理会覆盖 `s_axk_hc_resp` 缓冲/状态机并令 `axk_link_begin` 失败（`[w] resp begin failed rc=-1`，响应丢失）。改为暂存到单槽待处理区（`.psram_noinit` 4097B：`AXK_HC_PEND_MAX`，单槽占用时丢弃并计 `s_axk_hc_pend_drops`），`axk_host_ctrl_app_pump()` 在状态机回到 IDLE 后优先处理暂存请求，再继续报告分片；载荷上限 1+4096（JSON 或 .run）。实机回归：`rule_v4_hil.py stress`（触发 7 源 report 流后不等分片收完连发 5 条请求）5 条响应全 OK、7 源报告完整；串口 `[w2] request deferred (response in flight)`×4、`resp begin failed`×0。
+
 - **升级 `libs/aipi-os` → `aipi-os-beta-v0.0.44`**（ABI v1.11，host tag `0x40532FEB`；AXK-RUN v4 / `WAIT` / `TIME` / 事件触发 / host-control prepare v4）。
 - **v4 运行时接线**（`app/host_ctrl/axk_prog_runtime.c`）：`axk_pr_resolve_period()` 采用 v4 `program.prepare` 的周期语义——`period_ms=0`（省略≡0）为仅事件触发型，不再回落 1000；开机路径按持久化 0 + v4 非空 `trig` 识别事件型；v2/v3 仍读持久化 >0 或默认 1000。调度任务把统一事件队列（`axk_ddcp_evt`）里的 DDCP 事件投 `axk_sched_trigger()`：Power→channel 7，CH1..CH6→channel 1..6；事件入队通过唤醒钩子（`axk_ddcp_evt_set_wake_hook` + 任务通知）立即打断调度任务睡眠；WAIT/pending 唤醒时刻由 `axk_sched_next_deadline` 给出。v2/v3 无触发表不受影响。
 - **host-control 产品侧持久化**（`axk_host_ctrl_app.c`）：仅成功 `program.prepare` 后按语义值落盘 `period_ms`（含 v4 的 0）；`axk_app_service_w2_period_set()` 允许 0。`program.prepare` 的 v2/v3/v4 校验与 `handle_run` 不变（由内核 v0.0.44 处理）。

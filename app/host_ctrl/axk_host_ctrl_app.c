@@ -44,6 +44,22 @@ static uint32_t s_axk_hc_resp_len;
 static uint32_t s_axk_hc_resp_off;
 static axk_hc_resp_state_t s_axk_hc_resp_state;
 
+/**
+ * @brief 待处理的上位机请求（出站响应/报告分片在途时暂存）
+ *
+ * 响应与 capability.report 分片共用同一发送缓冲/状态机（s_axk_hc_resp）；若新的 0x01/0x02
+ * 请求在发送未完成时直接处理，会覆盖在途数据并让 axk_link_begin 失败（rc=-1）导致响应丢失。
+ * 因此发送状态机非 IDLE 时只把本次载荷拷到本暂存区（单槽；再来的请求丢弃并计数），
+ * 等 pump 回到 IDLE 后优先处理暂存请求，再继续报告分片。载荷上限 1 + 4096（JSON 或 .run）。
+ * 放 PSRAM，不占内部 RAM。
+ */
+#define AXK_HC_PEND_MAX (AXK_HOST_CTRL_JSON_MAX + 1U)
+__attribute__((section(".psram_noinit"), aligned(4))) static uint8_t s_axk_hc_pend_buf[AXK_HC_PEND_MAX];
+static uint32_t s_axk_hc_pend_len;
+static uint16_t s_axk_hc_pend_xfer_id;
+static uint8_t s_axk_hc_pend_valid;
+static uint32_t s_axk_hc_pend_drops;
+
 /** @brief capability.report 的 JSON 暂存区（13,615B）：放 PSRAM，不占内部 RAM */
 __attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_hc_report_buf[AXK_HOST_CTRL_REPORT_MAX];
 /** @brief 连接后自动上报 capability.report（首个 0x02 请求成功后一次） */
@@ -412,26 +428,20 @@ static uint8_t axk_hc_try_program_reload(const char *json, uint32_t len, char *o
 }
 
 /**
- * @brief 处理一次完整 transfer 载荷（0x02 JSON / 0x01 .run）
+ * @brief 立即处理一次完整 transfer 载荷（0x02 JSON / 0x01 .run；仅在发送状态机 IDLE 时调用）
  *
  * @param[in] xfer_id axk_link xfer_id
  * @param[in] payload 载荷（含 tag 首字节）
  * @param[in] len     字节数
  * @return void
  */
-void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_t len)
+static void axk_hc_handle_xfer_now(uint16_t xfer_id, const uint8_t *payload, uint32_t len)
 {
     char *out = (char *)&s_axk_hc_resp[1];
     uint32_t out_cap = (uint32_t)sizeof(s_axk_hc_resp) - 1U;
     uint32_t out_len = 0U;
     int32_t rc = AXK_ERROR;
 
-    if ((s_axk_hc_ready == 0U) || (payload == NULL) || (len == 0U)) {
-        return;
-    }
-    /* 上位机已连接：只有收到 host 的 0x01/0x02 传输才算（USB 仅枚举/接电脑不算） */
-    s_axk_hc_host_seen = 1U;
-    s_axk_hc_host_last_ms = axk_board_time_ms();
     if (payload[0] == 0x02U) {
         if (axk_hc_try_program_reload((const char *)(payload + 1U), len - 1U, out, out_cap,
                                       &out_len) != 0U) {
@@ -486,6 +496,47 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
 }
 
 /**
+ * @brief 处理一次完整到达的 axk_link transfer 载荷（首字节 0x01/0x02）
+ *
+ * @param[in] xfer_id axk_link 的 xfer_id
+ * @param[in] payload 载荷（含首字节 tag）
+ * @param[in] len     字节数
+ * @return void
+ * @note 若响应发送状态机正忙（上一条响应或 capability.report 分片在途），本次请求先暂存到
+ *       单槽暂存区（PSRAM，上限 1+4096B），由 pump 在回到 IDLE 后优先处理，避免覆盖在途缓冲；
+ *       暂存槽已占用时丢弃并计 s_axk_hc_pend_drops（主机应超时重查）。
+ */
+void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_t len)
+{
+    if ((s_axk_hc_ready == 0U) || (payload == NULL) || (len == 0U)) {
+        return;
+    }
+    /* 上位机已连接：只有收到 host 的 0x01/0x02 传输才算（USB 仅枚举/接电脑不算） */
+    s_axk_hc_host_seen = 1U;
+    s_axk_hc_host_last_ms = axk_board_time_ms();
+    if ((payload[0] != 0x01U) && (payload[0] != 0x02U)) {
+        return;
+    }
+    if ((s_axk_hc_resp_state != AXK_HC_RESP_IDLE) || (s_axk_hc_pend_valid != 0U)) {
+        if ((s_axk_hc_pend_valid == 0U) && (len <= (uint32_t)sizeof(s_axk_hc_pend_buf))) {
+            (void)memcpy(s_axk_hc_pend_buf, payload, len);
+            s_axk_hc_pend_len = len;
+            s_axk_hc_pend_xfer_id = xfer_id;
+            s_axk_hc_pend_valid = 1U;
+            AXK_LOGI("[w2] request deferred (response in flight) tag=0x%02x xfer=0x%04x len=%u",
+                     (unsigned)payload[0], (unsigned)xfer_id, (unsigned)len);
+        } else {
+            s_axk_hc_pend_drops++;
+            AXK_LOGW("[w2] request dropped (pending busy/full) tag=0x%02x xfer=0x%04x len=%u drops=%u",
+                     (unsigned)payload[0], (unsigned)xfer_id, (unsigned)len,
+                     (unsigned)s_axk_hc_pend_drops);
+        }
+        return;
+    }
+    axk_hc_handle_xfer_now(xfer_id, payload, len);
+}
+
+/**
  * @brief 响应发送泵（与 console/bulk 同一 link poll 上下文调用）
  *
  * @return void
@@ -499,6 +550,14 @@ void axk_host_ctrl_app_pump(void)
         return;
     }
     if (s_axk_hc_resp_state == AXK_HC_RESP_IDLE) {
+        if (s_axk_hc_pend_valid != 0U) {
+            uint16_t pend_xfer = s_axk_hc_pend_xfer_id;
+            uint32_t pend_len = s_axk_hc_pend_len;
+
+            s_axk_hc_pend_valid = 0U;   /* 先清标志，避免同一请求被重复处理 */
+            axk_hc_handle_xfer_now(pend_xfer, s_axk_hc_pend_buf, pend_len);
+            return;
+        }
         axk_hc_report_pump();
         return;
     }

@@ -362,6 +362,33 @@ def cmd_report(client, args):
     return 0
 
 
+def cmd_stress(client, args):
+    """竞态回归：触发 7 源 capability.report 流后不等分片收完就连发控制请求。
+
+    修复前：新请求在分片发送期间到达会覆盖发送缓冲/状态机，导致响应丢失/报告失败。
+    修复后：请求被暂存（设备日志 [w2] request deferred），当前分片发完后优先处理，响应全部返回，
+    且 7 个 source 的 report 仍完整收齐。
+    """
+    client.reports.reports.clear()
+    resp = client.request("capability.report.request", {}, 3.0)
+    print_json("report.request", resp)
+    ok = bool(resp and resp.get("ok"))
+    for op, params in (("program.info", {}), ("run.status", {}), ("hello", {}),
+                       ("program.info", {}), ("run.status", {})):
+        r = client.request(op, params, 3.0)
+        good = bool(r and r.get("ok"))
+        print("[stress] %s -> %s" % (op, "OK" if good else "NO/ERR"), flush=True)
+        ok = ok and good
+    t0 = time.monotonic()
+    while (time.monotonic() - t0 < 5.0) and (len(client.reports.reports) < 7):
+        client.drain(0.1)
+    srcs = sorted(client.reports.reports)
+    print("[stress] sources=%d %s" % (len(srcs), ",".join(srcs)), flush=True)
+    ok = ok and len(srcs) == 7
+    print("STRESS", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
 def cmd_accept(client, args):
     encoder = args.encoder
     if encoder is None:
@@ -461,6 +488,7 @@ def main(argv=None):
     sub.add_parser("status")
     p_rep = sub.add_parser("report")
     p_rep.add_argument("--timeout", type=float, default=4.0)
+    sub.add_parser("stress")
     p_acc = sub.add_parser("accept")
     p_acc.add_argument("--encoder", default=None)
     p_acc.add_argument("--cases", default="wait,toggle,offline,rtc,eventonly,temp")
@@ -474,6 +502,8 @@ def main(argv=None):
             return cmd_status(client, args)
         if args.cmd == "report":
             return cmd_report(client, args)
+        if args.cmd == "stress":
+            return cmd_stress(client, args)
         if args.cmd == "accept":
             return cmd_accept(client, args)
     finally:
