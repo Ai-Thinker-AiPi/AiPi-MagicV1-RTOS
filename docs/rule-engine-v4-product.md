@@ -108,6 +108,9 @@
 | 2026-12-28 | P1-4 完成：`sys.rtc` (0,30) 本地能力注册（字段 0..6） | `test_sys_cap` 31 checks |
 | 2026-12-28 | P1-5 完成：`make test-host` 全过（385 checks）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`（无新增 warning）；UART OTA 刷入（PASS bank=0） | 本机 WSL 构建/OTA 输出 |
 | 2026-12-28 | `axk_ch_ddcp_poll_task` 等待时长/到期位图抽成纯函数（`axk_ch_ddcp_poll_wait_ms`/`axk_ch_ddcp_rule_due_mask`）+ 9 条边界用例（含扫描期间不空转），回归 394 checks；固件重编通过 | `test_ch_ddcp` 107 checks |
-| 待办 | P2：等 AiPi-OS #1/#2 的 v4 制品发布后升级 `libs/aipi-os` 并对接 | 跟踪 AiPi-OS issues |
+| 2026-12-28 | 实机验收（HIL，`tools/rule_v4_hil.py`，UART OTA bank=1 `/ 65ff79c`）：A2 WAIT 红→0.50s→蓝（`#F800`→`#001F`）、A3 500ms 红蓝交替（跨周期变量，faults=0）、A5 静默 3s runs 7→13 faults=0、A7 sys.rtc 年==2026 → 绿 `#07E0`；事件型（period_ms 省略≡0 + trig）重载空闲 runs=0；复位后 `[prog] running slot=0 len=57 period_ms=0 crc_ok=1`、runs=0 → 持久化 0 生效 | 串口日志 `/tmp/hil_serial2.log`：行 512/513、559-590、722-117.73、1089；run.status 由 HIL 输出 |
+| 2026-12-28 | 实机限制：`capability.report` CH1..CH6 caps=0（无 CH 插件插入）、power caps=8 → A4（AHT20 温度 >31 红/否则绿）与真实 DDCP `notifications/event` 触发无法在本机执行；已由内核 `test_rule_v4` + 产品 host 单测（事件→触发映射、唤醒钩子）覆盖，待插模块补测 | `rule_v4_hil.py report` 输出 |
+| 2026-12-28 | 发现产品侧既有竞态（非本轮引入）：host-control `axk_host_ctrl_app_on_xfer()` 在自动 `capability.report` 分片发送期间被新 0x02 请求打断时会覆盖响应缓冲/状态机（串口 `[w] resp begin failed rc=-1`，响应丢失）。HIL 工具在首个请求后等 7 个 source 的自动报告收完再发下一条；固件修复另行评估（需请求排队/回压） | 串口日志 `/tmp/hil_serial2.log` 行 8-25 |
+| 完成 | P1+P2 产品侧代码、测试、构建、OTA 与可行范围内的实机验收已完成；A4/真实事件触发待 CH 模块补测 | 见上 |
 | 2026-12-28 | P2-1 完成：`libs/aipi-os` 升级 `aipi-os-beta-v0.0.44`（ABI v1.11，host tag `0x40532FEB`）；preflight 通过（tag=beta-v0.0.44 commit=69effcf） | `[preflight] 通过` 日志 |
 | 2026-12-28 | P2-2/P2-3 完成：`axk_prog_runtime` v4 周期解析（period_ms=0 事件型不回落 1000）、事件→`axk_sched_trigger` 映射（Power→7、CH1..6→1..6）、事件入队唤醒钩子；`axk_host_ctrl_app` prepare 成功后持久化 period_ms（含 0）；`axk_app_service_w2_period_set` 允许 0 | host 单测 413 checks；固件 `Built target combine` |
