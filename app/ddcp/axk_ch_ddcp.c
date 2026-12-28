@@ -800,6 +800,45 @@ static void axk_ch_ddcp_service_fault_retry(void)
 }
 
 /**
+ * @brief 计算 poll 任务本次最长等待时长（ms）
+ *
+ * @param[in] now_ms 当前 uptime（ms）
+ * @return uint32_t 0 = 规则侧刷新已到期应立即处理；1..250 = 等待时长（全量扫描/无规则关注时 250）
+ * @note 规则关注通道刷新（AXK_CH_DDCP_RULE_POLL_MS）到期前按剩余时间缩短等待，不空转轮询；
+ *       全量扫描（s_running）期间一律 250ms，避免扫描把规则节拍打成忙等。
+ */
+static uint32_t axk_ch_ddcp_poll_wait_ms(uint32_t now_ms)
+{
+    int32_t rule_diff;
+
+    if ((s_running != 0U) || (s_rule_poll_mask == 0U)) {
+        return 250U;
+    }
+    rule_diff = (int32_t)(s_rule_poll_next_ms - now_ms);
+    if (rule_diff <= 0) {
+        return 0U;
+    }
+    if (rule_diff < 250) {
+        return (uint32_t)rule_diff;
+    }
+    return 250U;
+}
+
+/**
+ * @brief 规则关注通道刷新是否到期；到期返回本次应刷新的通道位图
+ *
+ * @param[in] now_ms 当前 uptime（ms）
+ * @return uint8_t 到期返回 s_rule_poll_mask（bit0=CH1..bit5=CH6）；未设置/未到期返回 0
+ */
+static uint8_t axk_ch_ddcp_rule_due_mask(uint32_t now_ms)
+{
+    if ((s_rule_poll_mask != 0U) && ((int32_t)(now_ms - s_rule_poll_next_ms) >= 0)) {
+        return s_rule_poll_mask;
+    }
+    return 0U;
+}
+
+/**
  * @brief 周期轮询任务：按需消费 summary/全字段请求与执行器写值队列（会话保留，不握手）
  *
  * @param[in] arg 未使用
@@ -812,21 +851,12 @@ static void axk_ch_ddcp_poll_task(void *arg)
         uint8_t smask;
         uint8_t amask;
         uint8_t probe;
-        uint32_t wait_ms = 250U;
+        uint32_t wait_ms;
         uint32_t now;
-        int32_t rule_diff;
+        uint8_t rule_due;
 
         now = axk_board_time_ms();
-        rule_diff = (int32_t)(s_rule_poll_next_ms - now);
-        if (s_running != 0U) {
-            wait_ms = 250U;              /* 全量扫描期间不按规则刷新节拍空转 */
-        } else if (s_rule_poll_mask != 0U) {
-            if (rule_diff <= 0) {
-                wait_ms = 0U;            /* 规则侧刷新已到期：不等待，立即处理 */
-            } else if ((uint32_t)rule_diff < wait_ms) {
-                wait_ms = (uint32_t)rule_diff;
-            }
-        }
+        wait_ms = axk_ch_ddcp_poll_wait_ms(now);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
         if (s_running != 0U) {
             continue;                    /* 正在全量扫描：避免共用 tx 的 s_active_port 冲突 */
@@ -847,8 +877,9 @@ static void axk_ch_ddcp_poll_task(void *arg)
         s_poll_req_mask = 0U;
         amask = s_poll_all_mask;
         s_poll_all_mask = 0U;
-        if ((s_rule_poll_mask != 0U) && ((int32_t)(now - s_rule_poll_next_ms) >= 0)) {
-            smask |= s_rule_poll_mask;   /* 规则关注通道的周期 summary 刷新 */
+        rule_due = axk_ch_ddcp_rule_due_mask(now);
+        if (rule_due != 0U) {
+            smask |= rule_due;           /* 规则关注通道的周期 summary 刷新 */
             s_rule_poll_next_ms = now + AXK_CH_DDCP_RULE_POLL_MS;
         }
         /* 插入事件只置 probe 位，不代表有 poll/act 工作：若忽略 probe，空载时唯一的插入请求

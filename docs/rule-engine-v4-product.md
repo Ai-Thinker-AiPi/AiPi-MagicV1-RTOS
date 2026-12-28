@@ -59,7 +59,7 @@
 
 ### 5.1 Host 单元测试（`make test-host`，无需硬件）
 
-- **既有回归**：`test_ch_ddcp`（原 92 → 98）、`test_prog_routing`（原 45 → 50）、`test_gcard_model`（19）、`test_lowfreq`（40）、`test_wifi_cred`（51）保持通过；新增 `test_ddcp_evt`（96）、`test_sys_cap`（31）。合计 **385 checks，0 failures**。
+- **既有回归**：`test_ch_ddcp`（原 92 → 107：新增事件入队/关注通道/poll 等待与到期位图用例）、`test_prog_routing`（原 45 → 50）、`test_gcard_model`（19）、`test_lowfreq`（40）、`test_wifi_cred`（51）保持通过；新增 `test_ddcp_evt`（96）、`test_sys_cap`（31）。合计 **394 checks，0 failures**。
 - **T-EVT（`test_ddcp_evt`）**：空队列 pop 失败；push/pop FIFO 顺序与字段（seq/ts/source/pid/cid/value）；满队列丢新并 `dropped++`、已入队事件不被覆盖；回绕后顺序正确；`pending` 计数准确；`stats.total/accepted/dropped` 自洽。
 - **T-POLL（`test_prog_routing` 增补）**：`axk_pr_rule_interest_mask()`：显式 channel 1..6 → 对应 bit；channel 0(AUTO)/7(Power)/本地 plugin_id=0 忽略；越界 channel 忽略；空 cap 表 → 0；多通道去重合并。启动/重载成功登记掩码、清空程序撤销为 0。
 - **T-RTC（`test_sys_cap`）**：字段 0..6 映射为年/月/日/时/分/秒/星期；非法字段（7、负数、>范围）返回失败；`axk_rtc_read` 返回失败时能力调用返回错误且 out 清零；`axk_sys_cap_register` 成功登记 `(0,30)` 且 `axk_cap_invoke_id` 可调到。
@@ -106,6 +106,7 @@
 | 2026-12-28 | P1-2 完成：规则引用通道快速刷新（`axk_pr_rule_interest_mask()` + `axk_ch_ddcp_set_rule_interest()`，500ms summary 刷新） | `test_prog_routing` 50 checks、`test_ch_ddcp` 98 checks |
 | 2026-12-28 | P1-3 完成：`axk_ddcp_evt` 事件队列（深度 16，CH/Power 回调已接线） | `test_ddcp_evt` 96 checks |
 | 2026-12-28 | P1-4 完成：`sys.rtc` (0,30) 本地能力注册（字段 0..6） | `test_sys_cap` 31 checks |
-| 2026-12-28 | P1-5 完成：`make test-host` 全过（385 checks）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`（无新增 warning） | 本机 WSL 构建输出 |
+| 2026-12-28 | P1-5 完成：`make test-host` 全过（385 checks）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`（无新增 warning）；UART OTA 刷入（PASS bank=0） | 本机 WSL 构建/OTA 输出 |
+| 2026-12-28 | `axk_ch_ddcp_poll_task` 等待时长/到期位图抽成纯函数（`axk_ch_ddcp_poll_wait_ms`/`axk_ch_ddcp_rule_due_mask`）+ 9 条边界用例（含扫描期间不空转），回归 394 checks；固件重编通过 | `test_ch_ddcp` 107 checks |
 | 待办 | P2：等 AiPi-OS #1/#2 的 v4 制品发布后升级 `libs/aipi-os` 并对接 | 跟踪 AiPi-OS issues |
 

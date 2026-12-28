@@ -659,6 +659,32 @@ int main(void)
     axk_ch_ddcp_set_rule_interest(0U);
     CHECK(s_rule_poll_mask == 0U, "rule interest cleared by mask 0");
 
+    /* 9) poll 任务等待时长与规则到期位图（纯逻辑边界） */
+    reset_world();
+    s_running = 0U;
+    s_rule_poll_mask = 0U;
+    CHECK(axk_ch_ddcp_poll_wait_ms(5000U) == 250U, "poll wait 250ms without rule interest");
+    s_rule_poll_mask = 0x05U;
+    s_rule_poll_next_ms = 5250U;
+    CHECK(axk_ch_ddcp_poll_wait_ms(5000U) == 250U,
+          "poll wait caps at 250ms when rule refresh is far away");
+    s_rule_poll_next_ms = 5075U;
+    CHECK(axk_ch_ddcp_poll_wait_ms(5000U) == 75U,
+          "poll wait shortens to remaining time of rule refresh");
+    s_rule_poll_next_ms = 5000U;
+    CHECK(axk_ch_ddcp_poll_wait_ms(5000U) == 0U, "poll wait 0 when rule refresh is due");
+    s_rule_poll_next_ms = 4999U;
+    CHECK(axk_ch_ddcp_poll_wait_ms(5000U) == 0U, "poll wait 0 when rule refresh is overdue");
+    s_rule_poll_next_ms = 6000U;
+    s_running = 1U;
+    CHECK(axk_ch_ddcp_poll_wait_ms(5000U) == 250U,
+          "poll wait stays 250ms during scan even if rule refresh pending");
+    s_running = 0U;
+    CHECK(axk_ch_ddcp_rule_due_mask(4999U) == 0U, "rule due mask 0 before deadline");
+    CHECK(axk_ch_ddcp_rule_due_mask(6000U) == 0x05U, "rule due mask returns interest at deadline");
+    s_rule_poll_mask = 0U;
+    CHECK(axk_ch_ddcp_rule_due_mask(6001U) == 0U, "rule due mask 0 without interest");
+
     printf("\n%s (%d checks, %d failures)\n", (s_failures == 0) ? "ALL PASS" : "FAILURES",
            s_checks, s_failures);
     return (s_failures == 0) ? 0 : 1;
