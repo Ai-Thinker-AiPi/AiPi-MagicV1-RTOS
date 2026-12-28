@@ -1,5 +1,22 @@
 # 变更记录
 
+## 未发布 — issue #8 产品侧 P1（2026-12-28）
+
+对应 `docs/rule-engine-v4-product.md`（内核 v4 拆分见 AiPi-OS #1/#2；本轮全部不依赖内核 v4，AXK-RUN v2/v3 行为不变）。
+
+- **规则关注通道快速刷新**：`axk_prog_runtime` 从解码后的程序提取显式 CH1..CH6 位图，启动/重载成功后调用
+  `axk_ch_ddcp_set_rule_interest()`；CH poll 任务按 `AXK_CH_DDCP_RULE_POLL_MS`=500ms 对关注通道做 summary
+  刷新（只刷 READY 通道、与 UI/host 共用总线锁与请求位；AUTO/Power/本地不计；全量扫描期间不空转）。
+- **DDCP 主动事件统一队列**：新增 `app/ddcp/axk_ddcp_evt.{c,h}`（深度 16，字段 seq/ts_ms/source(0=power,
+  1..6=CH1..6)/plugin_id/cap_id/value，含 total/accepted/dropped/popped 统计）；CH `notifications/event`
+  与 Power 事件回调全部入队（原插拔/日志语义保留）。待 v4 触发调度消费。
+- **本地系统能力 `sys.rtc`**：新增 `app/capability/axk_sys_cap.{c,h}`，在本地能力表注册 `(0, 30)`；
+  `LOAD 字段号; COMPUTE 30` → 0..6 = 年/月/日/时/分/秒/星期（BM8563），读失败返回错误（VM 记 CAP_FAIL）。
+  看门狗保持系统自保活，不开放给规则。
+- **测试**：`make test-host` 394 checks 全过（`test_ch_ddcp` 107、`test_prog_routing` 50、新增
+  `test_ddcp_evt` 96、`test_sys_cap` 31 等）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`；
+  UART OTA 已实机刷入（PASS，bank=0）。
+
 ## 未发布 — issue #4（2026-12-24）
 
 - **W2 程序运行时接入 CH DDCP**：`axk_prog_runtime` 改 `axk_sched_tick_ex` 扩展回调；READ/COMPUTE 读 CH

@@ -51,3 +51,22 @@
 - `axk_prog_runtime.c` 改用 `axk_sched_tick_ex` + 扩展回调：READ/COMPUTE 只读 CH 槽位缓存（按 manifest
   cap/arg + value_valid），CALL 走目标通道 READY 会话；v1/v2 缺通道时仅唯一来源放行，多实例返回
   CAP_FAIL，不误控。完整说明与待真机项见 [ddcp-program-routing.md](ddcp-program-routing.md)。
+
+## issue #8 产品侧 P1（2026-12-28）
+
+完整计划/测试见 [rule-engine-v4-product.md](rule-engine-v4-product.md)；以下只列接线要点。
+
+- **本地系统能力**：`app/capability/axk_sys_cap.{c,h}` 在 `axk_core_test_init()` 里向本地能力表注册
+  `(plugin_id=0, cap_id=30) sys.rtc`（`kind=AXK_CAP_COMPUTE`, `min=0`, `max=6`, 本地绑定）。
+  规则侧 `LOAD <0..6>; COMPUTE cap30` → 年/月/日/时/分/秒/星期（BM8563，`axk_rtc_read` 失败返回错误）。
+  该本地能力目前**不**进入 host-control `capability.report`（source 仍为 power + CH1..CH6 七路），
+  工作台识别本地能力需另行约定。看门狗保持 diag 任务自保活，不开放规则入口。
+- **规则关注通道快刷**：`axk_ch_ddcp_set_rule_interest(mask)`（bit0=CH1..bit5=CH6，0=撤销）由
+  `axk_prog_runtime` 在 `axk_prog_runtime_start()`/`axk_pr_reload_do()` 成功后登记（`axk_pr_rule_interest_mask()`
+  只计显式 channel 1..6）。CH poll 任务以 500ms 节拍对关注通道发 summary 轮询（`s_poll_req_mask` 合并，
+  与 UI/host 共用 `s_bus_lock`）；`axk_ch_ddcp_poll_wait_ms()`/`axk_ch_ddcp_rule_due_mask()` 为可测纯逻辑。
+- **DDCP 事件队列**：`app/ddcp/axk_ddcp_evt.{c,h}` 环形队列深度 16，`axk_ddcp_evt_push()` 在接收任务回调
+  （`axk_ch_ddcp_on_event` → source=1..6；`ddcp_on_event` → source=0 power）里短临界区入队；满/非法 source
+  计入 dropped。`axk_ddcp_evt_pop()`/`pending()`/`stats()` 供运行时/触发调度消费。当前无消费方（等待
+  AiPi-OS #1 的 v4 触发接口）。
+
