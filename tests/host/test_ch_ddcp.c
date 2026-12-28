@@ -80,6 +80,25 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t sem)
 static uint32_t s_now_ms = 1000U;
 uint32_t axk_board_time_ms(void) { return s_now_ms; }
 
+/* 统一事件队列桩（事件接入由 test_ddcp_evt 独立覆盖；这里只验证 CH 回调入参） */
+static int s_evt_push_calls;
+static uint8_t s_evt_src;
+static uint8_t s_evt_pid;
+static uint8_t s_evt_cid;
+static int16_t s_evt_val;
+static uint32_t s_evt_ts;
+uint8_t axk_ddcp_evt_push(uint8_t source, uint8_t plugin_id, uint8_t cap_id, int16_t value,
+                          uint32_t ts_ms)
+{
+    s_evt_push_calls++;
+    s_evt_src = source;
+    s_evt_pid = plugin_id;
+    s_evt_cid = cap_id;
+    s_evt_val = value;
+    s_evt_ts = ts_ms;
+    return 1U;
+}
+
 /* ---------- CH9438 / DDCP transport 桩 ---------- */
 typedef enum {
     SCEN_FAIL = 0,
@@ -329,6 +348,9 @@ static void reset_world(void)
     memset(s_tp, 0, sizeof(s_tp));
     s_power_probe_mask = 0U;
     s_poll_req_mask = 0U;
+    s_evt_push_calls = 0;
+    s_rule_poll_mask = 0U;
+    s_rule_poll_next_ms = 0U;
     s_poll_all_mask = 0U;
     s_fault_retry_at = 0;
     s_now_ms = 1000U;
@@ -618,6 +640,24 @@ int main(void)
         CHECK(s_power_probe_mask == (uint8_t)(1U << 3U) && s_power_evt_gen[3] == (uint8_t)(gen_before + 1U),
               "insert sets probe bit and increments event generation");
     }
+
+    /* 8) DDCP 主动事件入统一队列；规则关注通道设置 */
+    reset_world();
+    axk_ch_ddcp_on_event((void *)(uintptr_t)3U, 2U, 1U, -5);
+    CHECK(s_evt_push_calls == 1 && s_evt_src == (uint8_t)(AXK_DDCP_EVT_SRC_CH1 + 2U),
+          "CH event callback pushes unified event with CH3 source");
+    CHECK(s_evt_pid == 2U && s_evt_cid == 1U && s_evt_val == -5 && s_evt_ts == s_now_ms,
+          "CH event push keeps plugin/cap/value/timestamp");
+    axk_ch_ddcp_on_event((void *)(uintptr_t)7U, 2U, 1U, 0);
+    CHECK(s_evt_push_calls == 1, "out-of-range channel event ignored (no push)");
+    s_now_ms = 7777U;
+    axk_ch_ddcp_set_rule_interest(0xFFU);
+    CHECK(s_rule_poll_mask == 0x3FU && s_rule_poll_next_ms == 7777U,
+          "rule interest masks to 6 channels and schedules immediate refresh");
+    axk_ch_ddcp_set_rule_interest(0x06U);
+    CHECK(s_rule_poll_mask == 0x06U, "rule interest CH2+CH3 bitmask stored");
+    axk_ch_ddcp_set_rule_interest(0U);
+    CHECK(s_rule_poll_mask == 0U, "rule interest cleared by mask 0");
 
     printf("\n%s (%d checks, %d failures)\n", (s_failures == 0) ? "ALL PASS" : "FAILURES",
            s_checks, s_failures);

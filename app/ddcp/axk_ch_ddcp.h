@@ -118,6 +118,16 @@ void axk_ch_ddcp_request_poll_ch(uint8_t ch);
 void axk_ch_ddcp_request_poll_all_ch(uint8_t ch);
 
 /**
+ * @brief 设置规则运行时关注的 CH 通道（显式通道位图，bit0=CH1..bit5=CH6）
+ *
+ * @param[in] mask 通道位图；0 = 撤销规则侧快速刷新
+ * @return void
+ * @note 由 axk_prog_runtime 在程序启动/重载成功后登记；poll 任务按
+ *       AXK_CH_DDCP_RULE_POLL_MS 对关注通道做 summary 刷新（只刷 READY 通道，与 UI/host 共用总线锁）。
+ */
+void axk_ch_ddcp_set_rule_interest(uint8_t mask);
+
+/**
  * @brief 请求对一个执行器字段做写值 tools/call（非阻塞，poll 任务消费）
  *
  * @param[in] ch    逻辑通道 0..5（0=CH1）

@@ -42,6 +42,8 @@ static uint8_t s_call_ready_missing;
 static int s_poll_all_calls;
 static uint8_t s_poll_all_ch;
 static uint32_t s_now_ms = 1000U;
+static int s_rule_interest_calls;
+static uint8_t s_rule_interest_mask;
 
 static int32_t s_local_calls;
 static uint8_t s_local_pid;
@@ -175,6 +177,11 @@ void axk_ch_ddcp_request_poll_all_ch(uint8_t ch)
     s_poll_all_calls++;
     s_poll_all_ch = ch;
 }
+void axk_ch_ddcp_set_rule_interest(uint8_t mask)
+{
+    s_rule_interest_calls++;
+    s_rule_interest_mask = mask;
+}
 int32_t axk_core_test_invoke_cap(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t in,
                                  int16_t *out)
 {
@@ -205,6 +212,8 @@ static void reset_world(void)
     s_power_has = 0U;
     s_power_ret = 0;
     s_now_ms = 1000U;
+    s_rule_interest_calls = 0;
+    s_rule_interest_mask = 0U;
 }
 
 static void put_field(axk_ddcp_manifest_field_t *f, uint8_t cap, int16_t arg)
@@ -379,6 +388,30 @@ int main(void)
     CHECK(call_dispatch(AXK_OP_READ, 2U, 1U, 8U, 0, &out, &diag) == AXK_ERROR,
           "channel>7 rejected");
     CHECK(diag == AXK_DIAG_CAP_MISSING, "invalid channel -> CAP_MISSING");
+
+    /* 8. 规则关注通道位图：只计显式 CH1..CH6（AUTO/Power/本地/越界忽略） */
+    {
+        axk_prog_t prog;
+
+        memset(&prog, 0, sizeof(prog));
+        CHECK(axk_pr_rule_interest_mask(NULL) == 0U, "NULL program has no CH interest");
+        CHECK(axk_pr_rule_interest_mask(&prog) == 0U, "empty program has no CH interest");
+        prog.cap_cnt = 5U;
+        prog.cap_ref[0] = make_ref(2U, 1U, AXK_CAP_CH_CH1);
+        prog.cap_ref[1] = make_ref(2U, 1U, AXK_CAP_CH_CH3);
+        prog.cap_ref[2] = make_ref(0U, 20U, AXK_CAP_CH_AUTO);
+        prog.cap_ref[3] = make_ref(1U, 2U, AXK_CAP_CH_POWER);
+        prog.cap_ref[4] = make_ref(2U, 1U, AXK_CAP_CH_CH3);
+        CHECK(axk_pr_rule_interest_mask(&prog) == 0x05U,
+              "explicit CH1+CH3 -> mask 0x05 (dedup; AUTO/Power ignored)");
+        prog.cap_cnt = 1U;
+        prog.cap_ref[0] = make_ref(2U, 1U, (uint8_t)(AXK_CAP_CH_MAX + 1U));
+        CHECK(axk_pr_rule_interest_mask(&prog) == 0U, "out-of-range channel ignored");
+        prog.cap_cnt = 32U;
+        memset(prog.cap_ref, 0, sizeof(prog.cap_ref));
+        prog.cap_ref[31].channel = AXK_CAP_CH_CH6;
+        CHECK(axk_pr_rule_interest_mask(&prog) == 0x20U, "max cap table entry CH6 still scanned");
+    }
 
     printf("\n%s (%d checks, %d failures)\n", (s_failures == 0) ? "ALL PASS" : "FAILURES",
            s_checks, s_failures);

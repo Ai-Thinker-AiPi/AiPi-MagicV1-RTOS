@@ -35,3 +35,14 @@ echo "== test_wifi_cred =="
 # shellcheck disable=SC2086
 $CC $CFLAGS $INC -I"$ROOT/app/core" -I"$ROOT/app/wireless" -o "$OUT/test_wifi_cred" "$ROOT/tests/host/test_wifi_cred.c" "$ROOT/app/wireless/axk_wifi_cred.c" "$ROOT/app/core/axk_crc32.c"
 "$OUT/test_wifi_cred"
+
+echo "== test_ddcp_evt =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -o "$OUT/test_ddcp_evt" "$ROOT/tests/host/test_ddcp_evt.c" "$ROOT/app/ddcp/axk_ddcp_evt.c"
+"$OUT/test_ddcp_evt"
+
+echo "== test_sys_cap =="
+# shellcheck disable=SC2086
+$CC $CFLAGS $INC -I"$ROOT/app/capability" -I"$ROOT/app/boot" -o "$OUT/test_sys_cap" \
+    "$ROOT/tests/host/test_sys_cap.c" "$ROOT/app/capability/axk_sys_cap.c"
+"$OUT/test_sys_cap"

@@ -14,6 +14,7 @@
 
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
+#include "axk_ddcp_evt.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -139,6 +140,8 @@ static void ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, int16_t 
     evt.plugin_id = plugin_id;
     evt.cap_id = cap_id;
     evt.value = value;
+    (void)axk_ddcp_evt_push(AXK_DDCP_EVT_SRC_POWER, plugin_id, cap_id, value,
+                            (g_axk_osal != NULL) ? g_axk_osal->now_ms() : 0U);
     if ((plugin_id == 1U) && (cap_id >= 1U) && (cap_id <= 6U)) {
         uint8_t bit = (uint8_t)(1U << (cap_id - 1U));
 

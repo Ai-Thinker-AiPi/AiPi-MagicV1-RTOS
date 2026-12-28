@@ -59,6 +59,31 @@ static uint32_t axk_pr_now_ms(void)
 }
 
 /**
+ * @brief 从解码后的程序提取规则关注的 CH 通道位图（v3 cap_ref.channel 1..6）
+ *
+ * @param[in] prog 解码后的程序，可为空
+ * @return uint8_t 通道位图：bit0=CH1..bit5=CH6；0 = 无显式 CH 依赖（AUTO/Power/本地均不计）
+ * @note 只对显式通道的 v3 程序生效；v2 自动解析（channel=0）维持原有按需刷新路径，不猜测通道。
+ */
+static uint8_t axk_pr_rule_interest_mask(const axk_prog_t *prog)
+{
+    uint8_t mask = 0U;
+    uint32_t i;
+
+    if (prog == NULL) {
+        return 0U;
+    }
+    for (i = 0U; (i < (uint32_t)prog->cap_cnt) && (i < (uint32_t)AXK_PROG_CAP_MAX); i++) {
+        uint8_t ch = prog->cap_ref[i].channel;
+
+        if ((ch >= AXK_CAP_CH_CH1) && (ch <= AXK_CAP_CH_CH6)) {
+            mask |= (uint8_t)(1U << (ch - AXK_CAP_CH_CH1));
+        }
+    }
+    return mask;
+}
+
+/**
  * @brief 调本地能力（core-test 注册表，plugin_id=0 约定）
  *
  * @param[in]  ref 能力引用
@@ -410,11 +435,13 @@ static int32_t axk_pr_reload_do(void)
     if (axk_sched_add(&s_axk_pr_sched, &s_axk_pr_prog, period, g_axk_osal->now_ms()) != AXK_OK) {
         AXK_LOGW("[prog] reload: sched_add failed");
         s_axk_pr_running = 0U;
+        axk_ch_ddcp_set_rule_interest(0U);
         return AXK_ERROR;
     }
     s_axk_pr_running = 1U;
     s_axk_pr_slot_idx = idx;
     s_axk_pr_marked = 0U;    /* 走既有 poll：自检 + DDCP ready → mark_good */
+    axk_ch_ddcp_set_rule_interest(axk_pr_rule_interest_mask(&s_axk_pr_prog));
     AXK_LOGI("[prog] reload ok slot=%u len=%u period_ms=%u crc_ok=%u", (unsigned)idx,
              (unsigned)len, (unsigned)period, (unsigned)info.crc_ok);
     axk_pr_update_runtime();
@@ -451,6 +478,7 @@ int32_t axk_prog_runtime_start(void)
     if (slot == NULL) {
         return AXK_ERROR;
     }
+    axk_ch_ddcp_set_rule_interest(0U);   /* 启动/重试前先撤销旧的规则关注通道 */
     if (axk_slot_boot(slot, &idx) != AXK_OK) {
         AXK_LOGI("[prog] no bootable slot (boot)");
         if (s_axk_pr_task_started == 0U) {
@@ -501,6 +529,7 @@ int32_t axk_prog_runtime_start(void)
     s_axk_pr_running = 1U;
     s_axk_pr_slot_idx = idx;
     s_axk_pr_marked = 0U;
+    axk_ch_ddcp_set_rule_interest(axk_pr_rule_interest_mask(&s_axk_pr_prog));
     AXK_LOGI("[prog] running slot=%u len=%u period_ms=%u crc_ok=%u", (unsigned)idx, (unsigned)len,
              (unsigned)period, (unsigned)info.crc_ok);
     axk_pr_update_runtime();

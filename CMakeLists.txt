@@ -142,6 +142,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/diag/axk_diag_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ddcp_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ch_ddcp.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ddcp/axk_ddcp_evt.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cred.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/wireless/axk_wifi_cli.c
@@ -154,6 +155,7 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_crc32.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/core/axk_lowfreq.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/capability/axk_led_cap.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/capability/axk_sys_cap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl/axk_host_ctrl_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/host_ctrl/axk_prog_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ota/axk_lan_ota.c

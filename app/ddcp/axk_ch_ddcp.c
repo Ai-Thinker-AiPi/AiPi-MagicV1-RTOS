@@ -27,6 +27,7 @@
 #include "axk/common/axk_log.h"
 #include "axk_ch9438.h"
 #include "axk_ch_ddcp.h"
+#include "axk_ddcp_evt.h"
 
 /** 显示层可选通知（host 单测无 LVGL 显示实现时为 NULL） */
 extern void axk_lcd_lvgl_notify_ui_data(void) __attribute__((weak));
@@ -46,6 +47,8 @@ extern void axk_lcd_lvgl_notify_ui_data(void) __attribute__((weak));
 #define AXK_CH_DDCP_POLL_STACK  4096U
 /** @brief FAULT 通道自动重握手周期（ms；一轮只扫描仍为 FAULT 的通道） */
 #define AXK_CH_DDCP_FAULT_RETRY_MS 5000U
+/** @brief 规则运行时关注通道的快速刷新周期（ms；只刷 summary 字段，仅运行中程序显式引用的通道） */
+#define AXK_CH_DDCP_RULE_POLL_MS 500U
 
 static TaskHandle_t s_poll_task;
 
@@ -428,6 +431,10 @@ static void axk_ch_ddcp_task(void *arg)
 static volatile uint8_t s_poll_req_mask;
 /** @brief 待处理的全字段轮询请求位（详情展开；临界区读清） */
 static volatile uint8_t s_poll_all_mask;
+/** @brief 规则运行时关注的 CH 通道位图（bit0=CH1..bit5=CH6；0=无） */
+static volatile uint8_t s_rule_poll_mask;
+/** @brief 下一次规则侧快速刷新时刻（uptime ms） */
+static volatile uint32_t s_rule_poll_next_ms;
 /** @brief Power 事件置的待探测位（插入时置位，poll 任务处理） */
 static volatile uint8_t s_power_probe_mask;
 /** @brief 下一次 FAULT 通道自动重握手时间（tick） */
@@ -571,6 +578,28 @@ void axk_ch_ddcp_request_poll_all_ch(uint8_t ch)
     s_poll_all_mask |= (uint8_t)(1U << ch);
     taskEXIT_CRITICAL();
     axk_ch_ddcp_poll_wake();
+}
+
+/**
+ * @brief 设置规则运行时关注的 CH 通道（显式通道位图，bit0=CH1..bit5=CH6）
+ *
+ * @param[in] mask 通道位图；0 = 撤销规则侧快速刷新
+ * @return void
+ * @note 由 axk_prog_runtime 在程序启动/重载成功后登记；poll 任务按 AXK_CH_DDCP_RULE_POLL_MS
+ *       对关注通道做 summary 刷新（只刷 READY 通道，与 UI/host 请求共用总线锁）。可在任务上下文调用。
+ */
+void axk_ch_ddcp_set_rule_interest(uint8_t mask)
+{
+    uint32_t now = axk_board_time_ms();
+
+    mask &= 0x3FU;
+    taskENTER_CRITICAL();
+    s_rule_poll_mask = mask;
+    s_rule_poll_next_ms = now;          /* 首次尽快刷新 */
+    taskEXIT_CRITICAL();
+    if (mask != 0U) {
+        axk_ch_ddcp_poll_wake();
+    }
 }
 
 /**
@@ -783,8 +812,22 @@ static void axk_ch_ddcp_poll_task(void *arg)
         uint8_t smask;
         uint8_t amask;
         uint8_t probe;
+        uint32_t wait_ms = 250U;
+        uint32_t now;
+        int32_t rule_diff;
 
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
+        now = axk_board_time_ms();
+        rule_diff = (int32_t)(s_rule_poll_next_ms - now);
+        if (s_running != 0U) {
+            wait_ms = 250U;              /* 全量扫描期间不按规则刷新节拍空转 */
+        } else if (s_rule_poll_mask != 0U) {
+            if (rule_diff <= 0) {
+                wait_ms = 0U;            /* 规则侧刷新已到期：不等待，立即处理 */
+            } else if ((uint32_t)rule_diff < wait_ms) {
+                wait_ms = (uint32_t)rule_diff;
+            }
+        }
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
         if (s_running != 0U) {
             continue;                    /* 正在全量扫描：避免共用 tx 的 s_active_port 冲突 */
         }
@@ -796,6 +839,7 @@ static void axk_ch_ddcp_poll_task(void *arg)
         if (s_running != 0U) {
             continue;                    /* 已启动 FAULT 重握手扫描，本拍不再做轮询 */
         }
+        now = axk_board_time_ms();
         taskENTER_CRITICAL();
         probe = s_power_probe_mask;
         s_power_probe_mask = 0U;
@@ -803,6 +847,10 @@ static void axk_ch_ddcp_poll_task(void *arg)
         s_poll_req_mask = 0U;
         amask = s_poll_all_mask;
         s_poll_all_mask = 0U;
+        if ((s_rule_poll_mask != 0U) && ((int32_t)(now - s_rule_poll_next_ms) >= 0)) {
+            smask |= s_rule_poll_mask;   /* 规则关注通道的周期 summary 刷新 */
+            s_rule_poll_next_ms = now + AXK_CH_DDCP_RULE_POLL_MS;
+        }
         /* 插入事件只置 probe 位，不代表有 poll/act 工作：若忽略 probe，空载时唯一的插入请求
          * 会被 consume 后直接 continue 丢掉，负载接入因此永远不触发 DDCP 握手。 */
         if ((smask == 0U) && (amask == 0U) && (s_act_cnt == 0U) && (probe == 0U)) {
@@ -845,6 +893,8 @@ static void axk_ch_ddcp_on_event(void *ctx, uint8_t plugin_id, uint8_t cap_id, i
     if (ch >= AXK_CH_DDCP_NUM) {
         return;
     }
+    (void)axk_ddcp_evt_push((uint8_t)(AXK_DDCP_EVT_SRC_CH1 + ch), plugin_id, cap_id, value,
+                            axk_board_time_ms());
     AXK_LOGI("[chddcp] ch%u event %u.%u=%d", (unsigned)(ch + 1U), (unsigned)plugin_id,
              (unsigned)cap_id, (int)value);
 }
