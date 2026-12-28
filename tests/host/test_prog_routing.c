@@ -44,6 +44,20 @@ static uint8_t s_poll_all_ch;
 static uint32_t s_now_ms = 1000U;
 static int s_rule_interest_calls;
 static uint8_t s_rule_interest_mask;
+static axk_host_ctrl_t *s_test_hc;
+static uint32_t s_test_hc_period;
+static int32_t s_saved_period_rc;
+static uint32_t s_saved_period;
+#define TEST_EVT_MAX 8U
+static axk_ddcp_evt_t s_test_evts[TEST_EVT_MAX];
+static uint32_t s_test_evt_head;
+static uint32_t s_test_evt_tail;
+static axk_ddcp_evt_wake_fn s_test_wake_hook;
+static int s_trig_calls;
+static uint32_t s_trig_now;
+static uint8_t s_trig_pid;
+static uint8_t s_trig_cid;
+static uint8_t s_trig_channel;
 
 static int32_t s_local_calls;
 static uint8_t s_local_pid;
@@ -68,6 +82,13 @@ BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, voi
 }
 
 void vTaskDelay(TickType_t ticks) { (void)ticks; }
+BaseType_t xTaskNotifyGive(TaskHandle_t task) { (void)task; return pdTRUE; }
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait)
+{
+    (void)clear;
+    (void)wait;
+    return 0U;
+}
 
 static axk_osal_t s_osal;
 const axk_osal_t *g_axk_osal = &s_osal;
@@ -75,9 +96,15 @@ const axk_osal_t *g_axk_osal = &s_osal;
 static uint32_t axk_test_now_ms(void) { return s_now_ms; }
 
 axk_slot_t *axk_app_service_slot(void) { return NULL; }
-int32_t axk_app_service_w2_period_get(uint32_t *ms) { (void)ms; return AXK_ERROR; }
-axk_host_ctrl_t *axk_host_ctrl_app_ctx(void) { return NULL; }
-uint32_t axk_host_ctrl_period_ms(const axk_host_ctrl_t *ctx) { (void)ctx; return 0U; }
+int32_t axk_app_service_w2_period_get(uint32_t *ms)
+{
+    if ((s_saved_period_rc == AXK_OK) && (ms != NULL)) {
+        *ms = s_saved_period;
+    }
+    return s_saved_period_rc;
+}
+axk_host_ctrl_t *axk_host_ctrl_app_ctx(void) { return s_test_hc; }
+uint32_t axk_host_ctrl_period_ms(const axk_host_ctrl_t *ctx) { (void)ctx; return s_test_hc_period; }
 void axk_host_ctrl_set_runtime(axk_host_ctrl_t *ctx, const axk_host_ctrl_runtime_t *rt)
 {
     (void)ctx;
@@ -120,6 +147,17 @@ int32_t axk_sched_tick_ex(axk_sched_t *s, uint32_t now_ms, axk_vm_cap_ex_fn cap_
     (void)now_ms;
     (void)cap_fn;
     (void)ctx;
+    return AXK_OK;
+}
+int32_t axk_sched_trigger(axk_sched_t *s, uint32_t now_ms, uint8_t plugin_id, uint8_t cap_id,
+                          uint8_t channel)
+{
+    (void)s;
+    s_trig_calls++;
+    s_trig_now = now_ms;
+    s_trig_pid = plugin_id;
+    s_trig_cid = cap_id;
+    s_trig_channel = channel;
     return AXK_OK;
 }
 
@@ -196,6 +234,33 @@ int32_t axk_core_test_invoke_cap(void *ctx, uint8_t plugin_id, uint8_t cap_id, i
     return AXK_OK;
 }
 
+/* ---------- 事件队列桩（仅用于校验触发映射） ---------- */
+static void test_push_evt(uint8_t source, uint8_t pid, uint8_t cid, int16_t val)
+{
+    if (s_test_evt_tail < TEST_EVT_MAX) {
+        axk_ddcp_evt_t *e = &s_test_evts[s_test_evt_tail];
+
+        memset(e, 0, sizeof(*e));
+        e->seq = s_test_evt_tail + 1U;
+        e->ts_ms = s_now_ms;
+        e->source = source;
+        e->plugin_id = pid;
+        e->cap_id = cid;
+        e->value = val;
+        s_test_evt_tail++;
+    }
+}
+uint8_t axk_ddcp_evt_pop(axk_ddcp_evt_t *out)
+{
+    if ((out == NULL) || (s_test_evt_head >= s_test_evt_tail)) {
+        return 0U;
+    }
+    *out = s_test_evts[s_test_evt_head];
+    s_test_evt_head++;
+    return 1U;
+}
+void axk_ddcp_evt_set_wake_hook(axk_ddcp_evt_wake_fn fn) { s_test_wake_hook = fn; }
+
 /* ---------- 测试辅助 ---------- */
 static void reset_world(void)
 {
@@ -214,6 +279,18 @@ static void reset_world(void)
     s_now_ms = 1000U;
     s_rule_interest_calls = 0;
     s_rule_interest_mask = 0U;
+    s_test_hc = NULL;
+    s_test_hc_period = 0U;
+    s_saved_period_rc = AXK_ERROR;
+    s_saved_period = 0U;
+    s_test_evt_head = 0U;
+    s_test_evt_tail = 0U;
+    s_test_wake_hook = NULL;
+    s_trig_calls = 0;
+    s_trig_now = 0U;
+    s_trig_pid = 0U;
+    s_trig_cid = 0U;
+    s_trig_channel = 0U;
 }
 
 static void put_field(axk_ddcp_manifest_field_t *f, uint8_t cap, int16_t arg)
@@ -412,6 +489,75 @@ int main(void)
         prog.cap_ref[31].channel = AXK_CAP_CH_CH6;
         CHECK(axk_pr_rule_interest_mask(&prog) == 0x20U, "max cap table entry CH6 still scanned");
     }
+
+    /* 9. v4 周期解析：v4 事件型 0 不回退 1000；legacy 读持久化值 */
+    {
+        axk_prog_t prog;
+        axk_host_ctrl_t hc;
+
+        reset_world();
+        memset(&prog, 0, sizeof(prog));
+        memset(&hc, 0, sizeof(hc));
+        prog.version = 3U;
+        CHECK(axk_pr_resolve_period(&prog) == 1000U,
+              "legacy program without persisted period defaults to 1000");
+        s_saved_period_rc = AXK_OK;
+        s_saved_period = 500U;
+        CHECK(axk_pr_resolve_period(&prog) == 500U, "legacy program uses persisted period 500");
+
+        prog.version = AXK_RUNFILE_VER_RULE;
+        prog.trig_cnt = 1U;
+        s_saved_period_rc = AXK_OK;
+        s_saved_period = 0U;
+        CHECK(axk_pr_resolve_period(&prog) == 0U,
+              "v4 program with trig and persisted 0 stays event-only (no 1000 fallback)");
+        s_saved_period_rc = AXK_ERROR;
+        CHECK(axk_pr_resolve_period(&prog) == 0U,
+              "v4 program with trig and no persisted value stays event-only");
+        prog.trig_cnt = 0U;
+        CHECK(axk_pr_resolve_period(&prog) == 1000U,
+              "v4 program without trig still falls back to 1000");
+
+        hc.runfile_version = (uint8_t)AXK_RUNFILE_VER_RULE;
+        s_test_hc = &hc;
+        s_test_hc_period = 0U;
+        prog.trig_cnt = 1U;
+        s_saved_period_rc = AXK_OK;
+        s_saved_period = 500U;
+        CHECK(axk_pr_resolve_period(&prog) == 0U,
+              "fresh v4 prepare period 0 means event-only and ignores old saved 500");
+        s_test_hc_period = 250U;
+        CHECK(axk_pr_resolve_period(&prog) == 250U, "fresh v4 prepare period 250 used directly");
+        hc.runfile_version = 3U;
+        s_test_hc_period = 0U;
+        s_saved_period = 700U;
+        CHECK(axk_pr_resolve_period(&prog) == 700U,
+              "legacy ctx with period 0 falls back to persisted 700");
+        s_test_hc = NULL;
+    }
+
+    /* 10. 事件→触发映射：Power→channel 7，CHx→channel x，plugin/cap/value 透传 */
+    reset_world();
+    s_now_ms = 2222U;
+    test_push_evt(AXK_DDCP_EVT_SRC_POWER, 1U, 3U, 1);
+    test_push_evt((uint8_t)(AXK_DDCP_EVT_SRC_CH1 + 2U), 2U, 1U, -5);
+    CHECK(axk_pr_dispatch_events() == 2U, "dispatch consumes both queued events");
+    CHECK(s_trig_calls == 2, "two axk_sched_trigger calls issued");
+    CHECK(s_trig_now == 2222U, "trigger uses current uptime ms");
+    CHECK(s_trig_pid == 2U && s_trig_cid == 1U && s_trig_channel == AXK_CAP_CH_CH3,
+          "CH3 event maps source 3 -> channel 3 with plugin/cap passthrough");
+    CHECK(axk_pr_dispatch_events() == 0U, "empty queue dispatches nothing");
+    {
+        axk_ddcp_evt_t e;
+
+        CHECK(axk_ddcp_evt_pop(&e) == 0U, "test queue stays empty after dispatch");
+    }
+    reset_world();
+    test_push_evt(AXK_DDCP_EVT_SRC_POWER, 1U, 2U, 7);
+    CHECK(axk_pr_dispatch_events() == 1U && s_trig_calls == 1 &&
+              s_trig_channel == AXK_CAP_CH_POWER && s_trig_pid == 1U && s_trig_cid == 2U,
+          "Power event maps source 0 -> channel 7 (AXK_CAP_CH_POWER)");
+    reset_world();
 
     printf("\n%s (%d checks, %d failures)\n", (s_failures == 0) ? "ALL PASS" : "FAILURES",
            s_checks, s_failures);

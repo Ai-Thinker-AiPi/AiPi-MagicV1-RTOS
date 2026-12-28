@@ -68,7 +68,7 @@ static uint32_t s_flash_erases;
 
 /** @brief 「使用时长」基准（首次使用时间，自 2000-01-01 00:00:00 起的 RTC 秒）的参数键 id */
 #define AXK_SVC_KEY_USAGE_FIRST 3U
-/** @brief W2 host-control period_ms（0=无效） */
+/** @brief W2 host-control period_ms（0 = 未保存默认值，或 v4 仅事件触发型） */
 #define AXK_SVC_KEY_W2_PERIOD 4U
 /** @brief W2 OTA 已安装的固件版本串（manifest.version），24B NUL 结尾 */
 #define AXK_SVC_KEY_FW_VERSION 5U
@@ -1273,9 +1273,9 @@ axk_slot_t *axk_app_service_slot(void)
 
 
 /**
- * @brief 读 W2 host-control 持久化的 period_ms（0 = 无效/未保存）
+ * @brief 读 W2 host-control 持久化的 period_ms
  *
- * @param[out] ms 周期，毫秒，不可为空
+ * @param[out] ms 周期，毫秒，不可为空；0 = 未保存（默认）或 v4 仅事件触发型（由 prog runtime 按程序版本/触发表区分）
  * @return int32_t AXK_OK 成功；AXK_ERROR 参数/读取失败
  */
 int32_t axk_app_service_w2_period_get(uint32_t *ms)
@@ -1296,14 +1296,11 @@ int32_t axk_app_service_w2_period_get(uint32_t *ms)
 /**
  * @brief 保存 W2 host-control 的 period_ms（掉电保存）
  *
- * @param[in] ms 周期，毫秒（>0）
+ * @param[in] ms 周期，毫秒（0 = v4 仅事件触发型；v2/v3 内核已保证 prepare 不接受 0）
  * @return int32_t AXK_OK 成功；AXK_ERROR 设置或落盘失败
  */
 int32_t axk_app_service_w2_period_set(uint32_t ms)
 {
-    if (ms == 0U) {
-        return AXK_ERROR;
-    }
     if (axk_param_set(&s_param, AXK_SVC_KEY_W2_PERIOD, &ms, sizeof(ms)) != AXK_OK) {
         return AXK_ERROR;
     }

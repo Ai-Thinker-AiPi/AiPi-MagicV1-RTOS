@@ -31,6 +31,9 @@ static int push_default(uint8_t source, uint8_t pid, uint8_t cid, int16_t val, u
     return (axk_ddcp_evt_push(source, pid, cid, val, ts) != 0U) ? 1 : 0;
 }
 
+static int s_wake_calls;
+static void test_wake_hook(void) { s_wake_calls++; }
+
 int main(void)
 {
     axk_ddcp_evt_t e;
@@ -118,6 +121,24 @@ int main(void)
     CHECK(st.total == st.accepted + st.dropped, "stats identity total == accepted + dropped");
     CHECK(st.accepted == 26U && st.popped == 26U && st.dropped == 0U,
           "all wrapped events accounted");
+
+    /* 6. 唤醒钩子：仅成功入队触发；丢弃不触发；清空回调后可安全入队 */
+    axk_ddcp_evt_reset();
+    s_wake_calls = 0;
+    axk_ddcp_evt_set_wake_hook(test_wake_hook);
+    CHECK(push_default(AXK_DDCP_EVT_SRC_CH1, 2U, 1U, 1, 5U) == 1 && s_wake_calls == 1,
+          "wake hook fires on accepted push");
+    for (i = 1; i < (int)AXK_DDCP_EVT_DEPTH; i++) {
+        (void)push_default((uint8_t)(AXK_DDCP_EVT_SRC_CH1 + 1U), 2U, 1U, (int16_t)i, 10U);
+    }
+    CHECK(s_wake_calls == (int)AXK_DDCP_EVT_DEPTH, "wake hook fires once per accepted push");
+    CHECK(push_default(AXK_DDCP_EVT_SRC_CH1, 2U, 1U, 9, 20U) == 0 &&
+              s_wake_calls == (int)AXK_DDCP_EVT_DEPTH,
+          "wake hook not fired for dropped overflow event");
+    axk_ddcp_evt_set_wake_hook(NULL);
+    axk_ddcp_evt_reset();
+    CHECK(push_default(AXK_DDCP_EVT_SRC_CH1, 2U, 1U, 1, 5U) == 1 && s_wake_calls == (int)AXK_DDCP_EVT_DEPTH,
+          "cleared wake hook is not called");
 
     printf("\n%s (%d checks, %d failures)\n", (s_failures == 0) ? "ALL PASS" : "FAILURES",
            s_checks, s_failures);

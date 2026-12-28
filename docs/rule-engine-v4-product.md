@@ -1,9 +1,9 @@
 # AXK-RUN v4 引擎扩展——产品侧开发目标与测试计划（Issue #8 承接）
 
-> 状态：执行中（2026-12-28 制定）
+> 状态：P1/P2 已落地（2026-12-28），实机验收见 §7
 > 上游需求：产品仓 Issue #8（提案：扩展 AXK-RUN 规则引擎能力）
 > 内核拆分：AiPi-OS issue #1（AXK-RUN v4 引擎）与 #2（host-control prepare 放行 v4）
-> 基线：本仓 `master` `41509c2`，`libs/aipi-os` = `aipi-os-beta-v0.0.43`（ABI v1.10，AXK-RUN v3）
+> 基线：本仓 `master` `41509c2` → P2 已升级 `libs/aipi-os` = `aipi-os-beta-v0.0.44`（ABI v1.11，AXK-RUN v4）
 
 ## 1. 开发目标
 
@@ -59,7 +59,7 @@
 
 ### 5.1 Host 单元测试（`make test-host`，无需硬件）
 
-- **既有回归**：`test_ch_ddcp`（原 92 → 107：新增事件入队/关注通道/poll 等待与到期位图用例）、`test_prog_routing`（原 45 → 50）、`test_gcard_model`（19）、`test_lowfreq`（40）、`test_wifi_cred`（51）保持通过；新增 `test_ddcp_evt`（96）、`test_sys_cap`（31）。合计 **394 checks，0 failures**。
+- **既有回归**：`test_ch_ddcp`（107：新增事件入队/关注通道/poll 等待与到期位图用例）、`test_prog_routing`（原 45 → P1 50 → P2 65：v4 周期解析/事件→触发映射）、`test_gcard_model`（19）、`test_lowfreq`（40）、`test_wifi_cred`（51）保持通过；`test_ddcp_evt`（100：含唤醒钩子）、`test_sys_cap`（31）。合计 **413 checks，0 failures**。
 - **T-EVT（`test_ddcp_evt`）**：空队列 pop 失败；push/pop FIFO 顺序与字段（seq/ts/source/pid/cid/value）；满队列丢新并 `dropped++`、已入队事件不被覆盖；回绕后顺序正确；`pending` 计数准确；`stats.total/accepted/dropped` 自洽。
 - **T-POLL（`test_prog_routing` 增补）**：`axk_pr_rule_interest_mask()`：显式 channel 1..6 → 对应 bit；channel 0(AUTO)/7(Power)/本地 plugin_id=0 忽略；越界 channel 忽略；空 cap 表 → 0；多通道去重合并。启动/重载成功登记掩码、清空程序撤销为 0。
 - **T-RTC（`test_sys_cap`）**：字段 0..6 映射为年/月/日/时/分/秒/星期；非法字段（7、负数、>范围）返回失败；`axk_rtc_read` 返回失败时能力调用返回错误且 out 清零；`axk_sys_cap_register` 成功登记 `(0,30)` 且 `axk_cap_invoke_id` 可调到。
@@ -109,4 +109,5 @@
 | 2026-12-28 | P1-5 完成：`make test-host` 全过（385 checks）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`（无新增 warning）；UART OTA 刷入（PASS bank=0） | 本机 WSL 构建/OTA 输出 |
 | 2026-12-28 | `axk_ch_ddcp_poll_task` 等待时长/到期位图抽成纯函数（`axk_ch_ddcp_poll_wait_ms`/`axk_ch_ddcp_rule_due_mask`）+ 9 条边界用例（含扫描期间不空转），回归 394 checks；固件重编通过 | `test_ch_ddcp` 107 checks |
 | 待办 | P2：等 AiPi-OS #1/#2 的 v4 制品发布后升级 `libs/aipi-os` 并对接 | 跟踪 AiPi-OS issues |
-
+| 2026-12-28 | P2-1 完成：`libs/aipi-os` 升级 `aipi-os-beta-v0.0.44`（ABI v1.11，host tag `0x40532FEB`）；preflight 通过（tag=beta-v0.0.44 commit=69effcf） | `[preflight] 通过` 日志 |
+| 2026-12-28 | P2-2/P2-3 完成：`axk_prog_runtime` v4 周期解析（period_ms=0 事件型不回落 1000）、事件→`axk_sched_trigger` 映射（Power→7、CH1..6→1..6）、事件入队唤醒钩子；`axk_host_ctrl_app` prepare 成功后持久化 period_ms（含 0）；`axk_app_service_w2_period_set` 允许 0 | host 单测 413 checks；固件 `Built target combine` |

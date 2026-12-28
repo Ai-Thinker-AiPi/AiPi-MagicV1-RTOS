@@ -1,5 +1,12 @@
 # 变更记录
 
+## 未发布 — issue #8 产品侧 P2：升级 AiPi-OS v0.0.44 / AXK-RUN v4 接线（2026-12-28）
+
+- **升级 `libs/aipi-os` → `aipi-os-beta-v0.0.44`**（ABI v1.11，host tag `0x40532FEB`；AXK-RUN v4 / `WAIT` / `TIME` / 事件触发 / host-control prepare v4）。
+- **v4 运行时接线**（`app/host_ctrl/axk_prog_runtime.c`）：`axk_pr_resolve_period()` 采用 v4 `program.prepare` 的周期语义——`period_ms=0`（省略≡0）为仅事件触发型，不再回落 1000；开机路径按持久化 0 + v4 非空 `trig` 识别事件型；v2/v3 仍读持久化 >0 或默认 1000。调度任务把统一事件队列（`axk_ddcp_evt`）里的 DDCP 事件投 `axk_sched_trigger()`：Power→channel 7，CH1..CH6→channel 1..6；事件入队通过唤醒钩子（`axk_ddcp_evt_set_wake_hook` + 任务通知）立即打断调度任务睡眠；WAIT/pending 唤醒时刻由 `axk_sched_next_deadline` 给出。v2/v3 无触发表不受影响。
+- **host-control 产品侧持久化**（`axk_host_ctrl_app.c`）：仅成功 `program.prepare` 后按语义值落盘 `period_ms`（含 v4 的 0）；`axk_app_service_w2_period_set()` 允许 0。`program.prepare` 的 v2/v3/v4 校验与 `handle_run` 不变（由内核 v0.0.44 处理）。
+- **测试**：host 单测 413 checks 全过（`test_prog_routing` 65：v4 周期解析/旧版回落/事件→触发映射；`test_ddcp_evt` 100：唤醒钩子；其余回归不变）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`。
+
 ## 未发布 — issue #8 产品侧 P1（2026-12-28）
 
 对应 `docs/rule-engine-v4-product.md`（内核 v4 拆分见 AiPi-OS #1/#2；本轮全部不依赖内核 v4，AXK-RUN v2/v3 行为不变）。

@@ -32,6 +32,9 @@ typedef struct {
     int16_t  value;      /**< 事件值（DDCP event 的 int16 value） */
 } axk_ddcp_evt_t;
 
+/** @brief 事件入队成功后的唤醒回调（在事件回调任务上下文执行，必须非阻塞） */
+typedef void (*axk_ddcp_evt_wake_fn)(void);
+
 /** @brief 事件队列统计 */
 typedef struct {
     uint32_t total;      /**< push 调用总数（含非法 source 与满队列） */
@@ -69,6 +72,15 @@ uint8_t axk_ddcp_evt_push(uint8_t source, uint8_t plugin_id, uint8_t cap_id, int
  * @return uint8_t 1 = 取到；0 = 队列空或 out 为空（out 清零）
  */
 uint8_t axk_ddcp_evt_pop(axk_ddcp_evt_t *out);
+
+/**
+ * @brief 设置事件入队成功后的唤醒回调（典型：xTaskNotifyGive 调度任务）
+ *
+ * @param[in] fn 回调，可为空（空 = 清除回调）；在事件入队成功的上下文同步调用，必须非阻塞
+ * @return void
+ * @note 仅入队成功（返回 1）时调用；丢弃（满/非法 source）不唤醒。
+ */
+void axk_ddcp_evt_set_wake_hook(axk_ddcp_evt_wake_fn fn);
 
 /**
  * @brief 当前队列中待消费事件数

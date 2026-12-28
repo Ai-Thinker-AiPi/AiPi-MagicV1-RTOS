@@ -23,6 +23,8 @@ static uint8_t s_evt_cnt;
 static uint32_t s_evt_seq;
 /** @brief 统计 */
 static axk_ddcp_evt_stats_t s_evt_stats;
+/** @brief 事件入队成功后的唤醒回调（可为空；运行期只在启动时设置一次） */
+static axk_ddcp_evt_wake_fn s_evt_wake_fn;
 
 /**
  * @brief 清空事件队列与统计
@@ -76,7 +78,25 @@ uint8_t axk_ddcp_evt_push(uint8_t source, uint8_t plugin_id, uint8_t cap_id, int
         ok = 1U;
     }
     taskEXIT_CRITICAL();
+    if (ok != 0U) {
+        axk_ddcp_evt_wake_fn fn = s_evt_wake_fn;
+
+        if (fn != NULL) {
+            fn();
+        }
+    }
     return ok;
+}
+
+/**
+ * @brief 设置事件入队成功后的唤醒回调
+ *
+ * @param[in] fn 回调，可为空（清除）；必须非阻塞
+ * @return void
+ */
+void axk_ddcp_evt_set_wake_hook(axk_ddcp_evt_wake_fn fn)
+{
+    s_evt_wake_fn = fn;
 }
 
 /**

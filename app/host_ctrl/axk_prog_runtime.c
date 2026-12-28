@@ -20,6 +20,7 @@
 #include "axk_app_service.h"
 #include "axk_ddcp_app.h"
 #include "axk_ch_ddcp.h"
+#include "axk_ddcp_evt.h"
 #include "axk_core_test.h"
 
 /** @brief 调度任务栈（字） */
@@ -38,6 +39,8 @@ static volatile uint8_t s_axk_pr_reload_req;
 /** @brief 热重载解码暂存（失败不覆盖正在跑的 s_axk_pr_prog） */
 static axk_prog_t s_axk_pr_prog_next;
 static uint8_t s_axk_pr_task_started;
+/** @brief 调度任务句柄（事件入队时用任务通知立即唤醒，不等轮询片） */
+static TaskHandle_t s_axk_pr_task_handle;
 /** @brief 运行时能力路由的通道快照暂存（单任务使用，避免 1.3KB 大对象上 4KB 栈） */
 static axk_ch_slot_t s_axk_pr_slot;
 /** @brief CH 缓存超过此年龄视为无效（与 state.report stale 判据一致，ms） */
@@ -81,6 +84,82 @@ static uint8_t axk_pr_rule_interest_mask(const axk_prog_t *prog)
         }
     }
     return mask;
+}
+
+/**
+ * @brief 解析程序运行周期（ms；0 = v4 仅事件触发型）
+ *
+ * @param[in] prog 已解码的程序，不可为空
+ * @return uint32_t 周期：最近一次 prepare 为 v4 时采用其语义值（0=仅事件型，省略与显式 0 等价）；
+ *         legacy 读持久化值（>0）；都没有时 v4+有触发表按 0，其余默认 1000
+ * @note v4 的 period_ms=0 合法，不能按旧逻辑回落 1000；是否接受 period=0 由 axk_sched_add() 再校验
+ *       （v4 且 trig_cnt>0）。开机时 host_ctrl 无 prepare 记录（runfile_version=0），走持久化值。
+ */
+static uint32_t axk_pr_resolve_period(const axk_prog_t *prog)
+{
+    axk_host_ctrl_t *hc = axk_host_ctrl_app_ctx();
+    uint32_t period = 0U;
+    uint32_t saved = 0U;
+
+    if (hc != NULL) {
+        period = axk_host_ctrl_period_ms(hc);
+        if (hc->runfile_version == (uint8_t)AXK_RUNFILE_VER_RULE) {
+            return period;      /* v4 prepare 的周期语义值直接生效（0=仅事件触发型） */
+        }
+    }
+    if ((period == 0U) && (axk_app_service_w2_period_get(&saved) == AXK_OK) && (saved != 0U)) {
+        period = saved;
+    }
+    if (period == 0U) {
+        if ((prog != NULL) && (prog->version >= (uint16_t)AXK_RUNFILE_VER_RULE) &&
+            (prog->trig_cnt > 0U)) {
+            return 0U;          /* 持久化为 0 的 v4 事件型（开机路径） */
+        }
+        AXK_LOGW("[prog] no persisted period_ms -> default 1000");
+        period = 1000U;
+    }
+    return period;
+}
+
+/**
+ * @brief 把统一事件队列里的 DDCP 主动上报事件投递给 v4 调度器触发接口
+ *
+ * @return uint32_t 本次实际调用 axk_sched_trigger 的次数
+ * @note 来源映射：0=Power → channel 7（AXK_CAP_CH_POWER）；1..6=CH1..CH6 → channel 1..6。
+ *       仅 v4 带匹配 trig 的程序响应；v2/v3 程序没有触发表，调用受理但不命中，不影响周期行为。
+ */
+static uint32_t axk_pr_dispatch_events(void)
+{
+    axk_ddcp_evt_t evt;
+    uint32_t dispatched = 0U;
+    uint32_t now = axk_pr_now_ms();
+
+    while (axk_ddcp_evt_pop(&evt) != 0U) {
+        uint8_t channel;
+
+        if (evt.source == AXK_DDCP_EVT_SRC_POWER) {
+            channel = AXK_CAP_CH_POWER;
+        } else if ((evt.source >= AXK_DDCP_EVT_SRC_CH1) && (evt.source <= AXK_DDCP_EVT_SRC_MAX)) {
+            channel = evt.source;   /* 1..6 与 AXK_CAP_CH_CH1..CH6 数值一致 */
+        } else {
+            continue;
+        }
+        (void)axk_sched_trigger(&s_axk_pr_sched, now, evt.plugin_id, evt.cap_id, channel);
+        dispatched++;
+    }
+    return dispatched;
+}
+
+/**
+ * @brief 事件入队后的唤醒回调（在事件回调任务上下文执行，只做非阻塞任务通知）
+ *
+ * @return void
+ */
+static void axk_pr_wake(void)
+{
+    if (s_axk_pr_task_handle != NULL) {
+        (void)xTaskNotifyGive(s_axk_pr_task_handle);
+    }
 }
 
 /**
@@ -337,10 +416,14 @@ static void axk_pr_update_runtime(void)
 static int32_t axk_pr_reload_do(void);
 
 /**
- * @brief 周期调度任务：按 axk_sched_next_deadline 睡眠，醒来 axk_sched_tick
+ * @brief 周期调度任务：按 axk_sched_next_deadline 睡眠，醒来 axk_sched_tick；事件入队即时唤醒
  *
  * @param[in] arg 未使用
  * @return void 不返回
+ * @note v4 WAIT/pending 的唤醒时刻由内核 axk_sched_next_deadline 一并给出（pending_ms/wake_ms），
+ *       本任务只负责睡眠到该时刻；事件由 axk_ddcp_evt 唤醒钩子用任务通知打断睡眠，再经
+ *       axk_pr_dispatch_events() 投 axk_sched_trigger。事件型程序空闲时 next_deadline 返回
+ *       AXK_ERROR，按 20ms 安全超时等待通知（收到事件即时进入下一拍）。
  */
 static void axk_pr_task(void *arg)
 {
@@ -355,8 +438,9 @@ static void axk_pr_task(void *arg)
             (void)axk_pr_reload_do();
             continue;
         }
+        (void)axk_pr_dispatch_events();
         if (axk_sched_next_deadline(&s_axk_pr_sched, &deadline) != AXK_OK) {
-            vTaskDelay(pdMS_TO_TICKS(50));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
             continue;
         }
         now = g_axk_osal->now_ms();
@@ -364,9 +448,14 @@ static void axk_pr_task(void *arg)
         while (wait > 0) {
             uint32_t slice = (wait > 20) ? 20U : (uint32_t)wait;
 
-            vTaskDelay(pdMS_TO_TICKS(slice));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(slice));
             if (s_axk_pr_reload_req != 0U) {
                 break;      /* 有热重载请求 → 不再 tick 旧程序，回顶部处理 */
+            }
+            (void)axk_pr_dispatch_events();
+            if (axk_sched_next_deadline(&s_axk_pr_sched, &deadline) != AXK_OK) {
+                wait = 0;
+                break;
             }
             now = g_axk_osal->now_ms();
             wait = (int32_t)(deadline - now);
@@ -414,19 +503,8 @@ static int32_t axk_pr_reload_do(void)
         AXK_LOGW("[prog] reload: decode failed diag=%d (old program keeps running)", (int)diag);
         return AXK_ERROR;
     }
-    if (hc != NULL) {
-        period = axk_host_ctrl_period_ms(hc);
-    }
-    if (period == 0U) {
-        uint32_t saved = 0U;
-
-        if ((axk_app_service_w2_period_get(&saved) == AXK_OK) && (saved != 0U)) {
-            period = saved;
-        }
-    }
-    if (period == 0U) {
-        period = 1000U;
-    }
+    (void)hc;
+    period = axk_pr_resolve_period(&s_axk_pr_prog_next);
     if (axk_sched_init(&s_axk_pr_sched) != AXK_OK) {
         AXK_LOGW("[prog] reload: sched_init failed");
         return AXK_ERROR;
@@ -483,8 +561,9 @@ int32_t axk_prog_runtime_start(void)
         AXK_LOGI("[prog] no bootable slot (boot)");
         if (s_axk_pr_task_started == 0U) {
             if (xTaskCreate(axk_pr_task, "axk_prog", (configSTACK_DEPTH_TYPE)AXK_PR_TASK_WORDS, NULL,
-                            (UBaseType_t)(tskIDLE_PRIORITY + 3U), NULL) == pdPASS) {
+                            (UBaseType_t)(tskIDLE_PRIORITY + 3U), &s_axk_pr_task_handle) == pdPASS) {
                 s_axk_pr_task_started = 1U;   /* 任务常驻：等 program.reload 热加载 */
+                axk_ddcp_evt_set_wake_hook(axk_pr_wake);
             }
         }
         return AXK_OK;
@@ -497,20 +576,8 @@ int32_t axk_prog_runtime_start(void)
         AXK_LOGW("[prog] slot %u runfile decode failed diag=%d", (unsigned)idx, (int)diag);
         return AXK_ERROR;
     }
-    if (hc != NULL) {
-        period = axk_host_ctrl_period_ms(hc);
-    }
-    if (period == 0U) {
-        uint32_t saved = 0U;
-
-        if ((axk_app_service_w2_period_get(&saved) == AXK_OK) && (saved != 0U)) {
-            period = saved;
-        }
-    }
-    if (period == 0U) {
-        period = 1000U;
-        AXK_LOGW("[prog] no persisted period_ms -> default 1000");
-    }
+    (void)hc;
+    period = axk_pr_resolve_period(&s_axk_pr_prog);
     if (axk_sched_init(&s_axk_pr_sched) != AXK_OK) {
         return AXK_ERROR;
     }
@@ -520,11 +587,12 @@ int32_t axk_prog_runtime_start(void)
     }
     if (s_axk_pr_task_started == 0U) {
         if (xTaskCreate(axk_pr_task, "axk_prog", (configSTACK_DEPTH_TYPE)AXK_PR_TASK_WORDS, NULL,
-                        (UBaseType_t)(tskIDLE_PRIORITY + 3U), NULL) != pdPASS) {
+                        (UBaseType_t)(tskIDLE_PRIORITY + 3U), &s_axk_pr_task_handle) != pdPASS) {
             AXK_LOGW("[prog] task create failed");
             return AXK_ERROR;
         }
         s_axk_pr_task_started = 1U;
+        axk_ddcp_evt_set_wake_hook(axk_pr_wake);
     }
     s_axk_pr_running = 1U;
     s_axk_pr_slot_idx = idx;

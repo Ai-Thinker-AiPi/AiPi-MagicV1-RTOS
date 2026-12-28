@@ -43,8 +43,6 @@ static uint8_t s_axk_hc_resp[AXK_HOST_CTRL_JSON_MAX + 2U];
 static uint32_t s_axk_hc_resp_len;
 static uint32_t s_axk_hc_resp_off;
 static axk_hc_resp_state_t s_axk_hc_resp_state;
-/** @brief 已落盘的 period_ms（避免重复写 flash） */
-static uint32_t s_axk_hc_period_saved;
 
 /** @brief capability.report 的 JSON 暂存区（13,615B）：放 PSRAM，不占内部 RAM */
 __attribute__((section(".psram_noinit"), aligned(4))) static char s_axk_hc_report_buf[AXK_HOST_CTRL_REPORT_MAX];
@@ -448,16 +446,24 @@ void axk_host_ctrl_app_on_xfer(uint16_t xfer_id, const uint8_t *payload, uint32_
     } else {
         return;
     }
-    if ((rc == AXK_OK) && (payload[0] == 0x02U)) {
-        /* §1.5 period_ms 持久化：prepare 成功后把周期写 axk_param（掉电保存，复位后仍有效） */
-        uint32_t pm = axk_host_ctrl_period_ms(&s_axk_hc);
+    if ((rc == AXK_OK) && (payload[0] == 0x02U) && (out_len != 0U)) {
+        const char *json = (const char *)(payload + 1U);
+        uint32_t jlen = len - 1U;
 
-        if ((pm != 0U) && (pm != s_axk_hc_period_saved)) {
-            if (axk_app_service_w2_period_set(pm) == AXK_OK) {
-                s_axk_hc_period_saved = pm;
-                AXK_LOGI("[w2] period_ms persisted: %u", (unsigned)pm);
-            } else {
-                AXK_LOGW("[w2] period_ms persist failed");
+        /* period_ms 持久化：仅成功的 program.prepare；v4 的 0（省略≡0=仅事件触发型）也要落盘。
+         * v2/v3 的 period_ms 内核仍要求 >0；这里不解释版本，只存 prepare 给出的语义值。 */
+        if ((axk_hc_find_str(json, jlen, "\"program.prepare\"") >= 0) &&
+            (axk_hc_find_str(out, out_len, "\"ok\":true") >= 0)) {
+            uint32_t pm = axk_host_ctrl_period_ms(&s_axk_hc);
+            uint32_t saved = 0U;
+            uint8_t have_saved = (axk_app_service_w2_period_get(&saved) == AXK_OK) ? 1U : 0U;
+
+            if ((have_saved == 0U) || (saved != pm)) {
+                if (axk_app_service_w2_period_set(pm) == AXK_OK) {
+                    AXK_LOGI("[w2] period_ms persisted: %u", (unsigned)pm);
+                } else {
+                    AXK_LOGW("[w2] period_ms persist failed");
+                }
             }
         }
     }
