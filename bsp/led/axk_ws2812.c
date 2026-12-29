@@ -14,6 +14,9 @@
  */
 #include <string.h>
 
+#include "FreeRTOS.h"
+#include "semphr.h"
+
 #include "bflb_core.h"
 #include "bflb_gpio.h"
 #include "bflb_wo.h"
@@ -48,11 +51,33 @@ static ATTR_NOCACHE_RAM_SECTION struct bflb_dma_channel_lli_pool_s s_ws_lli[4];
 static ATTR_NOCACHE_RAM_SECTION struct bflb_dma_channel_lli_transfer_s s_ws_xfer[1];
 static uint8_t s_ws_dma_ok;
 static uint8_t s_ws_first_frame = 1U;   /* 1 = 还没发过帧（上电首帧要双发） */
+/** @brief 驱动串行化锁：UI rgbled 任务(prio 31)、规则 prog 任务(prio 3)、背光/CLI 共用同一 s_ws_buf/DMA */
+static SemaphoreHandle_t s_ws_lock;
+
+static void axk_ws2812_take(void)
+{
+    if (s_ws_lock != NULL) {
+        (void)xSemaphoreTake(s_ws_lock, portMAX_DELAY);
+    }
+}
+
+static void axk_ws2812_give(void)
+{
+    if (s_ws_lock != NULL) {
+        (void)xSemaphoreGive(s_ws_lock);
+    }
+}
 
 int32_t axk_ws2812_init(uint8_t leds)
 {
     if ((leds == 0U) || (leds > AXK_WS2812_MAX_LEDS)) {
         return -1;
+    }
+    if (s_ws_lock == NULL) {
+        s_ws_lock = xSemaphoreCreateMutex();
+        if (s_ws_lock == NULL) {
+            AXK_LOGW("[led] ws2812 mutex create failed (not serialized)");
+        }
     }
 
     s_ws_gpio = bflb_device_get_by_name("gpio");
@@ -116,7 +141,15 @@ int32_t axk_ws2812_init(uint8_t leds)
     return 0;
 }
 
-int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
+/**
+ * @brief 设置颜色（调用方已持有 s_ws_lock）
+ *
+ * @param[in] r 红
+ * @param[in] g 绿
+ * @param[in] b 蓝
+ * @return int32_t 0 成功；-1 参数非法
+ */
+static int32_t axk_ws2812_fill_locked(uint8_t r, uint8_t g, uint8_t b)
 {
     uint32_t grb;
 
@@ -178,11 +211,28 @@ int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
     return 0;
 }
 
+int32_t axk_ws2812_fill(uint8_t r, uint8_t g, uint8_t b)
+{
+    int32_t rc;
+
+    axk_ws2812_take();
+    rc = axk_ws2812_fill_locked(r, g, b);
+    axk_ws2812_give();
+    return rc;
+}
+
+/**
+ * @brief 灯环供电开关（持锁串行化；与 fill/init 共用同一驱动状态）
+ *
+ * @param[in] on true = 上电，false = 断电
+ * @return void
+ */
 void axk_ws2812_power(bool on)
 {
     if (s_ws_gpio == NULL) {
         return;
     }
+    axk_ws2812_take();
     if (on) {
         s_ws_first_frame = 1U;      /* 重新上电 → 下一帧再双发 */
         bflb_gpio_set(s_ws_gpio, AXK_WS2812_PIN_EN);
@@ -190,4 +240,5 @@ void axk_ws2812_power(bool on)
     } else {
         bflb_gpio_reset(s_ws_gpio, AXK_WS2812_PIN_EN);
     }
+    axk_ws2812_give();
 }

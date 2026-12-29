@@ -114,3 +114,4 @@
 | 完成 | P1+P2 产品侧代码、测试、构建、OTA 与可行范围内的实机验收已完成；A4/真实事件触发待 CH 模块补测 | 见上 |
 | 2026-12-28 | P2-1 完成：`libs/aipi-os` 升级 `aipi-os-beta-v0.0.44`（ABI v1.11，host tag `0x40532FEB`）；preflight 通过（tag=beta-v0.0.44 commit=69effcf） | `[preflight] 通过` 日志 |
 | 2026-12-28 | P2-2/P2-3 完成：`axk_prog_runtime` v4 周期解析（period_ms=0 事件型不回落 1000）、事件→`axk_sched_trigger` 映射（Power→7、CH1..6→1..6）、事件入队唤醒钩子；`axk_host_ctrl_app` prepare 成功后持久化 period_ms（含 0）；`axk_app_service_w2_period_set` 允许 0 | host 单测 413 checks；固件 `Built target combine` |
+| 2026-12-29 | 风险评审后修复：WS2812 共享驱动加互斥（UI rgbled/规则 led.fill/led.power/背光/CLI 串行化），避免事件触发规则与调色盘并发混色；接口/优先级/WO 时序未变 | 固件构建通过；make test-host 413 checks；OTA bank=0；HIL wait/toggle/offline/rtc 全过 faults=0 |

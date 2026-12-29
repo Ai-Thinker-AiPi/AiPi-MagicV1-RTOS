@@ -2,6 +2,7 @@
 
 ## 未发布 — issue #8 产品侧 P2：升级 AiPi-OS v0.0.44 / AXK-RUN v4 接线（2026-12-28）
 
+- **WS2812 控制串行化**（`bsp/led/axk_ws2812.c`）：`axk_ws2812_fill()`/`axk_ws2812_power()` 加 FreeRTOS mutex（`axk_ws2812_init` 创建，创建失败仅告警不阻塞），串行化 UI rgbled 任务（prio 31）、规则 prog 任务（prio 3，led.fill/led.power 本地能力）、背光/CLI 对共享 `s_ws_buf`/DMA/`WS2812_EN` 的访问，避免 v4 事件触发规则与 UI 调色盘并发时混色帧/DMA 冲突。接口、调用方优先级、WO 时序均未变（无并发时零额外延迟；互斥锁带优先级继承避免反转）。验证：固件构建通过、host 413 checks、UART OTA bank=0、HIL wait/toggle/offline/rtc 全过且 faults=0。
 - **修复 host-control 响应竞态**（`app/host_ctrl/axk_host_ctrl_app.c`）：出站响应或 `capability.report` 分片在发送期间收到新的 0x01/0x02 请求时，原先直接处理会覆盖 `s_axk_hc_resp` 缓冲/状态机并令 `axk_link_begin` 失败（`[w] resp begin failed rc=-1`，响应丢失）。改为暂存到单槽待处理区（`.psram_noinit` 4097B：`AXK_HC_PEND_MAX`，单槽占用时丢弃并计 `s_axk_hc_pend_drops`），`axk_host_ctrl_app_pump()` 在状态机回到 IDLE 后优先处理暂存请求，再继续报告分片；载荷上限 1+4096（JSON 或 .run）。实机回归：`rule_v4_hil.py stress`（触发 7 源 report 流后不等分片收完连发 5 条请求）5 条响应全 OK、7 源报告完整；串口 `[w2] request deferred (response in flight)`×4、`resp begin failed`×0。
 
 - **升级 `libs/aipi-os` → `aipi-os-beta-v0.0.44`**（ABI v1.11，host tag `0x40532FEB`；AXK-RUN v4 / `WAIT` / `TIME` / 事件触发 / host-control prepare v4）。
