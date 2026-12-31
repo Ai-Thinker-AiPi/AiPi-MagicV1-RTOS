@@ -7,6 +7,7 @@
 - **灯环手动接管**（`app/capability/axk_led_cap.c/.h`）：新增 `axk_led_cap_manual_takeover(on)` / `axk_led_cap_manual_taken()`；接管期间规则侧 `led.fill/led.power` 直接忽略并返回 `AXK_OK`（只让出灯环输出，规则其它动作照常执行）。新增 `axk_led_cap_get_state()`/`axk_led_cap_state_seq()`：每次规则侧灯环写入真正生效后发布 RGB/上电态快照并自增序号，供 R3 界面同步显示（只读，无锁）。
 - **字库/资源**：新增 `app/ui/axk_rgb_font_auto14.c`、`axk_rgb_font_auto11.c`（微软雅黑 Bold 14 / Regular 11，符号集见 `tools/rgb_ui/gen_fonts.sh`；脚本同步补充生成命令与 README 说明），`CMakeLists.txt` 登记。R3/R4 图标复用现有 `axk_set_icon_warnsm` / `axk_set_icon_check14`。
 - **调试命令**：`AXK_UI_RGB_DEBUG_SHELL`（默认 0，发布固件不编入）可编 `rgb open|close|takeover|restore|status` 供研发验证。
+- **修复：R3/R4 提示条点击穿透 → RGB 盘滑块误动**：6 个快捷色 60×60 点击热区（`s_rgb_dot_hit`）是 `s_rgb` 的直接子对象、并不在 `s_rgb_tray` 里，原先只隐藏了托盘底框，导致点提示条容器（非按钮区）会穿透命中底下的色点：R3 被锁定拦截看似无事，R4 接管后 `preset_cb` 生效 → 误改 H/S、圆盘滑块跳动。修复：R3/R4 下隐藏全部 6 个色点点击热区（回 NONE 时恢复），并让 420×73 提示条本身 `CLICKABLE` 吞掉容器空白/文字区点击（按钮仍为最上层命中）。host 422 checks、固件构建通过。
 - **验证**：`make test-host` 422 checks 全过（`test_prog_routing` 新增 9 项灯环占用判定用例）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`；UART OTA 刷入（PASS）；实机（研发调试命令，规则程序 `led.fill #07E0` 周期 1s）：打开 RGB 页 → `mode=1 (LOCK)` 且界面亮度同步 `13%→100%`；锁定 10s 内规则继续写灯 10 次；`takeover` → `mode=2 (TAKEN)`，随后 6s 内规则写灯 0 次（被忽略）；`restore` → `mode=1 (LOCK)`，规则写灯恢复（3s 内 3 次）。R3/R4 底部提示条/字体渲染未做实拍屏检（需目视确认）。
 
 ## 未发布 — issue #8 产品侧 P2：升级 AiPi-OS v0.0.44 / AXK-RUN v4 接线（2026-12-28）

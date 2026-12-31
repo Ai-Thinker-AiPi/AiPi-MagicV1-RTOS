@@ -2743,6 +2743,10 @@ static lv_obj_t *s_rgb_tglow[3];   /* 亮度滑块外发光（3 层近似） */
 static lv_obj_t *s_rgb_dot_ring_w[AXK_RGB_NUM_DOTS];
 static lv_obj_t *s_rgb_dot_ring_d[AXK_RGB_NUM_DOTS];
 static lv_obj_t *s_rgb_dot[AXK_RGB_NUM_DOTS];
+/* 6 个快捷色 60×60 点击热区容器（直接挂在 s_rgb 下，不在 s_rgb_tray 里）：
+ * R3/R4 提示条与托盘同位置盖住它们，必须显式隐藏，否则点提示条容器会穿透命中底下的色点 →
+ * 误改 H/S 让 RGB 盘滑块跳动。 */
+static lv_obj_t *s_rgb_dot_hit[AXK_RGB_NUM_DOTS];
 /* ---- 逻辑程序占用灯环：R3 锁定态 / R4 已接管态（设计稿 R3/R4） ---- */
 #define AXK_RGB_PROG_NONE   0U   /* 无冲突：控件可用 + 快捷色托盘 */
 #define AXK_RGB_PROG_LOCK   1U   /* R3：逻辑程序正在控制灯环 → 控件禁用 + 提示条 + 「接管」 */
@@ -3599,6 +3603,7 @@ static void axk_home_rgb_prog_apply_mode(uint8_t mode)
     const char *btn;
     lv_point_t ts;
     int32_t bw;
+    uint32_t i;
 
     if (s_rgb == NULL) {
         return;
@@ -3609,6 +3614,16 @@ static void axk_home_rgb_prog_apply_mode(uint8_t mode)
             lv_obj_remove_flag(s_rgb_tray, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(s_rgb_tray, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    /* 快捷色点击热区不在 tray 里（直接挂 s_rgb），R3/R4 必须一起隐藏，否则提示条的点击会穿透到色点 */
+    for (i = 0U; i < AXK_RGB_NUM_DOTS; i++) {
+        if (s_rgb_dot_hit[i] != NULL) {
+            if (mode == AXK_RGB_PROG_NONE) {
+                lv_obj_remove_flag(s_rgb_dot_hit[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_rgb_dot_hit[i], LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
     if (s_rgb_auto == NULL) {
@@ -4843,6 +4858,7 @@ static void axk_home_rgb_create(lv_obj_t *s)
                                     LV_RADIUS_CIRCLE, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
 
         lv_obj_add_flag(it, LV_OBJ_FLAG_CLICKABLE);
+        s_rgb_dot_hit[i] = it;
         s_rgb_dot_ring_w[i] = axk_home_box(it, 0, 0, 60, 60, LV_RADIUS_CIRCLE, 0xFFFFFFU,
                                            LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
         s_rgb_dot_ring_d[i] = axk_home_box(it, 3, 3, 54, 54, LV_RADIUS_CIRCLE, 0x090C10U,
@@ -4860,6 +4876,7 @@ static void axk_home_rgb_create(lv_obj_t *s)
     s_rgb_auto = axk_home_box(s_rgb, 19, 360, 420, 73, 21, 0x0B0F14U, LV_OPA_COVER, 0xFFB020U,
                               (lv_opa_t)102, 1);
     lv_obj_add_flag(s_rgb_auto, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_rgb_auto, LV_OBJ_FLAG_CLICKABLE);   /* 吞掉容器空白/文字区的点击，防穿透到下面的控件 */
     s_rgb_auto_ico = axk_home_box(s_rgb_auto, 13, 19, 34, 34, LV_RADIUS_CIRCLE, 0xFFB020U,
                                   (lv_opa_t)36, 0xFFB020U, (lv_opa_t)107, 1);
     s_rgb_auto_ico_img = axk_home_pic(s_rgb_auto_ico, &axk_set_icon_warnsm, 8, 8);
@@ -4960,6 +4977,7 @@ static void axk_home_rgb_release(void)
         s_rgb_dot_ring_w[i] = NULL;
         s_rgb_dot_ring_d[i] = NULL;
         s_rgb_dot[i] = NULL;
+        s_rgb_dot_hit[i] = NULL;
     }
     /* UI 脏值缓存置「未知」→ 下次 create 的 update_ui 才会把当前状态全量回填到新控件 */
     s_rgb_ui_color = 0xFFFFFFFFU;
