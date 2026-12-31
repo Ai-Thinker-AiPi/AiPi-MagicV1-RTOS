@@ -10,7 +10,7 @@
   .page-head{width:100%;max-width:1520px;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;padding:0 2px}
   .page-head h1{font-size:17px;font-weight:600;letter-spacing:.2px}
   .page-head p{font-size:12.5px;color:#7f8793}
-  .screens{display:flex;flex-wrap:wrap;gap:22px;justify-content:center;width:100%;max-width:1540px}
+  .screens{display:flex;flex-wrap:wrap;gap:22px;justify-content:center;width:100%;max-width:2060px}
   figure{display:flex;flex-direction:column;gap:10px;width:480px}
   figcaption{padding:0 4px}
   figcaption b{display:block;font-size:13.5px;font-weight:600;color:#e8ebf0;margin-bottom:3px}
@@ -56,6 +56,21 @@
 
   .rgb-edge{position:absolute;left:0;top:216px;width:5px;height:48px;border-radius:0 3px 3px 0;background:#1f8bff;display:block}
 
+  /* ===== 自动化控制中（禁用态）与已接管态 ===== */
+  .rgb-screen.locked .rgb-wheel,.rgb-screen.locked .rgb-vcard,.rgb-screen.locked .rgb-pre{opacity:.42;filter:saturate(.35);pointer-events:none}
+  .rgb-screen.locked .rgb-sw{opacity:.45;pointer-events:none}
+  .rgb-auto{position:absolute;left:20px;right:20px;top:376px;height:76px;border-radius:22px;background:#0b0f14;border:1px solid rgba(255,176,32,.4);display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+  .rgb-auto-ico{width:34px;height:34px;border-radius:50%;background:rgba(255,176,32,.14);border:1px solid rgba(255,176,32,.42);color:#ffb020;display:flex;align-items:center;justify-content:center;flex:none}
+  .rgb-auto-ico svg{width:17px;height:17px;display:block}
+  .rgb-auto-txt{flex:1;min-width:0}
+  .rgb-auto-txt b{display:block;font-size:14.5px;font-weight:600;color:#ffd08a;letter-spacing:.2px;line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rgb-auto-txt i{display:block;font-style:normal;margin-top:2px;font-size:11.5px;font-weight:500;color:#8a929e;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rgb-auto-btn{flex:none;width:88px;height:40px;padding:0;border-radius:999px;border:1px solid rgba(31,139,255,.5);background:rgba(31,139,255,.16);color:#6cb1ff;font-size:14px;font-weight:600;letter-spacing:.2px;display:flex;align-items:center;justify-content:center;white-space:nowrap}
+  .rgb-auto.taken{border-color:rgba(31,139,255,.36)}
+  .rgb-auto.taken .rgb-auto-ico{background:rgba(31,139,255,.14);border-color:rgba(31,139,255,.42);color:#4aa3ff}
+  .rgb-auto.taken .rgb-auto-txt b{color:#bfe0ff}
+  .rgb-auto-btn.ghost{border-color:#2b313a;background:#111419;color:#c9ced6}
+
   .foot{font-size:11.5px;color:#5f6772;text-align:center;line-height:1.6}
 </style>
 </head>
@@ -63,7 +78,7 @@
 
 <div class="page-head">
   <h1>AiPi · RGB 氛围灯调节（HSV 轮盘 · 2 寸屏触控版）</h1>
-  <p>HSV 圆盘 300px：角度=色相 H、半径=饱和度 S（中心白→边缘纯色）；右侧 108×300 竖向亮度卡控制 V（20px 竖轨 + 40px 圆钮）；底部 76px 快捷色托盘（6 个 52px 色点，只切 H/S 不改亮度）；顶部色票胶囊显示当前 HEX；开关 54×32；左滑 5×48 短条；480×480（真机 460×460），纯 HTML/CSS，无 JS</p>
+  <p>HSV 圆盘 300px：角度=色相 H、半径=饱和度 S（中心白→边缘纯色）；右侧 108×300 竖向亮度卡控制 V（20px 竖轨 + 40px 圆钮）；底部 76px 快捷色托盘（6 个 52px 色点，只切 H/S 不改亮度）；顶部色票胶囊显示当前 HEX；开关 54×32；左滑 5×48 短条；自动化控制中整页禁用并显示底部提示条（R3），点「接管」进入已接管态（R4）；480×480（真机 460×460），纯 HTML/CSS，无 JS</p>
 </div>
 
 <div class="screens">
@@ -153,6 +168,88 @@
     <figcaption>
       <b>R2 · 冰蓝 · H 200° / S 90% · 亮度 35%</b>
       <span>HSV 轮盘二维拾色：滑块从 R1 的左上（暖橙）移到右下、且更靠近边缘（S 90%）；竖向亮度卡同步：发光竖条缩到 35%、圆钮下移、点亮刻度减少，卡底光晕 / 百分比 / 图标随当前色转冰蓝；色票胶囊改 `#1AB2FF`，第 5 个快捷色选中。</span>
+    </figcaption>
+  </figure>
+
+  <!-- R3 自动化控制中 · 禁用态（回家模式） -->
+  <figure>
+    <div class="rgb-screen locked" style="--c:#ff8d29;--cl:#ffc57d;--cg:rgba(255,141,41,.12)">
+      <div class="rgb-head">
+        <div class="rgb-brand"><div class="rgb-title">氛围灯</div><span class="rgb-now"><i></i><span>#FF8D29</span></span></div>
+        <span class="rgb-sw on"><i></i></span>
+      </div>
+
+      <div class="rgb-wheel">
+        <div class="rgb-disc"></div>
+        <div class="rgb-knob" style="left:184px;top:34px"><i></i></div>
+      </div>
+
+      <div class="rgb-vcard">
+        <span class="rgb-vico"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="9" r="3.4"/><path d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M14.1 3.9l-1.3 1.3M5.2 12.8l-1.3 1.3"/></svg></span>
+        <div class="rgb-vlabel">亮度</div>
+        <div class="rgb-vval">60<span>%</span></div>
+        <div class="rgb-vstage">
+          <div class="rgb-vrail"></div>
+          <span class="rgb-ticks l"></span><span class="rgb-ticks r"></span>
+          <span class="rgb-ticks l lit" style="clip-path:inset(40% 0 0 0)"></span><span class="rgb-ticks r lit" style="clip-path:inset(40% 0 0 0)"></span>
+          <div class="rgb-vfill"></div>
+          <div class="rgb-vthumb"><i></i></div>
+        </div>
+        <span class="rgb-vico-b"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13.2 9.6A5.8 5.8 0 0 1 6.4 2.8a5.8 5.8 0 1 0 6.8 6.8Z"/></svg></span>
+      </div>
+
+      <div class="rgb-auto" role="status">
+        <span class="rgb-auto-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg></span>
+        <span class="rgb-auto-txt"><b>自动化「回家模式」正在控制</b><i>颜色与亮度由主机调节，手动操作已禁用</i></span>
+        <span class="rgb-auto-btn">接管</span>
+      </div>
+
+      <span class="rgb-edge"></span>
+    </div>
+    <figcaption>
+      <b>R3 · 自动化控制中 · 禁用态（回家模式）</b>
+      <span>主机逻辑程序「回家模式」正在控制氛围灯时进入：HSV 圆盘、竖向亮度卡、快捷色托盘与电源开关整体降饱和置灰（约 42% 不透明度）且不响应触摸，色票与数值仍实时显示自动化设定（暖橙 #FF8D29 · 60%）；底部 76px 快捷色托盘替换为同高提示条：34px 琥珀锁圆 + 「自动化「回家模式」正在控制」14.5px + 「颜色与亮度由主机调节，手动操作已禁用」11.5px + 右侧 40px 蓝色「接管」按钮；左边缘短条保持可用。</span>
+    </figcaption>
+  </figure>
+
+  <!-- R4 已接管手动控制 -->
+  <figure>
+    <div class="rgb-screen" style="--c:#1AB2FF;--cl:#8fe0ff;--cg:rgba(26,178,255,.13)">
+      <div class="rgb-head">
+        <div class="rgb-brand"><div class="rgb-title">氛围灯</div><span class="rgb-now"><i></i><span>#1AB2FF</span></span></div>
+        <span class="rgb-sw on"><i></i></span>
+      </div>
+
+      <div class="rgb-wheel">
+        <div class="rgb-disc"></div>
+        <div class="rgb-knob" style="left:91px;top:243px"><i style="background:#1AB2FF"></i></div>
+      </div>
+
+      <div class="rgb-vcard">
+        <span class="rgb-vico"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="9" r="3.4"/><path d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M14.1 3.9l-1.3 1.3M5.2 12.8l-1.3 1.3"/></svg></span>
+        <div class="rgb-vlabel">亮度</div>
+        <div class="rgb-vval">50<span>%</span></div>
+        <div class="rgb-vstage">
+          <div class="rgb-vrail"></div>
+          <span class="rgb-ticks l"></span><span class="rgb-ticks r"></span>
+          <span class="rgb-ticks l lit" style="clip-path:inset(50% 0 0 0)"></span><span class="rgb-ticks r lit" style="clip-path:inset(50% 0 0 0)"></span>
+          <div class="rgb-vfill" style="height:50%"></div>
+          <div class="rgb-vthumb" style="top:65px"><i></i></div>
+        </div>
+        <span class="rgb-vico-b"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13.2 9.6A5.8 5.8 0 0 1 6.4 2.8a5.8 5.8 0 1 0 6.8 6.8Z"/></svg></span>
+      </div>
+
+      <div class="rgb-auto taken" role="status">
+        <span class="rgb-auto-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 12.6 9.5 17.2 19.4 7"/></svg></span>
+        <span class="rgb-auto-txt"><b>已接管手动控制</b><i>自动化「回家模式」已暂停，本次修改优先</i></span>
+        <span class="rgb-auto-btn ghost">恢复自动</span>
+      </div>
+
+      <span class="rgb-edge"></span>
+    </div>
+    <figcaption>
+      <b>R4 · 已接管手动控制</b>
+      <span>在 R3 点「接管」后进入：控件恢复可操作（示意图中把亮度从 35% 调到 50%，色相 200° 冰蓝 #1AB2FF，色票与亮度卡同步）；底部提示条转为蓝色调「已接管手动控制」+「自动化「回家模式」已暂停，本次修改优先」+ 右侧灰色「恢复自动」按钮（点击回到 R3，自动化恢复控制）；电源开关恢复可操作。</span>
     </figcaption>
   </figure>
 

@@ -31,7 +31,10 @@ for (const [name, file] of [['ref_R1', 'rgb2_wrap_R1.html'], ['ref_R2', 'rgb2_wr
 
 const items = [
   { name: 'sun', w: 17, h: 17, svg: '<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="9" r="3.4"/><path d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M14.1 3.9l-1.3 1.3M5.2 12.8l-1.3 1.3"/></svg>' },
-  { name: 'moon', w: 15, h: 15, svg: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.5" stroke-linejoin="round"><path d="M13.2 9.6A5.8 5.8 0 0 1 6.4 2.8a5.8 5.8 0 1 0 6.8 6.8Z"/></svg>' }
+  { name: 'moon', w: 15, h: 15, svg: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.5" stroke-linejoin="round"><path d="M13.2 9.6A5.8 5.8 0 0 1 6.4 2.8a5.8 5.8 0 1 0 6.8 6.8Z"/></svg>' },
+  /* R3 锁定 / R4 已接管 提示条图标（16x16，白色描边，运行时 recolor） */
+  { name: 'lock', w: 16, h: 16, svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg>' },
+  { name: 'check', w: 16, h: 16, svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 12.6 9.5 17.2 19.4 7"/></svg>' }
 ];
 for (const it of items) {
   const p = await b.newPage({ viewport: { width: 60, height: 60 } });

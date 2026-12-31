@@ -98,8 +98,8 @@ extern const lv_image_dsc_t axk_rgb_icon_moon;
 /* 逻辑程序占用灯环提示条（R3/R4）：14px Bold 标题/按钮 + 11px Regular 副文 */
 extern const lv_font_t axk_rgb_font_auto14;
 extern const lv_font_t axk_rgb_font_auto11;
-extern const lv_image_dsc_t axk_set_icon_warnsm;
-extern const lv_image_dsc_t axk_set_icon_check14;
+extern const lv_image_dsc_t axk_rgb_icon_lock;
+extern const lv_image_dsc_t axk_rgb_icon_check;
 
 static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n);
 
@@ -2639,6 +2639,7 @@ static uint8_t s_cc_chstate[6];
 #define AXK_RGB_RAD_MAX100     12650 /* S=100% 时滑块中心半径 (144-17.5)×100 */
 #define AXK_RGB_THUMB_HALF     19    /* 38 滑块的一半 */
 #define AXK_RGB_VAL_CX         390   /* 亮度卡中心 x（数值/% 居中） */
+#define AXK_RGB_AUTO_BTN_W     84    /* R3/R4 提示条胶囊按钮固定宽（480 稿 88px × 0.9583 ≈ 84；接管/恢复自动同宽） */
 /* ---- 切页手势阈值（左右滑都切页，均需超过阈值） ---- */
 #define AXK_RGB_SWIPE_START    24    /* 起手水平位移阈值(px)：未达前页面完全不动 */
 #define AXK_RGB_SWIPE_EDGE     12    /* 色盘边缘容差：r≤144+12 仍判色盘控件区，防边缘误切页 */
@@ -3643,8 +3644,9 @@ static void axk_home_rgb_prog_apply_mode(uint8_t mode)
         lv_obj_set_style_bg_opa(s_rgb_auto_ico, (lv_opa_t)36, 0);
         lv_obj_set_style_border_color(s_rgb_auto_ico, lv_color_hex(0xFFB020U), 0);
         lv_obj_set_style_border_opa(s_rgb_auto_ico, (lv_opa_t)107, 0);
-        lv_image_set_src(s_rgb_auto_ico_img, &axk_set_icon_warnsm);
-        lv_obj_set_pos(s_rgb_auto_ico_img, 8, 8);
+        lv_image_set_src(s_rgb_auto_ico_img, &axk_rgb_icon_lock);
+        lv_obj_set_pos(s_rgb_auto_ico_img, 9, 9);
+        lv_obj_set_style_image_recolor(s_rgb_auto_ico_img, lv_color_hex(0xFFB020U), 0);
         lv_obj_set_style_text_color(s_rgb_auto_title, lv_color_hex(0xFFD08AU), 0);
         lv_obj_set_style_bg_color(s_rgb_auto_btn, lv_color_hex(0x1F8BFFU), 0);
         lv_obj_set_style_bg_opa(s_rgb_auto_btn, (lv_opa_t)41, 0);
@@ -3662,8 +3664,9 @@ static void axk_home_rgb_prog_apply_mode(uint8_t mode)
         lv_obj_set_style_bg_opa(s_rgb_auto_ico, (lv_opa_t)36, 0);
         lv_obj_set_style_border_color(s_rgb_auto_ico, lv_color_hex(0x1F8BFFU), 0);
         lv_obj_set_style_border_opa(s_rgb_auto_ico, (lv_opa_t)107, 0);
-        lv_image_set_src(s_rgb_auto_ico_img, &axk_set_icon_check14);
-        lv_obj_set_pos(s_rgb_auto_ico_img, 10, 10);
+        lv_image_set_src(s_rgb_auto_ico_img, &axk_rgb_icon_check);
+        lv_obj_set_pos(s_rgb_auto_ico_img, 9, 9);
+        lv_obj_set_style_image_recolor(s_rgb_auto_ico_img, lv_color_hex(0x4AA3FFU), 0);
         lv_obj_set_style_text_color(s_rgb_auto_title, lv_color_hex(0xBFE0FFU), 0);
         lv_obj_set_style_bg_color(s_rgb_auto_btn, lv_color_hex(0x111419U), 0);
         lv_obj_set_style_bg_opa(s_rgb_auto_btn, LV_OPA_COVER, 0);
@@ -3678,8 +3681,9 @@ static void axk_home_rgb_prog_apply_mode(uint8_t mode)
     axk_home_label_set_if_changed(s_rgb_auto_sub, sub);
     axk_home_label_set_if_changed(s_rgb_auto_btn_txt, btn);
     lv_text_get_size(&ts, btn, &axk_rgb_font_auto14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    bw = (int32_t)ts.x + 26;
-    /* 可视胶囊仍按设计稿右距 11px、38px 高；透明命中区向四周扩一圈（84~112×65），解决 54×38 难点中 */
+    /* 新版设计稿：按钮固定宽 88px@480（84px@460），接管/恢复自动同宽、文字居中；高 38px、右距 11px。
+     * 透明命中区在胶囊外再扩 15px/边（114×65），只扩大触摸热区，不改可见外观。 */
+    bw = AXK_RGB_AUTO_BTN_W;
     lv_obj_set_width(s_rgb_auto_btn, bw);
     lv_obj_set_pos(s_rgb_auto_btn, 20, 13);
     lv_obj_set_pos(s_rgb_auto_btn_txt, (bw - (int32_t)ts.x) / 2, 10);
@@ -4887,15 +4891,17 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_add_flag(s_rgb_auto, LV_OBJ_FLAG_CLICKABLE);   /* 吞掉容器空白/文字区的点击，防穿透到下面的控件 */
     s_rgb_auto_ico = axk_home_box(s_rgb_auto, 13, 19, 34, 34, LV_RADIUS_CIRCLE, 0xFFB020U,
                                   (lv_opa_t)36, 0xFFB020U, (lv_opa_t)107, 1);
-    s_rgb_auto_ico_img = axk_home_pic(s_rgb_auto_ico, &axk_set_icon_warnsm, 8, 8);
+    s_rgb_auto_ico_img = axk_home_pic(s_rgb_auto_ico, &axk_rgb_icon_lock, 9, 9);
+    lv_obj_set_style_image_recolor_opa(s_rgb_auto_ico_img, LV_OPA_COVER, 0);
+    lv_obj_set_style_image_recolor(s_rgb_auto_ico_img, lv_color_hex(0xFFB020U), 0);
     s_rgb_auto_title = axk_home_label(s_rgb_auto, "逻辑程序正在控制", 0xFFD08AU, &axk_rgb_font_auto14, 57, 18);
     s_rgb_auto_sub = axk_home_label(s_rgb_auto, "灯环颜色与亮度由逻辑程序调节，手动操作已禁用",
                                     0x8A929EU, &axk_rgb_font_auto11, 57, 39);
-    s_rgb_auto_hit = axk_home_box(s_rgb_auto, 335, 4, 84, 65, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    s_rgb_auto_hit = axk_home_box(s_rgb_auto, 305, 4, 114, 65, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_rgb_auto_hit, LV_OBJ_FLAG_CLICKABLE);
-    s_rgb_auto_btn = axk_home_box(s_rgb_auto_hit, 20, 13, 56, 38, 19, 0x1F8BFFU, (lv_opa_t)41, 0x1F8BFFU,
-                                  (lv_opa_t)128, 1);
-    s_rgb_auto_btn_txt = axk_home_label(s_rgb_auto_btn, "接管", 0x6CB1FFU, &axk_rgb_font_auto14, 14, 10);
+    s_rgb_auto_btn = axk_home_box(s_rgb_auto_hit, 20, 13, AXK_RGB_AUTO_BTN_W, 38, 19, 0x1F8BFFU,
+                                  (lv_opa_t)41, 0x1F8BFFU, (lv_opa_t)128, 1);
+    s_rgb_auto_btn_txt = axk_home_label(s_rgb_auto_btn, "接管", 0x6CB1FFU, &axk_rgb_font_auto14, 28, 10);
     lv_obj_add_event_cb(s_rgb_auto_hit, axk_home_rgb_auto_btn_cb, LV_EVENT_CLICKED, NULL);
 
     /* 左边缘中部的 5×46 蓝色短条（提示可左滑切页） */

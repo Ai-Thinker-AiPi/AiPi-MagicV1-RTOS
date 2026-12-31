@@ -25,9 +25,14 @@ python3 tools/rgb_ui/gen_rgb_disc.py /tmp/rgb2_assets/discshot.png app/ui/axk_rg
 # 3) 字库（需自备 msyhbd.ttf / bahnschrift_600.ttf，见 gen_fonts.sh 头注释）
 sh tools/rgb_ui/gen_fonts.sh /path/msyhbd.ttf /path/bahnschrift_600.ttf lv_font_conv
 
-# 4) 图标：icon_sun.png(17x17) / icon_moon.png(15x15) → ARGB8888 C 数组 (B,G,R,A)
+# 4) 图标：icon_sun.png(17x17) / icon_moon.png(15x15) / icon_lock.png(16x16) / icon_check.png(16x16)
+#    → ARGB8888 C 数组 (B,G,R,A)
 python3 tools/rgb_ui/gen_rgb_icons.py /tmp/rgb2_assets app/ui/axk_rgb_icons.c
 ```
+
+R3/R4（自动化控制中 / 已接管）设计以 `docs/rgb_ui/AiPi氛围灯_预览.html` 的最新版为准：提示条
+420×73@460、34px 圆图标（锁/勾 16px，运行时 recolor 琥珀 #FFB020 / 蓝 #4AA3FF）、固定宽 88px@480（84px@460）
+高 38px 胶囊按钮、14px Bold 标题与按钮、11px Regular 副文（字库 `axk_rgb_font_auto14` / `auto11`）。
 
 `render_rgb_assets.mjs` 需要 npm 的 `playwright`（或用 `CHROME_PATH` 指向本机 Chromium）。
 `gen_rgb_disc.py` 需要 Pillow。`measure_rgb2.mjs`（可选）会用 Playwright 打出设计稿的 DOM 几何表，
