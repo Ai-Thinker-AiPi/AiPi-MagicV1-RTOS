@@ -2757,7 +2757,8 @@ static lv_obj_t *s_rgb_auto_ico;
 static lv_obj_t *s_rgb_auto_ico_img;
 static lv_obj_t *s_rgb_auto_title;
 static lv_obj_t *s_rgb_auto_sub;
-static lv_obj_t *s_rgb_auto_btn;
+static lv_obj_t *s_rgb_auto_hit;            /* 接管/恢复自动的透明大命中区（84~112×65，盖在胶囊外圈） */
+static lv_obj_t *s_rgb_auto_btn;            /* 可视胶囊（不接收点击，点击由 s_rgb_auto_hit 收） */
 static lv_obj_t *s_rgb_auto_btn_txt;
 static lv_timer_t *s_rgb_prog_timer;        /* 200ms：逻辑程序占用状态 + 规则灯色同步（仅页打开期间） */
 static uint8_t s_rgb_prog_mode = AXK_RGB_PROG_NONE;
@@ -3678,9 +3679,16 @@ static void axk_home_rgb_prog_apply_mode(uint8_t mode)
     axk_home_label_set_if_changed(s_rgb_auto_btn_txt, btn);
     lv_text_get_size(&ts, btn, &axk_rgb_font_auto14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     bw = (int32_t)ts.x + 26;
+    /* 可视胶囊仍按设计稿右距 11px、38px 高；透明命中区向四周扩一圈（84~112×65），解决 54×38 难点中 */
     lv_obj_set_width(s_rgb_auto_btn, bw);
-    lv_obj_set_x(s_rgb_auto_btn, 420 - 11 - bw);
+    lv_obj_set_pos(s_rgb_auto_btn, 20, 13);
     lv_obj_set_pos(s_rgb_auto_btn_txt, (bw - (int32_t)ts.x) / 2, 10);
+    if (s_rgb_auto_hit != NULL) {
+        int32_t hw = bw + 30;
+
+        lv_obj_set_width(s_rgb_auto_hit, hw);
+        lv_obj_set_x(s_rgb_auto_hit, 389 - bw);   /* 命中区右缘 = 条内 419（右距 1px） */
+    }
 }
 
 /**
@@ -3720,9 +3728,9 @@ static void axk_home_rgb_restore_action(void)
  */
 static void axk_home_rgb_auto_btn_cb(lv_event_t *e)
 {
-    if (!axk_home_click_is_tap(e)) {
-        return;
-    }
+    /* 此按钮不走 axk_home_click_is_tap 的 <400ms / ≤10px 门限：小目标上手指稍慢/稍抖就会把点击判没。
+     * LVGL 的 CLICKED 本身只在同一点按下-抬起（未变成滚动）时发出，这里直接受理即可。 */
+    (void)e;
     if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
         axk_home_rgb_takeover_action();
     } else if (s_rgb_prog_mode == AXK_RGB_PROG_TAKEN) {
@@ -4883,12 +4891,12 @@ static void axk_home_rgb_create(lv_obj_t *s)
     s_rgb_auto_title = axk_home_label(s_rgb_auto, "逻辑程序正在控制", 0xFFD08AU, &axk_rgb_font_auto14, 57, 18);
     s_rgb_auto_sub = axk_home_label(s_rgb_auto, "灯环颜色与亮度由逻辑程序调节，手动操作已禁用",
                                     0x8A929EU, &axk_rgb_font_auto11, 57, 39);
-    s_rgb_auto_btn = axk_home_box(s_rgb_auto, 0, 17, 56, 38, 19, 0x1F8BFFU, (lv_opa_t)41, 0x1F8BFFU,
+    s_rgb_auto_hit = axk_home_box(s_rgb_auto, 335, 4, 84, 65, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_rgb_auto_hit, LV_OBJ_FLAG_CLICKABLE);
+    s_rgb_auto_btn = axk_home_box(s_rgb_auto_hit, 20, 13, 56, 38, 19, 0x1F8BFFU, (lv_opa_t)41, 0x1F8BFFU,
                                   (lv_opa_t)128, 1);
-    lv_obj_add_flag(s_rgb_auto_btn, LV_OBJ_FLAG_CLICKABLE);
     s_rgb_auto_btn_txt = axk_home_label(s_rgb_auto_btn, "接管", 0x6CB1FFU, &axk_rgb_font_auto14, 14, 10);
-    lv_obj_set_x(s_rgb_auto_btn, 420 - 11 - 56);
-    lv_obj_add_event_cb(s_rgb_auto_btn, axk_home_rgb_auto_btn_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_rgb_auto_hit, axk_home_rgb_auto_btn_cb, LV_EVENT_CLICKED, NULL);
 
     /* 左边缘中部的 5×46 蓝色短条（提示可左滑切页） */
     (void)axk_home_box(s_rgb, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
@@ -4951,6 +4959,7 @@ static void axk_home_rgb_release(void)
     s_rgb_auto_ico_img = NULL;
     s_rgb_auto_title = NULL;
     s_rgb_auto_sub = NULL;
+    s_rgb_auto_hit = NULL;
     s_rgb_auto_btn = NULL;
     s_rgb_auto_btn_txt = NULL;
     s_rgb_prog_mode = AXK_RGB_PROG_NONE;
