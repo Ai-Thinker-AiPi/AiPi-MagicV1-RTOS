@@ -38,7 +38,9 @@ const items = [
 ];
 for (const it of items) {
   const p = await b.newPage({ viewport: { width: 60, height: 60 } });
-  await p.setContent('<body style="margin:0;background:transparent">' + it.svg + '</body>');
+  /* 关键：inline SVG 默认落在文本基线上会把图标整体下移 ~2px 并被 16px 画布裁掉底部（锁/勾曾因此缺边）；
+   * 用 line-height:0 + svg{display:block} 让图标从 (0,0) 起绘制。 */
+  await p.setContent('<style>html,body{margin:0;padding:0;line-height:0}svg{display:block}</style><body style="margin:0;background:transparent">' + it.svg + '</body>');
   await p.waitForTimeout(100);
   await p.screenshot({ path: path.join(out, 'icon_' + it.name + '.png'), omitBackground: true,
                        clip: { x: 0, y: 0, width: it.w, height: it.h } });
