@@ -190,9 +190,23 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_font_pct.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_font_auto14.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_font_auto11.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_lp_font_title.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_lp_font_body.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_lp_icons.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/ui_lp1_460.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/ui_lp1b_460.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/ui_lp2_460.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/ui_lp3_460.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/ui_lp4_460.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/ui_lp5_460.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/lp_gen_images.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_500_12.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_500_13.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_500_14.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_600_12.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_600_13.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_600_14.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_600_16.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_600_18.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_700_21.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/lp_gen/microsoft_yahei_700_24.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_disc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_icons.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_cardglow.c

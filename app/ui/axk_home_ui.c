@@ -100,11 +100,13 @@ extern const lv_font_t axk_rgb_font_auto14;
 extern const lv_font_t axk_rgb_font_auto11;
 extern const lv_image_dsc_t axk_rgb_icon_lock;
 extern const lv_image_dsc_t axk_rgb_icon_check;
-/* 逻辑程序页（s_lp）：微软雅黑 Bold 21 / Regular 13 + 20px home / 34px flow 图标 */
-extern const lv_font_t axk_lp_font_title;
-extern const lv_font_t axk_lp_font_body;
-extern const lv_image_dsc_t axk_lp_icon_home;
-extern const lv_image_dsc_t axk_lp_icon_flow;
+/* 逻辑程序页生成屏（html-to-lvgl：app/ui/lp_gen/ui_lp*_460.c，六种设计态） */
+extern lv_obj_t *ui_lp1_460_create(lv_obj_t *parent);
+extern lv_obj_t *ui_lp1b_460_create(lv_obj_t *parent);
+extern lv_obj_t *ui_lp2_460_create(lv_obj_t *parent);
+extern lv_obj_t *ui_lp3_460_create(lv_obj_t *parent);
+extern lv_obj_t *ui_lp4_460_create(lv_obj_t *parent);
+extern lv_obj_t *ui_lp5_460_create(lv_obj_t *parent);
 
 static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n);
 
@@ -2798,6 +2800,18 @@ static int32_t s_lp_close_start_y;
 static int32_t s_lp_close_dx;
 static uint8_t s_lp_close_shown;
 static lv_timer_t *s_lp_cleanup_timer;
+/* 逻辑程序页六态（新版预览稿：当前程序 Hero + 其他程序列表）：默认展示 LP1 正常总览 */
+#define AXK_LP_ST_NORMAL_OV  0U   /* LP1 总览·当前运行 */
+#define AXK_LP_ST_ERROR_OV   1U   /* LP1-B 总览·当前异常 */
+#define AXK_LP_ST_NORMAL_DT  2U   /* LP2 详情·运行中 */
+#define AXK_LP_ST_ERROR_DT   3U   /* LP3 详情·异常 */
+#define AXK_LP_ST_MISS_DT    4U   /* LP4 详情·依赖缺失 */
+#define AXK_LP_ST_EMPTY      5U   /* LP5 空态 */
+static uint8_t s_lp_state = AXK_LP_ST_NORMAL_OV;
+static lv_obj_t *s_lp_screen;    /* 当前生成屏根对象 */
+static void axk_home_lp_set_state(uint8_t st);
+static void axk_home_lp_render(void);
+static lv_obj_t *axk_home_lp_overlay(int32_t x, int32_t y, int32_t w, int32_t h, uintptr_t tag);
 
 static void axk_home_rgb_update_ui(void);
 static void axk_home_rgb_apply_now(void);
@@ -5171,68 +5185,131 @@ static void axk_home_lp_anim_x(int32_t to, lv_anim_completed_cb_t done)
              (int)vx);
 }
 
-static void axk_home_lp_home_cb(lv_event_t *e)
+static void axk_home_lp_overlay_cb(lv_event_t *e)
 {
+    uintptr_t tag = (uintptr_t)lv_event_get_user_data(e);
+
     if (!axk_home_click_is_tap(e)) {
         return;
     }
-    if ((s_lp != NULL) && (s_lp_open != 0U)) {
+    if (tag == 0xFEU) {               /* 主页圆钮 */
         axk_home_lp_close(1);
-        AXK_LOGI("[ui] lp home button -> close");
+        return;
     }
+    if (tag == 0xFDU) {               /* 详情返回 → LP1 总览 */
+        axk_home_lp_set_state(AXK_LP_ST_NORMAL_OV);
+        return;
+    }
+    axk_home_lp_set_state((uint8_t)tag);
+}
+
+/** @brief 透明点击覆盖层（生成屏之上）：把预览稿里的行/按钮 click 区接回状态机 */
+static lv_obj_t *axk_home_lp_overlay(int32_t x, int32_t y, int32_t w, int32_t h, uintptr_t tag)
+{
+    lv_obj_t *o;
+
+    if (s_lp == NULL) {
+        return NULL;
+    }
+    o = axk_home_box(s_lp, x, y, w, h, 0, 0, LV_OPA_TRANSP, 0, LV_OPA_TRANSP, 0);
+    if (o == NULL) {
+        return NULL;
+    }
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(o, axk_home_lp_overlay_cb, LV_EVENT_CLICKED, (void *)tag);
+    return o;
+}
+
+/**
+ * @brief 重新渲染逻辑程序页当前状态（html-to-lvgl 生成的 460×460 屏 + 透明点击层）
+ *
+ * @note 点击区几何取自生成器导出的 460 坐标 JSON（与预览稿一致）：
+ *       LP1 主页(403,11,42,42)、Hero(14,62,431,125)、观影行(14,221,431,65)、离家行(14,294,431,65)；
+ *       LP1-B Hero(14,62,431,152)、观影行(14,249,431,65)、回家行(14,322,431,65)；
+ *       详情返回(14,11,42,42)。
+ */
+static void axk_home_lp_render(void)
+{
+    lv_obj_t *scr;
+
+    if (s_lp == NULL) {
+        return;
+    }
+    lv_obj_clean(s_lp);
+    s_lp_screen = NULL;
+    switch (s_lp_state) {
+    case AXK_LP_ST_ERROR_OV:
+        scr = ui_lp1b_460_create(s_lp);
+        break;
+    case AXK_LP_ST_NORMAL_DT:
+        scr = ui_lp2_460_create(s_lp);
+        break;
+    case AXK_LP_ST_ERROR_DT:
+        scr = ui_lp3_460_create(s_lp);
+        break;
+    case AXK_LP_ST_MISS_DT:
+        scr = ui_lp4_460_create(s_lp);
+        break;
+    case AXK_LP_ST_EMPTY:
+        scr = ui_lp5_460_create(s_lp);
+        break;
+    default:
+        scr = ui_lp1_460_create(s_lp);
+        break;
+    }
+    s_lp_screen = scr;
+    if (scr != NULL) {
+        lv_obj_set_pos(scr, 0, 0);
+    }
+    switch (s_lp_state) {
+    case AXK_LP_ST_NORMAL_OV:
+        (void)axk_home_lp_overlay(403, 11, 42, 42, 0xFEU);
+        (void)axk_home_lp_overlay(14, 62, 431, 125, AXK_LP_ST_NORMAL_DT);
+        (void)axk_home_lp_overlay(14, 221, 431, 65, AXK_LP_ST_MISS_DT);
+        (void)axk_home_lp_overlay(14, 294, 431, 65, AXK_LP_ST_ERROR_DT);
+        break;
+    case AXK_LP_ST_ERROR_OV:
+        (void)axk_home_lp_overlay(403, 11, 42, 42, 0xFEU);
+        (void)axk_home_lp_overlay(14, 62, 431, 152, AXK_LP_ST_ERROR_DT);
+        (void)axk_home_lp_overlay(14, 249, 431, 65, AXK_LP_ST_MISS_DT);
+        (void)axk_home_lp_overlay(14, 322, 431, 65, AXK_LP_ST_NORMAL_DT);
+        break;
+    case AXK_LP_ST_EMPTY:
+        (void)axk_home_lp_overlay(403, 11, 42, 42, 0xFEU);
+        break;
+    default:
+        (void)axk_home_lp_overlay(14, 11, 42, 42, 0xFDU);
+        break;
+    }
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    axk_home_gesture_bubble(s_lp);   /* 生成屏子树/点击层全部可冒泡到 screen 手势状态机 */
+}
+
+static void axk_home_lp_set_state(uint8_t st)
+{
+    if (st > AXK_LP_ST_EMPTY) {
+        return;
+    }
+    s_lp_state = st;
+    axk_home_lp_render();
 }
 
 static void axk_home_lp_create(lv_obj_t *s)
 {
-    lv_obj_t *home_btn;
-    lv_obj_t *ico;
-    lv_obj_t *img;
-    lv_obj_t *tx;
-
-    /* 页容器/垫底同 s_rgb：460×460、圆角 13、深色底；初始在主页左侧 x=-460 */
-    s_lp = axk_home_box(s, -460, 0, 460, 460, 13, AXK_RGB_COL_BG, LV_OPA_COVER,
-                        AXK_RGB_COL_BD, LV_OPA_COVER, 1);
+    /* 页容器：460×460 深色底（视觉由生成屏自己的 lp_screen 提供），初始在主页左侧 x=-460 */
+    s_lp = axk_home_box(s, -460, 0, 460, 460, 0, 0x050607U, LV_OPA_COVER,
+                        0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_lp, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
-    s_lp_cover = axk_home_box(s, -460, 0, 460, 460, 0, AXK_RGB_COL_BG, LV_OPA_COVER,
+    s_lp_cover = axk_home_box(s, -460, 0, 460, 460, 0, 0x050607U, LV_OPA_COVER,
                               0, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(s_lp_cover, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(s_lp_cover, lv_obj_get_index(s_lp));
-
-    /* 标题（HTML .lp-head 左 16 + padding 6、22px Bold → 460 坐标 (21,10) 21px） */
-    (void)axk_home_label(s_lp, "逻辑程序", 0xFFFFFFU, &axk_lp_font_title, 21, 10);
-
-    /* 右上 44px 圆形主页按钮（HTML right 14/top 8 → 460: 42px @ (405,8)） */
-    home_btn = axk_home_box(s_lp, 405, 8, 42, 42, LV_RADIUS_CIRCLE, 0x0D1014U, LV_OPA_COVER,
-                            0x2B313AU, LV_OPA_COVER, 1);
-    lv_obj_add_flag(home_btn, LV_OBJ_FLAG_CLICKABLE);
-    img = axk_home_pic(home_btn, &axk_lp_icon_home, 11, 11);
-    lv_obj_set_style_image_recolor(img, lv_color_hex(0xC9CED6U), 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
-    lv_obj_add_event_cb(home_btn, axk_home_lp_home_cb, LV_EVENT_CLICKED, NULL);
-
-    /* 左边缘 5×46 蓝色短条（可左滑回主页；与氛围灯页同款） */
-    (void)axk_home_box(s_lp, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
-
-    /* LP5 空态（上位机未下发逻辑程序时）：76px 圆 + 流程图标 + 标题 + 两行说明 */
-    ico = axk_home_box(s_lp, 193, 140, 73, 73, LV_RADIUS_CIRCLE, 0x0D1117U, LV_OPA_COVER,
-                       0x232B36U, LV_OPA_COVER, 1);
-    img = axk_home_pic(ico, &axk_lp_icon_flow, 19, 19);
-    lv_obj_set_style_image_recolor(img, lv_color_hex(0x5B6675U), 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
-    tx = axk_home_label(s_lp, "暂无逻辑程序", 0xEEF1F5U, &axk_lp_font_title, 0, 228);
-    lv_obj_set_width(tx, 460);
-    lv_obj_set_style_text_align(tx, LV_TEXT_ALIGN_CENTER, 0);
-    tx = axk_home_label(s_lp, "请在电脑端添加逻辑程序", 0x8A929EU, &axk_lp_font_body, 0, 264);
-    lv_obj_set_width(tx, 460);
-    lv_obj_set_style_text_align(tx, LV_TEXT_ALIGN_CENTER, 0);
-    tx = axk_home_label(s_lp, "添加后将自动同步到这里", 0x8A929EU, &axk_lp_font_body, 0, 284);
-    lv_obj_set_width(tx, 460);
-    lv_obj_set_style_text_align(tx, LV_TEXT_ALIGN_CENTER, 0);
-
     lv_obj_add_flag(s_lp, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(s_lp, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    axk_home_gesture_bubble(s_lp);
+    s_lp_state = AXK_LP_ST_NORMAL_OV;
+    axk_home_lp_render();
 }
 
 static void axk_home_lp_ensure(void)
@@ -5252,6 +5329,7 @@ static void axk_home_lp_release(void)
         lv_obj_delete(s_lp);
         s_lp = NULL;
     }
+    s_lp_screen = NULL;
     s_lp_x = -460;
 }
 
@@ -9355,7 +9433,10 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         uint8_t req = s_dbg_lp_req;
 
         s_dbg_lp_req = 0U;
-        if (req == 1U) {
+        if ((req >= 100U) && (req <= 105U)) {
+            axk_home_lp_ensure();
+            axk_home_lp_set_state((uint8_t)(req - 100U));
+        } else if (req == 1U) {
             axk_home_lp_ensure();
             axk_home_lp_open();
         } else if (req == 2U) {
@@ -9882,8 +9963,16 @@ static int rgb_cmd(int argc, char **argv)
             s_dbg_lp_req = 2U;
         } else if ((argc >= 3) && (strcmp(argv[2], "status") == 0)) {
             s_dbg_lp_req = 3U;
+        } else if ((argc >= 4) && (strcmp(argv[2], "state") == 0)) {
+            int v = atoi(argv[3]);
+
+            if ((v >= 0) && (v <= 5)) {
+                s_dbg_lp_req = (uint8_t)(100 + v);
+            } else {
+                AXK_LOGI("rgb lp state: 0..5");
+            }
         } else {
-            AXK_LOGI("rgb lp: open | close | status");
+            AXK_LOGI("rgb lp: open | close | status | state <0..5>");
         }
     } else {
         AXK_LOGI("rgb: open | close | takeover | restore | status | lp ...");

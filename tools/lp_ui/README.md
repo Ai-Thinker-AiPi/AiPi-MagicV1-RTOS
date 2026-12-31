@@ -1,18 +1,27 @@
-# 逻辑程序页（s_lp）资源生成
+# 逻辑程序页（s_lp）资源与生成屏
 
-设计源：`docs/lp_ui/AiPi逻辑程序_预览.html`（480×480 稿，真机 460×460 ×0.9583）。
+设计源：`docs/lp_ui/AiPi逻辑程序_预览.html`（480×480 稿 ×0.958333 → 真机 460×460，六态 LP1/LP1-B/LP2/LP3/LP4/LP5）。
 
-- `axk_lp_font_title.c`（21px 微软雅黑 Bold：逻辑程序/暂无逻辑程序）
-- `axk_lp_font_body.c`（13px 微软雅黑 Regular：空态说明）
-- `axk_lp_icons.c`（`axk_lp_icon_home` 20×20 / `axk_lp_icon_flow` 34×34，ARGB8888 白色描边，运行时 recolor）
+实现方式：**html-to-lvgl 工具生成 C 屏**（Chromium 实测布局/样式坐标）+ 透明点击层接回状态机。
+
+- 生成源：`docs/lp_ui/wrappers/lp*_460.html`（每态一个 460×460 包装页：原稿 CSS + `transform:scale(0.958333)`；
+  inline SVG 已替换为 `assets/*.png` 彩色位图；`::before` 状态条已注入为真实元素（缺省态为 6×120 虚线 PNG），
+  工具不识别伪元素）。
+- 工具：`/tmp/html-to-lvgl`（https://github.com/RichardMcQuiston01/html-to-lvgl，npm install 后运行），
+  需要 Chromium 可见（本机通过 ~/.fonts 安装 msyh.ttf/msyhbd.ttf 使 fontconfig 解析 Microsoft YaHei）。
 
 ```sh
-# 字体（需自备 msyhbd.ttf / msyh.ttf；从 Windows\Fonts\msyhbd.ttc、msyh.ttc 第 0 面用 fontTools 导出）
-sh tools/lp_ui/gen_fonts.sh /tmp/msyhbd.ttf /tmp/msyh.ttf lv_font_conv
-# 图标（playwright 或 CHROME_PATH）
-node tools/lp_ui/render_lp_assets.mjs /tmp/lp_assets
-python3 tools/lp_ui/gen_icons.py /tmp/lp_assets app/ui/axk_lp_icons.c
+node src/cli.mjs /tmp/lp_html/lp1_460.html /tmp/lp_html/lp1b_460.html /tmp/lp_html/lp2_460.html \
+  /tmp/lp_html/lp3_460.html /tmp/lp_html/lp4_460.html /tmp/lp_html/lp5_460.html \
+  --size 460x460 -o /tmp/lp_conv/all2 --format c --screenshot --debug \
+  --font-map "Microsoft YaHei=/tmp/msyh.ttf" --font-map "Microsoft YaHei:500=/tmp/msyh.ttf" \
+  --font-map "Microsoft YaHei:600=/tmp/msyhbd.ttf" --font-map "Microsoft YaHei:700=/tmp/msyhbd.ttf"
+# 生成 uLP*.c/.h + 10 个子集字库（microsoft_yahei_*.c）+ assets/*.png
+python3 tools/lp_ui/gen_lvgl_images.py <out>/assets app/ui/lp_gen/lp_gen_images.c
 ```
 
-> 渲染 SVG 时必须 `html,body{margin:0;line-height:0} svg{display:block}`，否则 inline SVG 落在文本基线上会下移约 2px 被画布裁切。
-> 页面内部控件（列表/详情/依赖缺失等）的实现计划见 `docs/logic-program-ui-plan.md`；当前只实现页面框架 + 空态（LP5）+ 左右滑动切换。
+生成物在 `app/ui/lp_gen/`（6 个 `ui_lp*_460.c/.h` + 10 个字库 + `lp_gen_images.c`），已加入 `CMakeLists.txt`。
+`app/ui/axk_home_ui.c` 的 `s_lp` 调用 `ui_lpX_460_create(s_lp)` 并按 460 几何坐标叠加透明点击层
+（主页钮 / Hero 卡 / 其他程序行 / 详情返回），驱动六态切换；页面滑动切换（主页右滑进入、页内左滑返回）
+与动画逻辑未变。当前为**预览样张数据**（与 HTML 一致）；真实 `program.catalog` 数据接入按
+`docs/logic-program-ui-plan.md` 的 M1/M2 执行。

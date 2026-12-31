@@ -1,0 +1,174 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0d1015;color:#e8ebf0;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;padding:26px 22px 36px;display:flex;flex-direction:column;align-items:center;gap:18px}
+  .page-head{width:100%;max-width:1520px;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;padding:0 2px}
+  .page-head h1{font-size:17px;font-weight:600;letter-spacing:.2px}
+  .page-head p{font-size:12.5px;color:#7f8793}
+  .screens{display:flex;flex-wrap:wrap;gap:22px;justify-content:center;width:100%;max-width:2060px}
+  figure{display:flex;flex-direction:column;gap:10px;width:480px}
+  figcaption{padding:0 4px}
+  figcaption b{display:block;font-size:13.5px;font-weight:600;color:#e8ebf0;margin-bottom:3px}
+  figcaption span{font-size:12px;color:#7f8793;line-height:1.55}
+
+  /* ============ 画布 ============ */
+  .lp-screen{position:relative;width:480px;height:480px;background:#050607;border-radius:14px;border:1px solid #20252d;color:#fff;overflow:hidden;display:flex;flex-direction:column;padding:10px 14px 12px}
+  .lp-edge{position:absolute;left:0;top:216px;width:5px;height:48px;border-radius:0 3px 3px 0;background:#1f8bff;display:block}
+
+  /* ============ 顶栏（总览：标题 + 主页钮；详情：返回钮 + 程序名） ============ */
+  .lp-top{position:relative;height:44px;flex:none;display:flex;align-items:center;gap:8px}
+  .lp-title{flex:1;min-width:0;padding-left:4px;font-size:21px;font-weight:700;letter-spacing:.3px;line-height:44px;color:#eef1f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-btn{width:44px;height:44px;border-radius:50%;border:1px solid #2b313a;background:#0d1014;color:#c9ced6;display:flex;align-items:center;justify-content:center;flex:none}
+  .lp-btn svg{display:block;width:20px;height:20px}
+
+  /* ============ 主体：纵向流式布局，间距统一 9px ============ */
+  .lp-body{flex:1;min-height:0;margin-top:10px;display:flex;flex-direction:column;gap:9px;overflow-y:auto;scrollbar-width:none}
+  .lp-body::-webkit-scrollbar{display:none}
+
+  /* ============ 层级一：当前程序 Hero 卡（运行中 / 异常 / 无法启动） ============ */
+  .lp-hero{position:relative;flex:none;border-radius:20px;background:#0b0f14;border:1px solid #1b222c;padding:13px 15px 13px 18px;overflow:hidden}
+  .lp-hero::before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;background:#3a414c}
+  .lp-hero.run{border-color:rgba(52,199,89,.34)}
+  .lp-hero.run::before{background:#34c759}
+  .lp-hero.err{border-color:rgba(255,176,32,.46)}
+  .lp-hero.err::before{background:#ffb020}
+  .lp-hero.miss{border-style:dashed;border-color:rgba(255,176,32,.38);background:#090c10}
+  .lp-hero.miss::before{background:repeating-linear-gradient(180deg,#ffb020 0 6px,transparent 6px 12px);opacity:.6}
+  .lp-hrow{display:flex;align-items:center;gap:13px}
+  .lp-dico{width:52px;height:52px;border-radius:16px;display:flex;align-items:center;justify-content:center;flex:none;background:rgba(31,139,255,.14);border:1px solid rgba(31,139,255,.36);color:#4aa3ff}
+  .lp-dico svg{width:28px;height:28px;display:block}
+  .lp-dico.run{background:rgba(52,199,89,.13);border-color:rgba(52,199,89,.4);color:#4cd964}
+  .lp-dico.err{background:rgba(255,176,32,.12);border-color:rgba(255,176,32,.45);color:#ffb020}
+  .lp-dico.miss{background:#11161d;border-color:rgba(255,176,32,.36);color:#ffb020}
+  .lp-hinfo{flex:1;min-width:0}
+  .lp-hname{font-size:24px;font-weight:700;line-height:30px;letter-spacing:.3px;color:#eef1f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-hsub{margin-top:5px;display:flex;align-items:center;gap:8px;min-width:0}
+  .lp-htime{font-size:13px;font-weight:500;line-height:18px;color:#8a929e;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-chev{width:20px;height:20px;flex:none;color:#4d5560;display:flex;align-items:center;justify-content:center}
+  .lp-chev svg{display:block;width:16px;height:16px}
+
+  /* 状态胶囊：全稿唯一的状态色承载位 */
+  .lp-st{height:26px;padding:0 10px;border-radius:999px;font-size:12.5px;font-weight:600;letter-spacing:.2px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex:none}
+  .lp-st i{width:6px;height:6px;border-radius:50%;background:currentColor;display:block}
+  .lp-st.run{background:rgba(52,199,89,.13);border:1px solid rgba(52,199,89,.4);color:#4cd964}
+  .lp-st.err{background:rgba(255,176,32,.13);border:1px solid rgba(255,176,32,.45);color:#ffb020}
+  .lp-st.stop{background:rgba(142,142,147,.1);border:1px solid rgba(142,142,147,.28);color:#9aa0ab}
+  .lp-st.miss{background:rgba(255,176,32,.07);border:1px dashed rgba(255,176,32,.55);color:#ffb020}
+
+  /* 当前动作 chips（仅 Hero / 详情使用） */
+  .lp-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:11px}
+  .lp-chip{height:30px;padding:0 11px;flex:none;border-radius:10px;background:#10151c;border:1px solid #1e2630;color:#c3cad5;font-size:13.5px;font-weight:500;letter-spacing:.2px;display:flex;align-items:center;gap:7px;white-space:nowrap}
+  .lp-chip i{width:8px;height:8px;border-radius:50%;background:#4aa3ff;display:block;flex:none}
+  .lp-chip.warn{border-color:rgba(255,176,32,.42);color:#ffb020}
+  .lp-chip.warn i{background:#ffb020}
+  .lp-chip.off{color:#7d8590}
+  .lp-chip.off i{background:#3a414c}
+
+  .lp-reason{margin-top:10px;display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600;line-height:19px;color:#ffb020;letter-spacing:.2px}
+  .lp-reason svg{width:17px;height:17px;flex:none;display:block}
+
+  /* ============ 层级二：其他程序紧凑行 ============ */
+  .lp-sect{flex:none;height:18px;padding:0 4px;display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:600;color:#6f7782;letter-spacing:1.2px}
+  .lp-list{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;overflow-y:auto;scrollbar-width:none}
+  .lp-list::-webkit-scrollbar{display:none}
+  .lp-item{position:relative;flex:none;display:flex;align-items:center;gap:12px;min-height:68px;border-radius:16px;background:#090c10;border:1px solid #161c24;padding:9px 14px 9px 17px;overflow:hidden}
+  .lp-item::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:#3a414c}
+  .lp-item.miss{border-style:dashed;border-color:rgba(255,176,32,.3)}
+  .lp-item.miss::before{background:#ffb020;opacity:.5}
+  .lp-ico{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:none;background:#11161d;border:1px solid #222a34;color:#7d8590}
+  .lp-ico svg{width:22px;height:22px;display:block}
+  .lp-ico.miss{color:#ffb020;border-color:rgba(255,176,32,.32)}
+  .lp-it{flex:1;min-width:0}
+  .lp-it-t{font-size:18px;font-weight:600;line-height:24px;letter-spacing:.2px;color:#aab2bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-it-r{margin-top:2px;font-size:12.5px;font-weight:500;line-height:17px;letter-spacing:.2px;color:#ffb020;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-item .lp-st{height:24px;padding:0 9px;font-size:12px}
+
+  /* ============ 详情页卡片（三档底色区分层级） ============ */
+  .lp-card{flex:none;border-radius:18px;background:#090c10;border:1px solid #161c24;padding:11px 14px 8px}
+  .lp-card.act{background:#0b0f14;border-color:#1b222c;flex:1;min-height:0;display:flex;flex-direction:column}
+  .lp-card.act .lp-row{flex:1;height:auto;min-height:44px;max-height:60px}
+  .lp-card.low{background:transparent;border-color:#131920}
+  .lp-card.ghost{opacity:.62}
+  .lp-card h4{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;font-weight:600;color:#7c8591;letter-spacing:1.2px;line-height:17px;margin-bottom:5px}
+  .lp-card h4 em{font-style:normal;font-weight:600;letter-spacing:.2px;color:#4cd964}
+  .lp-card h4 em.warn{color:#ffb020}
+  .lp-row{display:flex;align-items:center;gap:10px;height:44px;border-bottom:1px solid rgba(255,255,255,.05);font-size:16px;font-weight:600;color:#e6eaf0;letter-spacing:.2px}
+  .lp-row:last-child{border-bottom:none}
+  .lp-row .dot{width:10px;height:10px;border-radius:50%;display:block;flex:none}
+  .lp-row .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-row .vv{flex:none;font-size:14px;font-weight:500;color:#c3cad5;white-space:nowrap}
+  .lp-row .vv.ok{color:#4cd964}
+  .lp-row .vv.no{color:#ffb020}
+  .lp-row.bad,.lp-row.bad .vv{color:#ffb020}
+  .lp-row.off{color:#8a929e}
+  .lp-row.off .vv{color:#7d8590}
+  .lp-tag{height:22px;padding:0 7px;border-radius:6px;font-size:11.5px;font-weight:600;letter-spacing:.3px;display:inline-flex;align-items:center;justify-content:center;flex:none}
+  .lp-tag.det{background:rgba(138,146,158,.14);border:1px solid rgba(138,146,158,.35);color:#a9b1bc}
+  .lp-tag.act{background:rgba(31,139,255,.12);border:1px solid rgba(31,139,255,.34);color:#6cb1ff}
+
+  .lp-note{flex:none;margin-top:8px;text-align:center;font-size:12px;font-weight:500;line-height:16px;color:#616975;letter-spacing:.2px}
+
+  /* ============ 空态 ============ */
+  .lp-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 30px;text-align:center}
+  .lp-eico{width:72px;height:72px;border-radius:50%;background:#0c1016;border:1px solid #222a35;color:#566070;display:flex;align-items:center;justify-content:center}
+  .lp-eico svg{width:34px;height:34px;display:block}
+  .lp-empty h3{margin-top:16px;font-size:21px;font-weight:700;line-height:28px;letter-spacing:.3px;color:#eef1f5}
+  .lp-empty p{margin-top:8px;font-size:14px;font-weight:500;line-height:22px;letter-spacing:.2px;color:#8a929e}
+
+  .foot{font-size:11.5px;color:#5f6772;text-align:center;line-height:1.6}
+
+html,body{margin:0;padding:0;background:#050607}
+#wrap{position:relative;width:460px;height:460px;overflow:hidden}
+</style></head><body><div id="wrap"><div style="width:480px;height:480px;transform:scale(0.9583333333);transform-origin:0 0"><div class="lp-screen">
+      <div class="lp-top">
+        <span class="lp-btn"><img src="assets/lp_btn_back.png" style="width:20px;height:20px;display:block"></span>
+        <div class="lp-title">观影模式</div>
+      </div>
+
+      <div class="lp-body">
+        <div class="lp-hero miss"><img src="assets/lp_hero_bar_miss.png" style="position:absolute;left:0;top:0;width:6px;height:100%;display:block">
+          <div class="lp-hrow">
+            <span class="lp-dico miss"><img src="assets/lp_dico_play_amber.png" style="width:28px;height:28px;display:block"></span>
+            <div class="lp-hinfo">
+              <div class="lp-hsub" style="margin-top:0"><span class="lp-st miss"><i></i>无法启动</span></div>
+              <div class="lp-htime" style="margin-top:6px">缺少 1 个插件 · 接入后自动重新检测</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lp-card act">
+          <h4><span>所需插件</span><em class="warn">2 / 3 已接入</em></h4>
+          <div class="lp-row">
+            <span class="lp-tag det">检测</span>
+            <span class="nm">环境光传感器</span>
+            <span class="vv no">未接入</span>
+          </div>
+          <div class="lp-row">
+            <span class="lp-tag act">执行</span>
+            <span class="nm">氛围灯</span>
+            <span class="vv ok">已接入</span>
+          </div>
+          <div class="lp-row">
+            <span class="lp-tag act">执行</span>
+            <span class="nm">CH3 照明灯</span>
+            <span class="vv ok">已接入</span>
+          </div>
+        </div>
+
+        <div class="lp-card low ghost">
+          <h4><span>配置动作（启动后生效）</span></h4>
+          <div class="lp-row">
+            <span class="dot" style="background:#1AB2FF"></span>
+            <span class="nm">氛围灯</span>
+            <span class="vv">冰蓝 · 亮度 35%</span>
+          </div>
+          <div class="lp-row">
+            <span class="dot" style="background:#3a414c"></span>
+            <span class="nm">照明灯</span>
+            <span class="vv">已关闭</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="lp-note">接入缺失插件后自动重新检测 · 通过即可启动</div>
+      <span class="lp-edge"></span>
+    </div></div></div></body></html>

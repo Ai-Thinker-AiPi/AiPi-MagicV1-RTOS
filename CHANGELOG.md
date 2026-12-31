@@ -1,5 +1,15 @@
 # 变更记录
 
+## 未发布 — 逻辑程序页按新版预览稿重新设计（html-to-lvgl 生成屏，2026-12-31）
+
+- **新版设计**（`docs/lp_ui/AiPi逻辑程序_预览.html` 2026-12-31 17:49 更新：当前程序 Hero + 其他程序紧凑列表，六态 LP1/LP1-B/LP2/LP3/LP4/LP5）：用 html-to-lvgl（Chromium 实测 460×460 几何/样式 → LVGL C）生成六屏，替换上一版手写框架+空态。
+  - 生成物 `app/ui/lp_gen/`：`ui_lp1_460.c`（总览·运行中）、`ui_lp1b_460.c`（总览·异常）、`ui_lp2_460.c`（详情·运行中）、`ui_lp3_460.c`（详情·异常）、`ui_lp4_460.c`（详情·依赖缺失）、`ui_lp5_460.c`（空态），以及 10 个微软雅黑子集字库（500/600/700 × 12/13/14/16/18/21/24）与 `lp_gen_images.c`（13 个彩色 SVG->PNG 图标/虚线状态条，ARGB8888 PSRAM）。`CMakeLists.txt` 已登记；旧手写 `axk_lp_font_*`/`axk_lp_icons.c` 删除。
+  - 图标：按稿内联 SVG 用 Chrome 透明底渲染成各状态实际颜色的 PNG（home/back/dico 24/27px 绿/琥珀、chev、ico 21px 灰/琥珀、警告三角、空态流程图标、缺省态虚线 Hero 条）；渲染时 `html,body{line-height:0} svg{display:block}` 防基线漂移裁切。状态条 `::before` 工具不识别 → 包装页里注入真实元素/图片。
+  - 交互：`s_lp` 用透明点击层（460 坐标取自生成器 JSON）驱动状态切换——LP1：主页钮(403,11,42,42)回主页、Hero(14,62,431,125)→LP2、观影行(14,221)→LP4、离家行(14,294)→LP3；LP1-B：Hero(14,62,431,152)→LP3、观影行(14,249)→LP4、回家行(14,322)→LP2；详情返回(14,11,42,42)→LP1；LP5 主页钮回主页。当前显示**预览样张数据**（与 HTML 一致），真实 catalog/运行状态接线按 `docs/logic-program-ui-plan.md` M1/M2 执行。
+  - 导航/动画不变：主页右滑进入、页内左滑回主页（同一套阈值/跟手/350ms ease-in-out/60ms 延迟释放）；页面容器改为透明，视觉由生成屏自带 lp_screen 提供。
+  - 调试：`AXK_UI_RGB_DEBUG_SHELL=1` 临时构建可 `rgb lp state 0..5` 切六态（发布保持 0）。实机调试版验证：六态依次渲染无崩溃/无 Fault、`lp open/close` 动画与延迟释放正常、`status` 正常；固件镜像 2,942,672B（bank 上限 3,080,192B，余 137,520B）。
+  - 设计源/包装页存档：`docs/lp_ui/AiPi逻辑程序_预览.html`、`docs/lp_ui/wrappers/lp*_460.html` + `assets/*.png`；工具用法见 `tools/lp_ui/README.md`。
+
 ## 未发布 — 逻辑程序页框架与滑动切换（2026-12-31）
 
 - **新增逻辑程序页 `s_lp`**（`app/ui/axk_home_ui.c`）：位于主页左侧的只读页面。主页**右滑**进入（≥24px 且方向占优，页从 x=-460 跟手滑入），页内**左滑**回主页或点右上 42px 主页圆钮；右滑不切页。动画复用同一套：`axk_gest_anim_ms()` + `lv_anim_path_ease_in_out`、松手 350ms 左右、60ms 延迟释放、`s_lp_cover` 垫底避免重画主页；用 `s_lp_x` 状态跟踪 x（不用新建对象同帧未刷新的 `lv_obj_get_x`）。
