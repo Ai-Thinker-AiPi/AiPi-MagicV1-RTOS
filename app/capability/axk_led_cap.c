@@ -16,6 +16,25 @@ static uint8_t s_axk_led_g = 33U;   /* 与 boot 默认暗绿一致 */
 static uint8_t s_axk_led_b = 0U;
 /** @brief 当前上电态（1=开） */
 static uint8_t s_axk_led_on = 1U;
+/** @brief 手动接管标志：1 = 氛围灯页已接管，规则侧 led.power/led.fill 写入被忽略 */
+static uint8_t s_axk_led_hold = 0U;
+/** @brief 规则侧最近一次生效的灯环状态快照：bit24=on, bit23..16=r, bit15..8=g, bit7..0=b */
+static volatile uint32_t s_axk_led_snap = ((uint32_t)1U << 24) | ((uint32_t)33U << 8);
+/** @brief 快照序号：规则侧写入真正生效时 +1（UI 用它触发同步显示） */
+static volatile uint32_t s_axk_led_seq = 0U;
+
+/**
+ * @brief 发布规则侧灯环状态快照（先更新快照再自增序号）
+ *
+ * @return void
+ */
+static void axk_led_cap_publish(void)
+{
+    s_axk_led_snap = (((s_axk_led_on != 0U) ? 1U : 0U) << 24) |
+                     ((uint32_t)s_axk_led_r << 16) | ((uint32_t)s_axk_led_g << 8) |
+                     (uint32_t)s_axk_led_b;
+    s_axk_led_seq++;
+}
 
 /**
  * @brief 5 位分量扩成 8 位（v5 → v8：高位复制到低位）
@@ -37,6 +56,13 @@ static uint8_t axk_led_cap_expand5(uint8_t v)
  */
 static int32_t axk_led_cap_power(int16_t in, int16_t *out)
 {
+    if (s_axk_led_hold != 0U) {
+        AXK_LOGD("[ledcap] power %d ignored (manual hold)", (int)in);
+        if (out != NULL) {
+            *out = (int16_t)s_axk_led_on;
+        }
+        return AXK_OK;
+    }
     if (in == 0) {
         axk_ws2812_power(false);
         s_axk_led_on = 0U;
@@ -48,6 +74,7 @@ static int32_t axk_led_cap_power(int16_t in, int16_t *out)
     if (out != NULL) {
         *out = (int16_t)s_axk_led_on;
     }
+    axk_led_cap_publish();
     AXK_LOGI("[ledcap] power=%u", (unsigned)s_axk_led_on);
     return AXK_OK;
 }
@@ -66,6 +93,13 @@ static int32_t axk_led_cap_fill(int16_t in, int16_t *out)
     uint8_t g = (uint8_t)((((c >> 5) & 0x3FU) << 2) | (((c >> 5) & 0x3FU) >> 4));
     uint8_t b = axk_led_cap_expand5((uint8_t)(c & 0x1FU));
 
+    if (s_axk_led_hold != 0U) {
+        AXK_LOGD("[ledcap] fill #%04X ignored (manual hold)", (unsigned)c);
+        if (out != NULL) {
+            *out = 0;
+        }
+        return AXK_OK;
+    }
     s_axk_led_r = r;
     s_axk_led_g = g;
     s_axk_led_b = b;
@@ -76,9 +110,69 @@ static int32_t axk_led_cap_fill(int16_t in, int16_t *out)
         AXK_LOGW("[ledcap] fill #%04X failed (ws2812 not ready)", (unsigned)c);
         return AXK_ERROR;
     }
+    axk_led_cap_publish();
     AXK_LOGI("[ledcap] fill #%04X -> %u,%u,%u", (unsigned)c, (unsigned)r, (unsigned)g,
              (unsigned)b);
     return AXK_OK;
+}
+
+/**
+ * @brief 手动接管灯环控制（氛围灯页 R3 → R4）
+ *
+ * @param[in] on 1 = 接管（规则侧 led.* 写入被忽略并返回 AXK_OK）；0 = 恢复自动
+ * @return void
+ */
+void axk_led_cap_manual_takeover(uint8_t on)
+{
+    s_axk_led_hold = (on != 0U) ? 1U : 0U;
+}
+
+/**
+ * @brief 当前是否处于手动接管灯环状态
+ *
+ * @return uint8_t 1 = 已接管；0 = 未接管
+ */
+uint8_t axk_led_cap_manual_taken(void)
+{
+    return s_axk_led_hold;
+}
+
+/**
+ * @brief 规则侧灯环状态快照序号
+ *
+ * @return uint32_t 每生效一次规则侧 led.power/led.fill 自增 1
+ */
+uint32_t axk_led_cap_state_seq(void)
+{
+    return s_axk_led_seq;
+}
+
+/**
+ * @brief 读取规则侧最近一次生效的灯环状态快照
+ *
+ * @param[out] r  红（0..255），可为空
+ * @param[out] g  绿（0..255），可为空
+ * @param[out] b  蓝（0..255），可为空
+ * @param[out] on 上电态 0/1，可为空
+ * @return uint32_t 当前快照序号
+ */
+uint32_t axk_led_cap_get_state(uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *on)
+{
+    uint32_t snap = s_axk_led_snap;
+
+    if (r != NULL) {
+        *r = (uint8_t)((snap >> 16) & 0xFFU);
+    }
+    if (g != NULL) {
+        *g = (uint8_t)((snap >> 8) & 0xFFU);
+    }
+    if (b != NULL) {
+        *b = (uint8_t)(snap & 0xFFU);
+    }
+    if (on != NULL) {
+        *on = (uint8_t)((snap >> 24) & 0x01U);
+    }
+    return s_axk_led_seq;
 }
 
 /**

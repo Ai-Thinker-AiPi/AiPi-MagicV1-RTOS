@@ -54,6 +54,8 @@ python3 tools/rgb_ui/gen_rgb_icons.py /tmp/rgb2_assets app/ui/axk_rgb_icons.c
 - 预设 #4/#6 的 `--c` 就是色点本身的 RGB（#A17EE7 / #43DB9E，V<100%），此时
   `--c` **不**等于 HSV(H,S,V=1)；只要再拖一下圆盘就走 HSV(H,S,1)（会变亮一点）。
   这是「只切 H/S 不改亮度」+「点谁就是谁」两条口径的折中，属设计歧义。
+- R3/R4 逻辑程序提示条字库 `axk_rgb_font_auto14.c` / `axk_rgb_font_auto11.c` 也由 `gen_fonts.sh` 生成
+  （需要 msyh.ttf 常规体；第 4 个参数可指定路径，缺省取 msyhbd.ttf 同目录）。
 - `gen_fonts.sh` 重新生成后会自动补回 `res:` 溯源注释；lv_font_conv 的 Opts 行会记录你传入的
   字体绝对路径（如 /tmp/msyhbd.ttf），与仓库文件里那行一致即可。
 - 最高/最低亮度（100% / 0~1%）时滑块和光晕会越出 vstage：vstage 置了 OVERFLOW_VISIBLE + 注册了

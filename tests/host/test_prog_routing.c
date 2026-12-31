@@ -17,6 +17,16 @@
 static int s_failures;
 static int s_checks;
 
+/* ---------- 氛围灯页 R3/R4 用：灯环手动接管桩（runtime 重载成功/失败时会清标志） ---------- */
+static int s_takeover_calls;
+static uint8_t s_takeover_state = 1U;
+
+void axk_led_cap_manual_takeover(uint8_t on)
+{
+    s_takeover_calls++;
+    s_takeover_state = (on != 0U) ? 1U : 0U;
+}
+
 #define CHECK(cond, msg)                                                           \
     do {                                                                           \
         s_checks++;                                                                \
@@ -558,6 +568,34 @@ int main(void)
               s_trig_channel == AXK_CAP_CH_POWER && s_trig_pid == 1U && s_trig_cid == 2U,
           "Power event maps source 0 -> channel 7 (AXK_CAP_CH_POWER)");
     reset_world();
+
+    /* 11. 灯环占用检测（氛围灯页 R3/R4）：只认本地 plugin 0 + cap 20/21 */
+    {
+        axk_prog_t lp;
+
+        (void)memset(&lp, 0, sizeof(lp));
+        CHECK(axk_pr_prog_uses_led(NULL) == 0U, "null program does not use LED");
+        CHECK(axk_pr_prog_uses_led(&lp) == 0U, "program without capabilities does not use LED");
+        lp.cap_cnt = 1U;
+        lp.cap_ref[0].plugin_id = 0U;
+        lp.cap_ref[0].cap_id = 30U;
+        CHECK(axk_pr_prog_uses_led(&lp) == 0U, "sys.rtc (0,30) does not count as LED use");
+        lp.cap_ref[0].cap_id = (uint8_t)AXK_LED_CAP_ID_FILL;
+        CHECK(axk_pr_prog_uses_led(&lp) == 1U, "led.fill (0,21) counts as LED use");
+        lp.cap_ref[0].cap_id = (uint8_t)AXK_LED_CAP_ID_POWER;
+        CHECK(axk_pr_prog_uses_led(&lp) == 1U, "led.power (0,20) counts as LED use");
+        lp.cap_ref[0].plugin_id = 1U;
+        lp.cap_ref[0].cap_id = (uint8_t)AXK_LED_CAP_ID_FILL;
+        CHECK(axk_pr_prog_uses_led(&lp) == 0U, "remote plugin (1,21) does not count as local LED");
+        s_axk_pr_running = 0U;
+        s_axk_pr_led_use = 1U;
+        CHECK(axk_prog_runtime_led_in_use() == 0U, "not running -> LED use reported 0");
+        s_axk_pr_running = 1U;
+        CHECK(axk_prog_runtime_led_in_use() == 1U, "running + cached led use -> 1");
+        s_axk_pr_led_use = 0U;
+        CHECK(axk_prog_runtime_led_in_use() == 0U, "running but program does not use LED -> 0");
+        s_axk_pr_running = 0U;
+    }
 
     printf("\n%s (%d checks, %d failures)\n", (s_failures == 0) ? "ALL PASS" : "FAILURES",
            s_checks, s_failures);

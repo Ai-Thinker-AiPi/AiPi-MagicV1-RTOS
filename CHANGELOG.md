@@ -1,5 +1,14 @@
 # 变更记录
 
+## 未发布 — 氛围灯页逻辑程序占用提示（R3/R4）（2026-12-31）
+
+- **R3/R4 状态机**（`app/ui/axk_home_ui.c`）：新增 200ms 刷新（仅氛围灯页打开期间）：逻辑程序运行且其 `cap_ref` 引用 `led.fill/led.power`（plugin 0, cap 20/21）时进入 **R3 锁定态**——圆盘/亮度卡/文字/电源开关整体降透明至约 42% 并禁用触摸，底部 420×73 快捷色托盘替换为琥珀提示条「逻辑程序正在控制 / 灯环颜色与亮度由逻辑程序调节，手动操作已禁用」+「接管」按钮；点「接管」进入 **R4 已接管态**——提示条转蓝（「已接管手动控制 / 逻辑程序已暂停灯环控制，本次修改优先」+「恢复自动」），控件恢复可用。R3 下界面按规则侧最新灯色/开关快照同步显示（色票/亮度数值/圆盘滑块/开关）；R4 下保持手动值；「恢复自动」后等规则下一次写灯再取回显示。逻辑程序停止/换成不引用灯环的程序或重载新程序时自动退出接管/恢复托盘。页面未打开或无逻辑程序引用灯环时行为与原先完全一致。
+- **逻辑程序灯环占用检测**（`app/host_ctrl/axk_prog_runtime.c/.h`）：新增 `axk_prog_runtime_led_in_use()`——仅当程序运行且解码后的 `cap_ref[]` 含本地 `(0,20) led.power` / `(0,21) led.fill` 返回 1（启动/重载时缓存，未改动调度/VM 执行路径）；重载成功/失败（旧程序停）时清除灯环手动接管。
+- **灯环手动接管**（`app/capability/axk_led_cap.c/.h`）：新增 `axk_led_cap_manual_takeover(on)` / `axk_led_cap_manual_taken()`；接管期间规则侧 `led.fill/led.power` 直接忽略并返回 `AXK_OK`（只让出灯环输出，规则其它动作照常执行）。新增 `axk_led_cap_get_state()`/`axk_led_cap_state_seq()`：每次规则侧灯环写入真正生效后发布 RGB/上电态快照并自增序号，供 R3 界面同步显示（只读，无锁）。
+- **字库/资源**：新增 `app/ui/axk_rgb_font_auto14.c`、`axk_rgb_font_auto11.c`（微软雅黑 Bold 14 / Regular 11，符号集见 `tools/rgb_ui/gen_fonts.sh`；脚本同步补充生成命令与 README 说明），`CMakeLists.txt` 登记。R3/R4 图标复用现有 `axk_set_icon_warnsm` / `axk_set_icon_check14`。
+- **调试命令**：`AXK_UI_RGB_DEBUG_SHELL`（默认 0，发布固件不编入）可编 `rgb open|close|takeover|restore|status` 供研发验证。
+- **验证**：`make test-host` 422 checks 全过（`test_prog_routing` 新增 9 项灯环占用判定用例）；`make CHIP=bl618dg BOARD=board/magicv1` → `Built target combine`；UART OTA 刷入（PASS）；实机（研发调试命令，规则程序 `led.fill #07E0` 周期 1s）：打开 RGB 页 → `mode=1 (LOCK)` 且界面亮度同步 `13%→100%`；锁定 10s 内规则继续写灯 10 次；`takeover` → `mode=2 (TAKEN)`，随后 6s 内规则写灯 0 次（被忽略）；`restore` → `mode=1 (LOCK)`，规则写灯恢复（3s 内 3 次）。R3/R4 底部提示条/字体渲染未做实拍屏检（需目视确认）。
+
 ## 未发布 — issue #8 产品侧 P2：升级 AiPi-OS v0.0.44 / AXK-RUN v4 接线（2026-12-28）
 
 - **WS2812 控制串行化**（`bsp/led/axk_ws2812.c`）：`axk_ws2812_fill()`/`axk_ws2812_power()` 加 FreeRTOS mutex（`axk_ws2812_init` 创建，创建失败仅告警不阻塞），串行化 UI rgbled 任务（prio 31）、规则 prog 任务（prio 3，led.fill/led.power 本地能力）、背光/CLI 对共享 `s_ws_buf`/DMA/`WS2812_EN` 的访问，避免 v4 事件触发规则与 UI 调色盘并发时混色帧/DMA 冲突。接口、调用方优先级、WO 时序均未变（无并发时零额外延迟；互斥锁带优先级继承避免反转）。验证：固件构建通过、host 413 checks、UART OTA bank=0、HIL wait/toggle/offline/rtc 全过且 faults=0。

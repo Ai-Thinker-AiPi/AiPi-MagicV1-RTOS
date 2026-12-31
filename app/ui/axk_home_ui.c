@@ -50,6 +50,8 @@
 #include "axk_ch_ddcp.h"
 #include "aipi_os_usb_cdc.h"
 #include "axk_ws2812.h"
+#include "axk_led_cap.h"
+#include "axk_prog_runtime.h"
 #include "axk_app_service.h"
 #include "axk_boot_meta.h"
 
@@ -93,6 +95,11 @@ extern const lv_image_dsc_t axk_rgb_disc;
 extern const lv_image_dsc_t axk_rgb_cardglow;
 extern const lv_image_dsc_t axk_rgb_icon_sun;
 extern const lv_image_dsc_t axk_rgb_icon_moon;
+/* 逻辑程序占用灯环提示条（R3/R4）：14px Bold 标题/按钮 + 11px Regular 副文 */
+extern const lv_font_t axk_rgb_font_auto14;
+extern const lv_font_t axk_rgb_font_auto11;
+extern const lv_image_dsc_t axk_set_icon_warnsm;
+extern const lv_image_dsc_t axk_set_icon_check14;
 
 static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n);
 
@@ -2736,6 +2743,28 @@ static lv_obj_t *s_rgb_tglow[3];   /* 亮度滑块外发光（3 层近似） */
 static lv_obj_t *s_rgb_dot_ring_w[AXK_RGB_NUM_DOTS];
 static lv_obj_t *s_rgb_dot_ring_d[AXK_RGB_NUM_DOTS];
 static lv_obj_t *s_rgb_dot[AXK_RGB_NUM_DOTS];
+/* ---- 逻辑程序占用灯环：R3 锁定态 / R4 已接管态（设计稿 R3/R4） ---- */
+#define AXK_RGB_PROG_NONE   0U   /* 无冲突：控件可用 + 快捷色托盘 */
+#define AXK_RGB_PROG_LOCK   1U   /* R3：逻辑程序正在控制灯环 → 控件禁用 + 提示条 + 「接管」 */
+#define AXK_RGB_PROG_TAKEN  2U   /* R4：已接管手动控制 → 控件恢复 + 「恢复自动」 */
+static lv_obj_t *s_rgb_vlabel;              /* 「亮度」小标（R3 降透明用） */
+static lv_obj_t *s_rgb_auto;                /* 420×73 逻辑程序提示条（R3/R4 替换快捷色托盘） */
+static lv_obj_t *s_rgb_auto_ico;
+static lv_obj_t *s_rgb_auto_ico_img;
+static lv_obj_t *s_rgb_auto_title;
+static lv_obj_t *s_rgb_auto_sub;
+static lv_obj_t *s_rgb_auto_btn;
+static lv_obj_t *s_rgb_auto_btn_txt;
+static lv_timer_t *s_rgb_prog_timer;        /* 200ms：逻辑程序占用状态 + 规则灯色同步（仅页打开期间） */
+static uint8_t s_rgb_prog_mode = AXK_RGB_PROG_NONE;
+static uint32_t s_rgb_prog_sync_seq = 0xFFFFFFFFU;
+static uint8_t s_rgb_prog_syncing;          /* 1 = 正在把规则灯色同步进 UI（不触发关闭快照重拍） */
+#ifndef AXK_UI_RGB_DEBUG_SHELL
+#define AXK_UI_RGB_DEBUG_SHELL 0   /* 1=编入 rgb open|close|takeover|restore|status 调试命令（研发/产测验证用，发布固件保持 0） */
+#endif
+#if AXK_UI_RGB_DEBUG_SHELL
+static volatile uint8_t s_dbg_rgb_req;      /* 1=open 2=close 3=takeover 4=restore 5=status（1s 刷新 timer 在 LVGL 上下文消费） */
+#endif
 
 static void axk_home_rgb_update_ui(void);
 static void axk_home_rgb_apply_now(void);
@@ -2748,6 +2777,10 @@ static void axk_home_cc_release(void);
 static void axk_home_gesture_bubble(lv_obj_t *o);
 static void axk_home_rgb_x_exec(void *var, int32_t v);
 static uint8_t axk_home_rgb_point_blocked(lv_point_t p);
+static void axk_home_rgb_prog_refresh(void);
+static void axk_home_rgb_prog_apply_mode(uint8_t mode);
+static void axk_home_rgb_sync_from_led_cap(uint8_t r, uint8_t g, uint8_t b, uint8_t on);
+static void axk_home_rgb_auto_btn_cb(lv_event_t *e);
 static void axk_home_cc_tile_long_cb(lv_event_t *e);
 
 static void axk_home_cc_refresh(void);
@@ -3305,6 +3338,52 @@ static uint32_t axk_home_rgb_hsv_color(uint16_t h, uint8_t s)
     return (r << 16) | (g << 8) | b;
 }
 
+/**
+ * @brief RGB888 → HSV（V=1 归一色的 H/S）：用于把规则侧灯色同步回界面显示
+ *
+ * @param[in]  c 归一化后的 RGB888（最大通道=255）
+ * @param[out] h 色相 0..359；灰阶时保留当前色相
+ * @param[out] s 饱和度 0..100；灰阶=0
+ * @return void
+ */
+static void axk_home_rgb_rgb_to_hs(uint32_t c, uint16_t *h, uint8_t *s)
+{
+    int32_t r = (int32_t)((c >> 16) & 0xFFU);
+    int32_t g = (int32_t)((c >> 8) & 0xFFU);
+    int32_t b = (int32_t)(c & 0xFFU);
+    int32_t mx = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+    int32_t mn = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
+    int32_t d = mx - mn;
+    int32_t hh = 0;
+
+    if (d == 0) {
+        *h = s_rgb_hue;
+        *s = 0U;
+        return;
+    }
+    if (mx == r) {
+        hh = ((g - b) * 60) / d;
+        if (hh < 0) {
+            hh += 360;
+        }
+    } else if (mx == g) {
+        hh = (((b - r) * 60) / d) + 120;
+    } else {
+        hh = (((r - g) * 60) / d) + 240;
+    }
+    if (hh >= 360) {
+        hh -= 360;
+    }
+    if (hh < 0) {
+        hh += 360;
+    }
+    *h = (uint16_t)hh;
+    *s = (uint8_t)(((d * 100) + (mx / 2)) / mx);
+    if (*s > 100U) {
+        *s = 100U;
+    }
+}
+
 /** @brief 设计稿 --cl（浅色）：当前色向白混合 45% */
 static uint32_t axk_home_rgb_lighten(uint32_t c)
 {
@@ -3442,9 +3521,264 @@ static void axk_home_rgb_ticks_refresh(uint8_t ch_color)
  *         （20 刻度、7 层光晕、填充、滑块…）的失效区都被它包含而被合并，
  *         卡外只剩 chip / knob / 预设环等少量区域。
  */
+/**
+ * @brief 把规则侧（axk_led_cap）当前生效的灯色/开关同步进 UI 状态（R3 锁定态显示程序设定）
+ *
+ * @param[in] r  规则侧红 0..255
+ * @param[in] g  规则侧绿 0..255
+ * @param[in] b  规则侧蓝 0..255
+ * @param[in] on 规则侧上电态 0/1
+ * @return void
+ * @note 只改显示状态并刷新界面，不写 LED（R3 下灯环由逻辑程序控制）。
+ */
+static void axk_home_rgb_sync_from_led_cap(uint8_t r, uint8_t g, uint8_t b, uint8_t on)
+{
+    uint32_t mx = (r > g) ? ((r > b) ? (uint32_t)r : (uint32_t)b) : ((g > b) ? (uint32_t)g : (uint32_t)b);
+    uint16_t h = s_rgb_hue;
+    uint8_t s = s_rgb_sat;
+    uint8_t bright;
+
+    if (mx == 0U) {
+        bright = 0U;
+    } else {
+        uint32_t nr = ((uint32_t)r * 255U) / mx;
+        uint32_t ng = ((uint32_t)g * 255U) / mx;
+        uint32_t nb = ((uint32_t)b * 255U) / mx;
+
+        bright = (uint8_t)((mx * 100U + 127U) / 255U);
+        axk_home_rgb_rgb_to_hs((nr << 16) | (ng << 8) | nb, &h, &s);
+        s_rgb_color = axk_home_rgb_hsv_color(h, s);
+    }
+    s_rgb_hue = h;
+    s_rgb_sat = s;
+    s_rgb_bright = bright;
+    s_cc_led_on = (on != 0U) ? 1U : 0U;
+    s_rgb_prog_syncing = 1U;
+    axk_home_rgb_update_ui();
+    s_rgb_prog_syncing = 0U;
+}
+
+/**
+ * @brief R3 锁定态对控件整体降透明（设计稿约 0.42）；其它状态恢复不透明
+ *
+ * @param[in] locked 1 = 锁定态；0 = 正常/已接管
+ * @return void
+ */
+static void axk_home_rgb_prog_dim(uint8_t locked)
+{
+    lv_obj_t *objs[9];
+    lv_opa_t opa = (locked != 0U) ? (lv_opa_t)107 : (lv_opa_t)LV_OPA_COVER;
+    uint32_t i;
+
+    objs[0] = s_rgb_wheel;
+    objs[1] = s_rgb_card;
+    objs[2] = s_rgb_sun;
+    objs[3] = s_rgb_moon;
+    objs[4] = s_rgb_vlabel;
+    objs[5] = s_rgb_val;
+    objs[6] = s_rgb_pct;
+    objs[7] = s_rgb_vstage;
+    objs[8] = s_rgb_sw;
+    for (i = 0U; i < 9U; i++) {
+        if (objs[i] != NULL) {
+            lv_obj_set_style_opa(objs[i], opa, 0);
+        }
+    }
+}
+
+/**
+ * @brief 按 R3/R4 状态刷新底部提示条与控件可用性（NONE=快捷色托盘）
+ *
+ * @param[in] mode AXK_RGB_PROG_NONE / LOCK / TAKEN
+ * @return void
+ */
+static void axk_home_rgb_prog_apply_mode(uint8_t mode)
+{
+    const char *title;
+    const char *sub;
+    const char *btn;
+    lv_point_t ts;
+    int32_t bw;
+
+    if (s_rgb == NULL) {
+        return;
+    }
+    axk_home_rgb_prog_dim((mode == AXK_RGB_PROG_LOCK) ? 1U : 0U);
+    if (s_rgb_tray != NULL) {
+        if (mode == AXK_RGB_PROG_NONE) {
+            lv_obj_remove_flag(s_rgb_tray, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_rgb_tray, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (s_rgb_auto == NULL) {
+        return;
+    }
+    if (mode == AXK_RGB_PROG_NONE) {
+        lv_obj_add_flag(s_rgb_auto, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(s_rgb_auto, LV_OBJ_FLAG_HIDDEN);
+    if (mode == AXK_RGB_PROG_LOCK) {
+        /* R3：琥珀提示条 + 锁/警示图标 + 蓝色「接管」 */
+        lv_obj_set_style_border_color(s_rgb_auto, lv_color_hex(0xFFB020U), 0);
+        lv_obj_set_style_border_opa(s_rgb_auto, (lv_opa_t)102, 0);
+        lv_obj_set_style_bg_color(s_rgb_auto_ico, lv_color_hex(0xFFB020U), 0);
+        lv_obj_set_style_bg_opa(s_rgb_auto_ico, (lv_opa_t)36, 0);
+        lv_obj_set_style_border_color(s_rgb_auto_ico, lv_color_hex(0xFFB020U), 0);
+        lv_obj_set_style_border_opa(s_rgb_auto_ico, (lv_opa_t)107, 0);
+        lv_image_set_src(s_rgb_auto_ico_img, &axk_set_icon_warnsm);
+        lv_obj_set_pos(s_rgb_auto_ico_img, 8, 8);
+        lv_obj_set_style_text_color(s_rgb_auto_title, lv_color_hex(0xFFD08AU), 0);
+        lv_obj_set_style_bg_color(s_rgb_auto_btn, lv_color_hex(0x1F8BFFU), 0);
+        lv_obj_set_style_bg_opa(s_rgb_auto_btn, (lv_opa_t)41, 0);
+        lv_obj_set_style_border_color(s_rgb_auto_btn, lv_color_hex(0x1F8BFFU), 0);
+        lv_obj_set_style_border_opa(s_rgb_auto_btn, (lv_opa_t)128, 0);
+        lv_obj_set_style_text_color(s_rgb_auto_btn_txt, lv_color_hex(0x6CB1FFU), 0);
+        title = "逻辑程序正在控制";
+        sub = "灯环颜色与亮度由逻辑程序调节，手动操作已禁用";
+        btn = "接管";
+    } else {
+        /* R4：蓝色已接管条 + 勾选图标 + 灰色「恢复自动」 */
+        lv_obj_set_style_border_color(s_rgb_auto, lv_color_hex(0x1F8BFFU), 0);
+        lv_obj_set_style_border_opa(s_rgb_auto, (lv_opa_t)92, 0);
+        lv_obj_set_style_bg_color(s_rgb_auto_ico, lv_color_hex(0x1F8BFFU), 0);
+        lv_obj_set_style_bg_opa(s_rgb_auto_ico, (lv_opa_t)36, 0);
+        lv_obj_set_style_border_color(s_rgb_auto_ico, lv_color_hex(0x1F8BFFU), 0);
+        lv_obj_set_style_border_opa(s_rgb_auto_ico, (lv_opa_t)107, 0);
+        lv_image_set_src(s_rgb_auto_ico_img, &axk_set_icon_check14);
+        lv_obj_set_pos(s_rgb_auto_ico_img, 10, 10);
+        lv_obj_set_style_text_color(s_rgb_auto_title, lv_color_hex(0xBFE0FFU), 0);
+        lv_obj_set_style_bg_color(s_rgb_auto_btn, lv_color_hex(0x111419U), 0);
+        lv_obj_set_style_bg_opa(s_rgb_auto_btn, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(s_rgb_auto_btn, lv_color_hex(0x2B313AU), 0);
+        lv_obj_set_style_border_opa(s_rgb_auto_btn, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_color(s_rgb_auto_btn_txt, lv_color_hex(0xC9CED6U), 0);
+        title = "已接管手动控制";
+        sub = "逻辑程序已暂停灯环控制，本次修改优先";
+        btn = "恢复自动";
+    }
+    axk_home_label_set_if_changed(s_rgb_auto_title, title);
+    axk_home_label_set_if_changed(s_rgb_auto_sub, sub);
+    axk_home_label_set_if_changed(s_rgb_auto_btn_txt, btn);
+    lv_text_get_size(&ts, btn, &axk_rgb_font_auto14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    bw = (int32_t)ts.x + 26;
+    lv_obj_set_width(s_rgb_auto_btn, bw);
+    lv_obj_set_x(s_rgb_auto_btn, 420 - 11 - bw);
+    lv_obj_set_pos(s_rgb_auto_btn_txt, (bw - (int32_t)ts.x) / 2, 10);
+}
+
+/**
+ * @brief R3 → R4：接管手动控制（规则侧让出灯环，界面当前颜色/开关立即生效）
+ *
+ * @return void
+ */
+static void axk_home_rgb_takeover_action(void)
+{
+    axk_led_cap_manual_takeover(1U);
+    /* 接管瞬间把界面当前颜色/开关落到灯环，保证界面显示与实际灯色一致；之后规则侧 led.* 被忽略 */
+    axk_ws2812_power(s_cc_led_on != 0U);
+    if (s_cc_led_on != 0U) {
+        axk_home_rgb_apply_now();
+    }
+    AXK_LOGI("[ui] rgb manual takeover -> R4");
+    axk_home_rgb_prog_refresh();
+}
+
+/**
+ * @brief R4 → R3：恢复自动（清手动接管，规则下一次写灯重新取得灯环）
+ *
+ * @return void
+ */
+static void axk_home_rgb_restore_action(void)
+{
+    axk_led_cap_manual_takeover(0U);
+    AXK_LOGI("[ui] rgb restore auto -> R3");
+    axk_home_rgb_prog_refresh();
+}
+
+/**
+ * @brief 底部提示条按钮：R3 → 接管（手动控制 + 规则让出灯环）；R4 → 恢复自动
+ *
+ * @param[in] e 点击事件
+ * @return void
+ */
+static void axk_home_rgb_auto_btn_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+        axk_home_rgb_takeover_action();
+    } else if (s_rgb_prog_mode == AXK_RGB_PROG_TAKEN) {
+        axk_home_rgb_restore_action();
+    }
+}
+
+/**
+ * @brief 逻辑程序占用灯环的状态机刷新（200ms 轮询 + 状态切换/按钮点击后立即调用）
+ *
+ * @return void
+ * @note NONE↔LOCK↔TAKEN 的切换见 axk_home_rgb_prog_apply_mode；LOCK 态下按规则侧快照序号
+ *       同步灯色/开关到界面；TAKEN 态只跟踪序号不跟色，恢复后等规则下一次写入再同步。
+ */
+static void axk_home_rgb_prog_refresh(void)
+{
+    uint8_t conflict;
+    uint8_t taken;
+    uint8_t mode;
+    uint8_t prev;
+    uint8_t r = 0U;
+    uint8_t g = 0U;
+    uint8_t b = 0U;
+    uint8_t on = 1U;
+
+    if (s_rgb == NULL) {
+        return;
+    }
+    prev = s_rgb_prog_mode;
+    conflict = axk_prog_runtime_led_in_use();
+    taken = axk_led_cap_manual_taken();
+    if (conflict == 0U) {
+        if (taken != 0U) {
+            axk_led_cap_manual_takeover(0U);   /* 程序已不控制灯环：清掉残留接管 */
+        }
+        mode = AXK_RGB_PROG_NONE;
+    } else {
+        mode = (taken != 0U) ? AXK_RGB_PROG_TAKEN : AXK_RGB_PROG_LOCK;
+    }
+    if ((prev == AXK_RGB_PROG_NONE) && (mode == AXK_RGB_PROG_LOCK)) {
+        s_rgb_prog_sync_seq = 0xFFFFFFFFU;   /* 刚进入被控态：先把规则当前灯色同步到界面 */
+    }
+    if (mode != prev) {
+        s_rgb_prog_mode = mode;
+        axk_home_rgb_prog_apply_mode(mode);
+    }
+    if (mode == AXK_RGB_PROG_LOCK) {
+        uint32_t seq = axk_led_cap_get_state(&r, &g, &b, &on);
+
+        if (seq != s_rgb_prog_sync_seq) {
+            s_rgb_prog_sync_seq = seq;
+            axk_home_rgb_sync_from_led_cap(r, g, b, on);
+        }
+    } else if (mode == AXK_RGB_PROG_TAKEN) {
+        /* 接管期间不同步规则色，但跟踪序号：恢复自动后等规则下一次真正写入再同步 */
+        s_rgb_prog_sync_seq = axk_led_cap_state_seq();
+    }
+}
+
+/** @brief 200ms 定时器：仅在氛围灯页打开期间存在 */
+static void axk_home_rgb_prog_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    axk_home_rgb_prog_refresh();
+}
+
 static void axk_home_rgb_update_ui(void)
 {
-    axk_home_rgb_snap_schedule();
+    if (s_rgb_prog_syncing == 0U) {
+        axk_home_rgb_snap_schedule();
+    }
     char buf[16];
     lv_point_t sv, sp;
     uint32_t sel, i;
@@ -3625,6 +3959,9 @@ static void axk_home_rgb_led_task(void *arg)
             if (s_rgb_led_stop_req) {
                 break;
             }
+            if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+                continue;   /* R3：进入锁定态前提交的通知也丢弃，灯环归逻辑程序 */
+            }
             (void)axk_ws2812_fill((uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v);
             if (s_rgb_led_stop_req) {
                 break;      /* fill 已完整返回（DMA 已结束），现在退出安全 */
@@ -3698,8 +4035,9 @@ static void axk_home_rgb_led_stop(void)
         vTaskDelete(s_rgb_led_task);
     }
     s_rgb_led_task = NULL;
-    if (last != 0U) {
-        /* 停稳后再同步补写最后一色（worker 已不在 DMA fill 中，不会和它共用 DMA） */
+    if ((last != 0U) && (s_rgb_prog_mode != AXK_RGB_PROG_LOCK)) {
+        /* 停稳后再同步补写最后一色（worker 已不在 DMA fill 中，不会和它共用 DMA）；
+         * R3 锁定态灯环归逻辑程序，退出页面时不能把 UI 旧色写回去。 */
         (void)axk_ws2812_fill((uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last);
     }
     AXK_LOGI("[ui] rgbled task stopped (tasks=%u)", (unsigned)uxTaskGetNumberOfTasks());
@@ -3725,6 +4063,10 @@ static void axk_home_rgb_apply_now(void)
     uint8_t r, g, b;
     uint32_t br = (uint32_t)s_rgb_bright;
 
+    if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+        s_rgb_apply_pending = 0U;
+        return;     /* R3：灯环由逻辑程序控制，UI 不写灯（含打开页面/CC 磁贴/唤醒补发路径） */
+    }
     s_rgb_apply_pending = 0U;
     s_rgb_last_apply_ms = axk_board_time_ms();
     if (s_cc_led_on == 0U) {
@@ -3764,6 +4106,9 @@ static void axk_home_rgb_wheel_cb(lv_event_t *e)
     }
     if (s_rgb_animating != 0U) {
         return;   /* 开合动画期间冻结取色 */
+    }
+    if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+        return;   /* R3：逻辑程序正在控制灯环，手动取色禁用（点提示条「接管」后恢复） */
     }
     if (s_rgb_close_drag != 0U) {
         return;   /* 横滑切页已在屏幕层起手：同一手势不再取色（圆角滑进圆内时） */
@@ -3843,6 +4188,9 @@ static void axk_home_rgb_slider_cb(lv_event_t *e)
     if (s_rgb_animating != 0U) {
         return;   /* 开合动画期间冻结亮度拖动 */
     }
+    if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+        return;   /* R3：逻辑程序正在控制灯环，手动调亮度禁用（点提示条「接管」后恢复） */
+    }
     if ((code == LV_EVENT_RELEASED) || (code == LV_EVENT_PRESS_LOST)) {
         if (s_rgb_apply_pending != 0U) {
             axk_home_rgb_apply_now();
@@ -3884,6 +4232,9 @@ static void axk_home_rgb_preset_cb(lv_event_t *e)
     if (s_rgb_animating != 0U) {
         return;
     }
+    if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+        return;   /* R3：逻辑程序正在控制灯环，手动快捷色禁用 */
+    }
     if (!axk_home_click_is_tap(e)) {
         return;
     }
@@ -3911,6 +4262,9 @@ static void axk_home_rgb_sw_cb(lv_event_t *e)
 {
     if (s_rgb_animating != 0U) {
         return;
+    }
+    if (s_rgb_prog_mode == AXK_RGB_PROG_LOCK) {
+        return;   /* R3：逻辑程序正在控制灯环，手动电源开关禁用 */
     }
     if (!axk_home_click_is_tap(e)) {
         return;
@@ -4271,6 +4625,10 @@ static void axk_home_rgb_open(void)
     lv_obj_move_foreground(s_rgb);
     axk_home_rgb_cover_show();
     axk_home_rgb_update_ui();
+    if (s_rgb_prog_timer == NULL) {
+        s_rgb_prog_timer = lv_timer_create(axk_home_rgb_prog_timer_cb, 200U, NULL);
+    }
+    axk_home_rgb_prog_refresh();
 
     x = lv_obj_get_x(s_rgb);
     s_rgb_animating = (x != 0) ? 1U : 0U;
@@ -4394,8 +4752,8 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_set_style_image_recolor_opa(s_rgb_sun, LV_OPA_COVER, 0);
     lv_obj_remove_flag(s_rgb_sun, LV_OBJ_FLAG_CLICKABLE);
 
-    o = axk_home_label(s_rgb, "亮度", 0x8A929EU, &axk_rgb_font_label, 376, 84);
-    lv_obj_set_style_text_letter_space(o, 2, 0);
+    s_rgb_vlabel = axk_home_label(s_rgb, "亮度", 0x8A929EU, &axk_rgb_font_label, 376, 84);
+    lv_obj_set_style_text_letter_space(s_rgb_vlabel, 2, 0);
 
     s_rgb_val = axk_home_label(s_rgb, "60", s_rgb_light, &axk_rgb_font_val, 368, 101);
     s_rgb_pct = axk_home_label(s_rgb, "%", s_rgb_color, &axk_rgb_font_pct, 401, 106);
@@ -4498,6 +4856,23 @@ static void axk_home_rgb_create(lv_obj_t *s)
         lv_obj_add_flag(s_rgb_dot_ring_d[i], LV_OBJ_FLAG_HIDDEN);
     }
 
+    /* 逻辑程序占用灯环提示条（R3 锁定 / R4 已接管）：与快捷色托盘同位 420×73，默认隐藏 */
+    s_rgb_auto = axk_home_box(s_rgb, 19, 360, 420, 73, 21, 0x0B0F14U, LV_OPA_COVER, 0xFFB020U,
+                              (lv_opa_t)102, 1);
+    lv_obj_add_flag(s_rgb_auto, LV_OBJ_FLAG_HIDDEN);
+    s_rgb_auto_ico = axk_home_box(s_rgb_auto, 13, 19, 34, 34, LV_RADIUS_CIRCLE, 0xFFB020U,
+                                  (lv_opa_t)36, 0xFFB020U, (lv_opa_t)107, 1);
+    s_rgb_auto_ico_img = axk_home_pic(s_rgb_auto_ico, &axk_set_icon_warnsm, 8, 8);
+    s_rgb_auto_title = axk_home_label(s_rgb_auto, "逻辑程序正在控制", 0xFFD08AU, &axk_rgb_font_auto14, 57, 18);
+    s_rgb_auto_sub = axk_home_label(s_rgb_auto, "灯环颜色与亮度由逻辑程序调节，手动操作已禁用",
+                                    0x8A929EU, &axk_rgb_font_auto11, 57, 39);
+    s_rgb_auto_btn = axk_home_box(s_rgb_auto, 0, 17, 56, 38, 19, 0x1F8BFFU, (lv_opa_t)41, 0x1F8BFFU,
+                                  (lv_opa_t)128, 1);
+    lv_obj_add_flag(s_rgb_auto_btn, LV_OBJ_FLAG_CLICKABLE);
+    s_rgb_auto_btn_txt = axk_home_label(s_rgb_auto_btn, "接管", 0x6CB1FFU, &axk_rgb_font_auto14, 14, 10);
+    lv_obj_set_x(s_rgb_auto_btn, 420 - 11 - 56);
+    lv_obj_add_event_cb(s_rgb_auto_btn, axk_home_rgb_auto_btn_cb, LV_EVENT_CLICKED, NULL);
+
     /* 左边缘中部的 5×46 蓝色短条（提示可左滑切页） */
     (void)axk_home_box(s_rgb, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
 
@@ -4506,6 +4881,7 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(s_rgb, LV_OBJ_FLAG_GESTURE_BUBBLE);
     axk_home_gesture_bubble(s_rgb);
+    axk_home_rgb_prog_refresh();   /* 建页即判定 R3/R4：避免先闪一下可操作再禁用 */
 }
 
 /**
@@ -4528,6 +4904,10 @@ static void axk_home_rgb_release(void)
 {
     uint32_t i;
 
+    if (s_rgb_prog_timer != NULL) {
+        lv_timer_delete(s_rgb_prog_timer);
+        s_rgb_prog_timer = NULL;
+    }
     if (s_rgb_cover != NULL) {
         lv_obj_delete(s_rgb_cover);
         s_rgb_cover = NULL;
@@ -4548,6 +4928,16 @@ static void axk_home_rgb_release(void)
     s_rgb_moon = NULL;
     s_rgb_val = NULL;
     s_rgb_pct = NULL;
+    s_rgb_vlabel = NULL;
+    s_rgb_auto = NULL;
+    s_rgb_auto_ico = NULL;
+    s_rgb_auto_ico_img = NULL;
+    s_rgb_auto_title = NULL;
+    s_rgb_auto_sub = NULL;
+    s_rgb_auto_btn = NULL;
+    s_rgb_auto_btn_txt = NULL;
+    s_rgb_prog_mode = AXK_RGB_PROG_NONE;
+    s_rgb_prog_sync_seq = 0xFFFFFFFFU;
     s_rgb_vstage = NULL;
     s_rgb_vhit = NULL;
     s_rgb_card = NULL;
@@ -8461,6 +8851,33 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         }
     }
 #endif
+#if AXK_UI_RGB_DEBUG_SHELL
+    if (s_dbg_rgb_req != 0U) {
+        uint8_t req = s_dbg_rgb_req;
+
+        s_dbg_rgb_req = 0U;
+        if (req == 1U) {
+            axk_home_rgb_ensure();
+            axk_home_rgb_open();
+        } else if ((req == 2U) && (s_rgb != NULL) && (s_rgb_open != 0U)) {
+            axk_home_rgb_close(1);
+        } else if ((req == 3U) && (s_rgb_prog_mode == AXK_RGB_PROG_LOCK)) {
+            axk_home_rgb_takeover_action();
+        } else if ((req == 4U) && (s_rgb_prog_mode == AXK_RGB_PROG_TAKEN)) {
+            axk_home_rgb_restore_action();
+        } else if (req == 5U) {
+            uint8_t dr = 0U, dg = 0U, db = 0U, don = 0U;
+
+            (void)axk_led_cap_get_state(&dr, &dg, &db, &don);
+            AXK_LOGI("[ui] rgb dbg page=%s open=%u mode=%u conflict=%u taken=%u hue=%u sat=%u bright=%u on=%u "
+                     "color=#%06X cap=%u,%u,%u cap_on=%u",
+                     (s_rgb != NULL) ? "built" : "none", (unsigned)s_rgb_open, (unsigned)s_rgb_prog_mode,
+                     (unsigned)axk_prog_runtime_led_in_use(), (unsigned)axk_led_cap_manual_taken(),
+                     (unsigned)s_rgb_hue, (unsigned)s_rgb_sat, (unsigned)s_rgb_bright, (unsigned)s_cc_led_on,
+                     (unsigned)s_rgb_color, (unsigned)dr, (unsigned)dg, (unsigned)db, (unsigned)don);
+        }
+    }
+#endif
     axk_gcard_preview_poll(s_home_screen);
     gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
                   (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
@@ -8931,3 +9348,29 @@ static int wfg_cmd(int argc, char **argv)
 }
 SHELL_CMD_EXPORT_ALIAS(wfg_cmd, wfg, "WiFi guide debug: wfg open|close");
 #endif /* AXK_UI_WFG_DEBUG_SHELL */
+
+#if AXK_UI_RGB_DEBUG_SHELL
+/** @brief 调试用：rgb open | close | takeover | restore | status（由 LVGL 1s 刷新 timer 在 LVGL 上下文消费） */
+static int rgb_cmd(int argc, char **argv)
+{
+    if (argc < 2) {
+        AXK_LOGI("rgb: open | close | takeover | restore | status");
+        return 0;
+    }
+    if (strcmp(argv[1], "open") == 0) {
+        s_dbg_rgb_req = 1U;
+    } else if (strcmp(argv[1], "close") == 0) {
+        s_dbg_rgb_req = 2U;
+    } else if (strcmp(argv[1], "takeover") == 0) {
+        s_dbg_rgb_req = 3U;
+    } else if (strcmp(argv[1], "restore") == 0) {
+        s_dbg_rgb_req = 4U;
+    } else if (strcmp(argv[1], "status") == 0) {
+        s_dbg_rgb_req = 5U;
+    } else {
+        AXK_LOGI("rgb: open | close | takeover | restore | status");
+    }
+    return 0;
+}
+SHELL_CMD_EXPORT_ALIAS(rgb_cmd, rgb, "RGB page debug: open|close|takeover|restore|status");
+#endif /* AXK_UI_RGB_DEBUG_SHELL */

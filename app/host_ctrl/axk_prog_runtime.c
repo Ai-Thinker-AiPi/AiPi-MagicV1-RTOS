@@ -22,6 +22,7 @@
 #include "axk_ch_ddcp.h"
 #include "axk_ddcp_evt.h"
 #include "axk_core_test.h"
+#include "axk_led_cap.h"
 
 /** @brief 调度任务栈（字） */
 #define AXK_PR_TASK_WORDS 1024U
@@ -30,6 +31,8 @@ static axk_prog_t s_axk_pr_prog;
 static axk_sched_t s_axk_pr_sched;
 static uint8_t s_axk_pr_buf[AXK_RUNFILE_MAX];
 static uint8_t s_axk_pr_running;
+/** @brief 当前程序是否引用灯环能力（led.power/led.fill）；启动/重载时按 cap_ref 缓存 */
+static volatile uint8_t s_axk_pr_led_use;
 static uint8_t s_axk_pr_selftest_ok;
 static uint8_t s_axk_pr_marked;
 static uint32_t s_axk_pr_boot_ms;
@@ -59,6 +62,30 @@ static uint32_t axk_pr_now_ms(void)
         return 0U;
     }
     return g_axk_osal->now_ms();
+}
+
+/**
+ * @brief 判断程序能力引用表是否含灯环本地能力（plugin 0, cap 20/21）
+ *
+ * @param[in] prog 已解码程序，可为空
+ * @return uint8_t 1 = 引用 led.power 或 led.fill；0 = 未引用/空
+ * @note 只扫 cap_ref（≤AXK_PROG_CAP_MAX 项），不看触发方式：周期/事件型用到灯环都要保护。
+ */
+static uint8_t axk_pr_prog_uses_led(const axk_prog_t *prog)
+{
+    uint32_t i;
+
+    if (prog == NULL) {
+        return 0U;
+    }
+    for (i = 0U; (i < (uint32_t)prog->cap_cnt) && (i < (uint32_t)AXK_PROG_CAP_MAX); i++) {
+        if ((prog->cap_ref[i].plugin_id == (uint8_t)AXK_LED_CAP_PLUGIN_ID) &&
+            ((prog->cap_ref[i].cap_id == (uint8_t)AXK_LED_CAP_ID_FILL) ||
+             (prog->cap_ref[i].cap_id == (uint8_t)AXK_LED_CAP_ID_POWER))) {
+            return 1U;
+        }
+    }
+    return 0U;
 }
 
 /**
@@ -513,10 +540,15 @@ static int32_t axk_pr_reload_do(void)
     if (axk_sched_add(&s_axk_pr_sched, &s_axk_pr_prog, period, g_axk_osal->now_ms()) != AXK_OK) {
         AXK_LOGW("[prog] reload: sched_add failed");
         s_axk_pr_running = 0U;
+        s_axk_pr_led_use = 0U;
         axk_ch_ddcp_set_rule_interest(0U);
+        axk_led_cap_manual_takeover(0U);   /* 旧程序已停：清掉灯环手动接管，交还给下一个程序/UI */
         return AXK_ERROR;
     }
     s_axk_pr_running = 1U;
+    s_axk_pr_led_use = axk_pr_prog_uses_led(&s_axk_pr_prog);
+    /* 新程序接管灯环：上一次 R4 手动接管不再延续，让新程序重新取得控制权 */
+    axk_led_cap_manual_takeover(0U);
     s_axk_pr_slot_idx = idx;
     s_axk_pr_marked = 0U;    /* 走既有 poll：自检 + DDCP ready → mark_good */
     axk_ch_ddcp_set_rule_interest(axk_pr_rule_interest_mask(&s_axk_pr_prog));
@@ -595,6 +627,7 @@ int32_t axk_prog_runtime_start(void)
         axk_ddcp_evt_set_wake_hook(axk_pr_wake);
     }
     s_axk_pr_running = 1U;
+    s_axk_pr_led_use = axk_pr_prog_uses_led(&s_axk_pr_prog);
     s_axk_pr_slot_idx = idx;
     s_axk_pr_marked = 0U;
     axk_ch_ddcp_set_rule_interest(axk_pr_rule_interest_mask(&s_axk_pr_prog));
@@ -638,4 +671,17 @@ void axk_prog_runtime_poll(void)
 void axk_prog_runtime_set_selftest_ok(uint8_t ok)
 {
     s_axk_pr_selftest_ok = ok;
+}
+
+/**
+ * @brief 当前运行的逻辑程序是否使用灯环能力
+ *
+ * @return uint8_t 1 = 运行中且引用 led.power/led.fill；0 = 未运行或不引用灯环
+ */
+uint8_t axk_prog_runtime_led_in_use(void)
+{
+    if (s_axk_pr_running == 0U) {
+        return 0U;
+    }
+    return s_axk_pr_led_use;
 }
