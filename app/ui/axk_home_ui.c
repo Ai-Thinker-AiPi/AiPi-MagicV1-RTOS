@@ -2753,6 +2753,7 @@ static lv_obj_t *s_rgb_dot_hit[AXK_RGB_NUM_DOTS];
 #define AXK_RGB_PROG_LOCK   1U   /* R3：逻辑程序正在控制灯环 → 控件禁用 + 提示条 + 「接管」 */
 #define AXK_RGB_PROG_TAKEN  2U   /* R4：已接管手动控制 → 控件恢复 + 「恢复自动」 */
 static lv_obj_t *s_rgb_vlabel;              /* 「亮度」小标（R3 降透明用） */
+static lv_obj_t *s_rgb_dim;                 /* R3 锁定态半透明蒙版：盖住圆盘+亮度卡（y 44..360），吞禁用区触摸 */
 static lv_obj_t *s_rgb_auto;                /* 420×73 逻辑程序提示条（R3/R4 替换快捷色托盘） */
 static lv_obj_t *s_rgb_auto_ico;
 static lv_obj_t *s_rgb_auto_ico_img;
@@ -3565,17 +3566,20 @@ static void axk_home_rgb_sync_from_led_cap(uint8_t r, uint8_t g, uint8_t b, uint
 }
 
 /**
- * @brief R3 锁定态对控件整体降透明（设计稿约 0.42）；其它状态恢复不透明
+ * @brief R3 锁定态：盖半透明黑色蒙版（约 58% 黑，等效设计稿控件 opacity 0.42），保持控件内部层次不变
  *
- * @param[in] locked 1 = 锁定态；0 = 正常/已接管
+ * @param[in] locked 1 = 锁定态（显示蒙版、开关 ~45% 透明）；0 = 正常/已接管（隐藏蒙版、恢复全亮）
  * @return void
+ * @note 蒙版层 s_rgb_dim 位于圆盘/亮度卡之上、快捷色托盘与提示条之下，范围 y 44..360：
+ *       顶栏标题/HEX 胶囊不被盖住（设计稿 .rgb-now 本就不降透明度），开关在蒙版外单独降透明到 45%。
+ *       控件本体不再逐个设 opacity（那样会让元素互相透出、看起来像"半透明 RGB"而不是被压暗）。
  */
 static void axk_home_rgb_prog_dim(uint8_t locked)
 {
-    lv_obj_t *objs[9];
-    lv_opa_t opa = (locked != 0U) ? (lv_opa_t)107 : (lv_opa_t)LV_OPA_COVER;
+    lv_obj_t *objs[8];
     uint32_t i;
 
+    /* 控件本体保持完全不透明；如历史上被设过 opa 也强制恢复 */
     objs[0] = s_rgb_wheel;
     objs[1] = s_rgb_card;
     objs[2] = s_rgb_sun;
@@ -3584,10 +3588,19 @@ static void axk_home_rgb_prog_dim(uint8_t locked)
     objs[5] = s_rgb_val;
     objs[6] = s_rgb_pct;
     objs[7] = s_rgb_vstage;
-    objs[8] = s_rgb_sw;
-    for (i = 0U; i < 9U; i++) {
+    for (i = 0U; i < 8U; i++) {
         if (objs[i] != NULL) {
-            lv_obj_set_style_opa(objs[i], opa, 0);
+            lv_obj_set_style_opa(objs[i], (lv_opa_t)LV_OPA_COVER, 0);
+        }
+    }
+    if (s_rgb_sw != NULL) {
+        lv_obj_set_style_opa(s_rgb_sw, (locked != 0U) ? (lv_opa_t)115 : (lv_opa_t)LV_OPA_COVER, 0);
+    }
+    if (s_rgb_dim != NULL) {
+        if (locked != 0U) {
+            lv_obj_remove_flag(s_rgb_dim, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_rgb_dim, LV_OBJ_FLAG_HIDDEN);
         }
     }
 }
@@ -4862,6 +4875,13 @@ static void axk_home_rgb_create(lv_obj_t *s)
     lv_obj_add_event_cb(s_rgb_vhit, axk_home_rgb_slider_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_rgb_vhit, axk_home_rgb_slider_cb, LV_EVENT_PRESS_LOST, NULL);
 
+    /* R3 锁定态半透明蒙版：盖住圆盘+亮度卡区域（y 44..360），在黑底上约等效控件 42% 不透明度；
+     * 创建在控件之后、托盘/提示条/左边缘条之前 → 蒙版只盖控件，不盖顶栏与底部提示条。
+     * CLICKABLE：锁定态吞掉整个控件区的触摸（含被盖住的滑轨命中区），不会误触。 */
+    s_rgb_dim = axk_home_box(s_rgb, 0, 44, 460, 316, 0, 0x000000U, (lv_opa_t)148, 0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_rgb_dim, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_rgb_dim, LV_OBJ_FLAG_CLICKABLE);
+
     /* 底部快捷色托盘 420×73：6 个 50×50 色点（点击热区 60×60；选中=白/黑双环） */
     s_rgb_tray = axk_home_box(s_rgb, 19, 360, 420, 73, 36, 0x090C10U, LV_OPA_COVER, 0x181E26U,
                               LV_OPA_COVER, 1);
@@ -4961,6 +4981,7 @@ static void axk_home_rgb_release(void)
     s_rgb_pct = NULL;
     s_rgb_vlabel = NULL;
     s_rgb_auto = NULL;
+    s_rgb_dim = NULL;
     s_rgb_auto_ico = NULL;
     s_rgb_auto_ico_img = NULL;
     s_rgb_auto_title = NULL;
