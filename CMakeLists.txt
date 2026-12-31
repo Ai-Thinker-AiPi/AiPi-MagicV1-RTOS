@@ -190,6 +190,9 @@ target_sources(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/power/power_plug
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_font_pct.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_font_auto14.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_font_auto11.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_lp_font_title.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_lp_font_body.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_lp_icons.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_disc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_icons.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app/ui/axk_rgb_cardglow.c

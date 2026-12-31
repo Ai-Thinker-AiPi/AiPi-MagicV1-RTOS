@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AiPi · 逻辑程序预览（总览列表 + 详情 · 独立稿）</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0d1015;color:#e8ebf0;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;padding:26px 22px 36px;display:flex;flex-direction:column;align-items:center;gap:18px}
+  .page-head{width:100%;max-width:1520px;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;padding:0 2px}
+  .page-head h1{font-size:17px;font-weight:600;letter-spacing:.2px}
+  .page-head p{font-size:12.5px;color:#7f8793}
+  .screens{display:flex;flex-wrap:wrap;gap:22px;justify-content:center;width:100%;max-width:2060px}
+  figure{display:flex;flex-direction:column;gap:10px;width:480px}
+  figcaption{padding:0 4px}
+  figcaption b{display:block;font-size:13.5px;font-weight:600;color:#e8ebf0;margin-bottom:3px}
+  figcaption span{font-size:12px;color:#7f8793;line-height:1.55}
+
+  .lp-screen{position:relative;width:480px;height:480px;background:#050607;border-radius:14px;border:1px solid #20252d;color:#fff;overflow:hidden}
+  .lp-edge{position:absolute;left:0;top:216px;width:5px;height:48px;border-radius:0 3px 3px 0;background:#1f8bff;display:block}
+
+  .lp-head{position:absolute;left:16px;right:16px;top:8px;height:36px;display:flex;align-items:center}
+  .lp-title{font-size:22px;font-weight:700;letter-spacing:.3px;line-height:30px;padding-left:6px}
+  .lp-home{position:absolute;right:14px;top:8px;width:44px;height:44px;border-radius:50%;border:1px solid #2b313a;background:#0d1014;color:#c9ced6;display:flex;align-items:center;justify-content:center}
+  .lp-home svg{display:block;width:20px;height:20px}
+  .lp-back{position:absolute;left:14px;top:8px;width:44px;height:44px;border-radius:50%;border:1px solid #2b313a;background:#0d1014;color:#c9ced6;display:flex;align-items:center;justify-content:center}
+  .lp-back svg{display:block;width:20px;height:20px}
+  .lp-sub-t{position:absolute;left:70px;top:8px;right:16px;height:44px;line-height:44px;font-size:23px;font-weight:700;letter-spacing:.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* 首页：逻辑程序总览列表 */
+  .lp-count{position:absolute;left:22px;top:49px;font-size:13px;font-weight:500;color:#8a929e;letter-spacing:.2px;line-height:18px}
+  .lp-count b{color:#ffb020;font-weight:600}
+  .lp-list{position:absolute;left:14px;right:14px;top:76px;bottom:14px;overflow-y:auto;scrollbar-width:none}
+  .lp-list::-webkit-scrollbar{display:none}
+  .lp-item{position:relative;display:flex;align-items:center;gap:11px;height:86px;border-radius:18px;background:#0a0d11;border:1px solid #1b222c;padding:0 12px 0 16px;margin-bottom:8px;overflow:hidden}
+  .lp-item:last-child{margin-bottom:0}
+  .lp-item.err{border-color:rgba(255,176,32,.34)}
+  .lp-bar{position:absolute;left:0;top:0;bottom:0;width:4px;display:block}
+  .lp-item.run .lp-bar{background:#34c759}
+  .lp-item.err .lp-bar{background:#ffb020}
+  .lp-item.stop .lp-bar{background:#4a525e}
+  .lp-ico{width:48px;height:48px;border-radius:14px;display:flex;align-items:center;justify-content:center;flex:none;background:rgba(31,139,255,.14);border:1px solid rgba(31,139,255,.36);color:#4aa3ff}
+  .lp-ico svg{width:26px;height:26px;display:block}
+  .lp-ico.err{background:rgba(255,176,32,.12);border-color:rgba(255,176,32,.42);color:#ffb020}
+  .lp-ico.stop{background:#11161d;border-color:#222a34;color:#7d8590}
+  .lp-it{flex:1;min-width:0}
+  .lp-it-t{font-size:19px;font-weight:700;letter-spacing:.2px;line-height:25px;color:#eef1f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-item.stop .lp-it-t{color:#9aa2ae}
+  .lp-it-a{margin-top:1px;font-size:13.5px;font-weight:500;line-height:18px;color:#9aa2ae;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-it-r{margin-top:2px;font-size:12.5px;font-weight:600;line-height:16px;color:#ffb020;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-st{height:26px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.2px;display:flex;align-items:center;gap:5px;white-space:nowrap;flex:none}
+  .lp-st i{width:6px;height:6px;border-radius:50%;background:currentColor;display:block}
+  .lp-st.run{background:rgba(52,199,89,.12);border:1px solid rgba(52,199,89,.38);color:#4cd964}
+  .lp-st.err{background:rgba(255,176,32,.12);border:1px solid rgba(255,176,32,.42);color:#ffb020}
+  .lp-st.stop{background:rgba(142,142,147,.12);border:1px solid rgba(142,142,147,.32);color:#9aa0ab}
+  .lp-item.miss{border-style:dashed;border-color:rgba(255,176,32,.46)}
+  .lp-item.miss .lp-bar{background:#ffb020;opacity:.55}
+  .lp-ico.miss{background:#11161d;border-color:rgba(255,176,32,.4);color:#ffb020}
+  .lp-st.miss{background:rgba(255,176,32,.08);border:1px dashed rgba(255,176,32,.55);color:#ffb020}
+  .lp-chev{width:18px;height:18px;color:#4d5560;display:flex;align-items:center;justify-content:center;flex:none}
+  .lp-chev svg{display:block;width:15px;height:15px}
+
+  /* 详情页 */
+  .lp-hero{position:absolute;left:14px;right:14px;top:56px;border-radius:22px;background:#0a0d11;border:1px solid #1b222c;padding:12px 14px}
+  .lp-hrow{display:flex;align-items:center;gap:12px}
+  .lp-dico{width:56px;height:56px;border-radius:18px;background:rgba(31,139,255,.14);border:1px solid rgba(31,139,255,.36);color:#4aa3ff;display:flex;align-items:center;justify-content:center;flex:none}
+  .lp-dico svg{width:30px;height:30px;display:block}
+  .lp-dico.err{background:rgba(255,176,32,.12);border-color:rgba(255,176,32,.42);color:#ffb020}
+  .lp-hero.miss{border-color:rgba(255,176,32,.4);border-style:dashed}
+  .lp-dico.miss{background:#11161d;border-color:rgba(255,176,32,.4);color:#ffb020}
+  .lp-tag{height:22px;padding:0 7px;border-radius:6px;font-size:11px;font-weight:600;letter-spacing:.3px;display:inline-flex;align-items:center;justify-content:center;flex:none}
+  .lp-tag.det{background:rgba(138,146,158,.14);border:1px solid rgba(138,146,158,.35);color:#a9b1bc}
+  .lp-tag.act{background:rgba(31,139,255,.12);border:1px solid rgba(31,139,255,.34);color:#6cb1ff}
+  .lp-row .vv.ok{color:#4cd964}
+  .lp-row .vv.no{color:#ffb020}
+  .lp-hinfo{flex:1;min-width:0}
+  .lp-hinfo .lp-st{display:inline-flex;vertical-align:top}
+  .lp-hmeta{margin-top:6px;font-size:13px;font-weight:500;line-height:17px;color:#8a929e;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .lp-chip{height:28px;padding:0 10px;flex:none;border-radius:999px;background:#11161d;border:1px solid #1e2630;color:#aeb6c2;font-size:12.5px;font-weight:500;letter-spacing:.2px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+  .lp-chip i{width:7px;height:7px;border-radius:50%;background:#4aa3ff;display:block}
+  .lp-chip.warn{border-color:rgba(255,176,32,.4);color:#ffb020}
+  .lp-chip.warn i{background:#ffb020}
+  .lp-reason{margin-top:9px;display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;line-height:18px;color:#ffb020;letter-spacing:.2px}
+  .lp-reason svg{width:16px;height:16px;flex:none;display:block}
+
+  .lp-card{position:absolute;left:14px;right:14px;border-radius:20px;background:#0a0d11;border:1px solid #1b222c;padding:11px 14px 9px}
+  .lp-card h4{font-size:12px;font-weight:600;color:#8a929e;letter-spacing:1px;line-height:16px;margin-bottom:3px}
+  .lp-row{display:flex;align-items:center;gap:9px;height:38px;border-bottom:1px solid rgba(255,255,255,.05);font-size:15px;font-weight:500;color:#e6eaf0;letter-spacing:.2px}
+  .lp-row:last-child{border-bottom:none}
+  .lp-row .dot{width:9px;height:9px;border-radius:50%;display:block;flex:none}
+  .lp-row .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lp-row .vv{color:#8a929e;font-size:13.5px;flex:none;white-space:nowrap}
+  .lp-row.bad{color:#ffb020}
+  .lp-row.bad .vv{color:#ffb020}
+  .lp-row.off{color:#8a929e}
+  .lp-kv{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:5px 0;font-size:14px;line-height:20px;letter-spacing:.2px}
+  .lp-kv .k{color:#8a929e;flex:none;font-weight:500}
+  .lp-kv .v{color:#e6eaf0;font-weight:600;text-align:right;min-width:0}
+  .lp-kv .v.sm{font-weight:500;font-size:13.5px;color:#aeb6c2}
+
+  .lp-note{position:absolute;left:0;right:0;top:430px;text-align:center;font-size:12px;font-weight:500;color:#6f7782;letter-spacing:.2px;line-height:16px}
+
+  .lp-empty{position:absolute;left:0;right:0;top:146px;text-align:center;padding:0 32px}
+  .lp-eico{width:76px;height:76px;border-radius:50%;margin:0 auto;background:#0d1117;border:1px solid #232b36;color:#5b6675;display:flex;align-items:center;justify-content:center}
+  .lp-eico svg{width:36px;height:36px;display:block}
+  .lp-empty h3{margin-top:16px;font-size:21px;font-weight:700;letter-spacing:.3px;line-height:28px;color:#eef1f5}
+  .lp-empty p{margin-top:8px;font-size:14px;font-weight:500;line-height:22px;color:#8a929e;letter-spacing:.2px}
+
+  .foot{font-size:11.5px;color:#5f6772;text-align:center;line-height:1.6}
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>AiPi · 逻辑程序预览（总览列表 + 详情 · 2 寸屏触控版）</h1>
+  <p>逻辑程序同一时刻只能运行一个：首页为总览列表，每行 86px 卡片（状态色条 + 48px 图标 + 程序名 + 当前动作摘要 + 状态胶囊 + 箭头），仅一个程序为运行中/异常，其余为已停止（降灰），异常行带琥珀原因行，点按整行进入详情页；详情页为返回圆钮 + 程序名标题 + 状态卡 + 当前动作 + 触发与记录；启动前检查所需插件（检测/执行）是否接入，缺失则标记「依赖缺失」不可启动并在详情逐项列出；含正常总览、异常总览、正常详情、异常详情、依赖缺失详情、空态六屏；程序名 / 图标 / 状态均由上位机下发的配置渲染，未配置回退「未命名程序」；480×480（真机 460×460），纯 HTML/CSS，无 JS</p>
+</div>
+
+<div class="screens">
+
+  <!-- LP1 首页总览 · 正常（当前运行：回家模式） -->
+  <figure>
+    <div class="lp-screen">
+      <div class="lp-head"><div class="lp-title">逻辑程序</div></div>
+      <div class="lp-home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/></svg></div>
+      <div class="lp-count">共 4 个 · 当前运行 1 个 · <b>1 个依赖缺失</b></div>
+
+      <div class="lp-list">
+      <div class="lp-item run">
+        <span class="lp-bar"></span>
+        <span class="lp-ico run"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">回家模式</div>
+          <div class="lp-it-a">氛围灯 暖橙 60% · 客厅继电器 已开启</div>
+        </div>
+        <span class="lp-st run"><i></i>运行中</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      <div class="lp-item miss">
+        <span class="lp-bar"></span>
+        <span class="lp-ico miss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10.2 9.4 14.6 12l-4.4 2.6z"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">观影模式</div>
+          <div class="lp-it-a">氛围灯 冰蓝 35% · 照明灯 已关闭</div>
+          <div class="lp-it-r">缺少插件：环境光传感器（CH5）</div>
+        </div>
+        <span class="lp-st miss"><i></i>依赖缺失</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      <div class="lp-item stop">
+        <span class="lp-bar"></span>
+        <span class="lp-ico stop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4H5v16h4.5"/><path d="M12.5 8.2 16.3 12l-3.8 3.8"/><path d="M16.3 12H9"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">离家模式</div>
+          <div class="lp-it-a">氛围灯 已关闭 · 客厅继电器 未执行</div>
+        </div>
+        <span class="lp-st stop"><i></i>已停止</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      <div class="lp-item stop">
+        <span class="lp-bar"></span>
+        <span class="lp-ico stop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">睡眠模式</div>
+          <div class="lp-it-a">氛围灯 暖白 15% · 蜂鸣器 已关闭</div>
+        </div>
+        <span class="lp-st stop"><i></i>已停止</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      </div>
+
+      <span class="lp-edge"></span>
+    </div>
+    <figcaption>
+      <b>LP1 · 逻辑程序首页 · 总览（当前运行：回家模式）</b>
+      <span>逻辑程序同一时刻只能运行一个：列表 4 个程序中仅「回家模式」为运行中（绿条 + 绿胶囊），其余「观影模式 / 离家模式 / 睡眠模式」为已停止（灰条 + 灰胶囊，标题与图标降灰）；标题下小字「共 4 个 · 当前运行 1 个 · 1 个依赖缺失」；每行 86px 圆角卡：4px 状态色条 + 48px 圆角程序图标 + 19px 程序名 + 13.5px 当前动作摘要 + 26px 状态胶囊 + 15px 箭头；「观影模式」为依赖缺失态（琥珀虚线边框 + 琥珀图标 + 12.5px 原因行「缺少插件：环境光传感器（CH5）」+ 虚线「依赖缺失」胶囊），不可启动；点按整行进入详情页；4 行同屏，超过 4 个列表内上下滑动；右上 44px 圆形主页按钮；程序名、图标、状态均由上位机下发的配置渲染，示例名超长单行省略、未配置回退「未命名程序」；左边缘 5×48 蓝色短条。</span>
+    </figcaption>
+  </figure>
+
+  <!-- LP1-B 首页总览 · 异常（当前程序异常：离家模式） -->
+  <figure>
+    <div class="lp-screen">
+      <div class="lp-head"><div class="lp-title">逻辑程序</div></div>
+      <div class="lp-home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/></svg></div>
+      <div class="lp-count">共 4 个 · <b>当前程序异常</b> · 1 个依赖缺失</div>
+
+      <div class="lp-list">
+      <div class="lp-item stop">
+        <span class="lp-bar"></span>
+        <span class="lp-ico stop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">回家模式</div>
+          <div class="lp-it-a">氛围灯 暖橙 60% · 客厅继电器 已开启</div>
+        </div>
+        <span class="lp-st stop"><i></i>已停止</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      <div class="lp-item miss">
+        <span class="lp-bar"></span>
+        <span class="lp-ico miss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10.2 9.4 14.6 12l-4.4 2.6z"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">观影模式</div>
+          <div class="lp-it-a">氛围灯 冰蓝 35% · 照明灯 已关闭</div>
+          <div class="lp-it-r">缺少插件：环境光传感器（CH5）</div>
+        </div>
+        <span class="lp-st miss"><i></i>依赖缺失</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      <div class="lp-item err">
+        <span class="lp-bar"></span>
+        <span class="lp-ico err"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4H5v16h4.5"/><path d="M12.5 8.2 16.3 12l-3.8 3.8"/><path d="M16.3 12H9"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">离家模式</div>
+          <div class="lp-it-a">氛围灯 已关闭 · 客厅继电器 未执行</div>
+          <div class="lp-it-r">CH1 继电器离线，动作未执行</div>
+        </div>
+        <span class="lp-st err"><i></i>异常</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      <div class="lp-item stop">
+        <span class="lp-bar"></span>
+        <span class="lp-ico stop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></span>
+        <div class="lp-it">
+          <div class="lp-it-t">睡眠模式</div>
+          <div class="lp-it-a">氛围灯 暖白 15% · 蜂鸣器 已关闭</div>
+        </div>
+        <span class="lp-st stop"><i></i>已停止</span>
+        <span class="lp-chev"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+
+      </div>
+
+      <span class="lp-edge"></span>
+    </div>
+    <figcaption>
+      <b>LP1-B · 逻辑程序首页 · 总览（当前程序「离家模式」异常）</b>
+      <span>当被启用的程序执行失败时（同一时刻仍只有这一个程序处于激活状态）：该行加琥珀描边、左侧色条与图标转琥珀、状态胶囊为「异常」，并多出一行 12.5px 琥珀原因「CH1 继电器离线，动作未执行」；其余程序为已停止（灰）或依赖缺失（观影模式）；标题下小字变「共 4 个 · 当前程序异常 · 1 个依赖缺失」（异常琥珀高亮）；点按异常行进入 LP3 异常详情。</span>
+    </figcaption>
+  </figure>
+
+  <!-- LP2 详情 · 回家模式 -->
+  <figure>
+    <div class="lp-screen">
+      <div class="lp-back"><svg width="20" height="20" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4 5.8 9 11 14"/></svg></div>
+      <div class="lp-sub-t">回家模式</div>
+
+      <div class="lp-hero">
+        <div class="lp-hrow">
+          <span class="lp-dico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/></svg></span>
+          <div class="lp-hinfo">
+            <span class="lp-st run"><i></i>运行中</span>
+            <div class="lp-hmeta">最近触发 今天 18:00:12</div>
+          </div>
+        </div>
+        <div class="lp-chips">
+          <span class="lp-chip"><i style="background:#34c759"></i>检测·雷达CH4</span>
+          <span class="lp-chip"><i style="background:#34c759"></i>执行·氛围灯</span>
+          <span class="lp-chip"><i style="background:#34c759"></i>执行·CH1继电器</span>
+        </div>
+      </div>
+
+      <div class="lp-card" style="top:186px">
+        <h4>当前动作</h4>
+        <div class="lp-row">
+          <span class="dot" style="background:#FF8D29"></span>
+          <span class="nm">氛围灯</span>
+          <span class="vv">暖橙 · 亮度 60%</span>
+        </div>
+        <div class="lp-row">
+          <span class="dot" style="background:#4aa3ff"></span>
+          <span class="nm">客厅继电器</span>
+          <span class="vv">已开启</span>
+        </div>
+      </div>
+
+      <div class="lp-card" style="top:308px">
+        <h4>触发与记录</h4>
+        <div class="lp-kv"><span class="k">触发条件</span><span class="v">每天 18:00<br>或手机连接家中 WiFi</span></div>
+        <div class="lp-kv"><span class="k">最近触发</span><span class="v sm">今天 18:00:12</span></div>
+      </div>
+
+      <div class="lp-note">设备端仅预览 · 编辑请前往电脑端</div>
+      <span class="lp-edge"></span>
+    </div>
+    <figcaption>
+      <b>LP2 · 逻辑程序详情 · 回家模式（运行中）</b>
+      <span>点按首页「回家模式」整行进入：顶部 44px 返回圆钮 + 23px 程序名标题（不再叫「逻辑程序」）；状态卡：56px 圆角图标 + 「运行中」胶囊 + 「最近触发 今天 18:00:12」+ 所需插件 chips 三项均绿点在线：检测·雷达CH4、执行·氛围灯、执行·CH1继电器；「当前动作」卡：氛围灯 暖橙 · 亮度 60% / 客厅继电器 已开启；「触发与记录」卡：每天 18:00 或手机连接家中 WiFi、最近触发 今天 18:00:12；底部只读小字「设备端仅预览 · 编辑请前往电脑端」；左边缘 5×48 短条。</span>
+    </figcaption>
+  </figure>
+
+  <!-- LP3 详情 · 离家模式（异常） -->
+  <figure>
+    <div class="lp-screen">
+      <div class="lp-back"><svg width="20" height="20" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4 5.8 9 11 14"/></svg></div>
+      <div class="lp-sub-t">离家模式</div>
+
+      <div class="lp-hero">
+        <div class="lp-hrow">
+          <span class="lp-dico err"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4H5v16h4.5"/><path d="M12.5 8.2 16.3 12l-3.8 3.8"/><path d="M16.3 12H9"/></svg></span>
+          <div class="lp-hinfo">
+            <span class="lp-st err"><i></i>异常</span>
+            <div class="lp-hmeta">最近触发 今天 08:30:05</div>
+          </div>
+        </div>
+        <div class="lp-chips">
+          <span class="lp-chip"><i style="background:#34c759"></i>执行·氛围灯</span>
+          <span class="lp-chip warn"><i></i>执行·CH1继电器</span>
+        </div>
+        <div class="lp-reason"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.4 16.4 15.4H1.6L9 2.4Z"/><path d="M9 7v3.6"/><circle cx="9" cy="12.9" r=".8" fill="currentColor" stroke="none"/></svg>CH1 继电器离线，动作未执行</div>
+      </div>
+
+      <div class="lp-card" style="top:218px">
+        <h4>当前动作</h4>
+        <div class="lp-row off">
+          <span class="dot" style="background:#3a414c"></span>
+          <span class="nm">氛围灯</span>
+          <span class="vv">已关闭</span>
+        </div>
+        <div class="lp-row bad">
+          <span class="dot" style="background:#ffb020"></span>
+          <span class="nm">客厅继电器</span>
+          <span class="vv">未执行</span>
+        </div>
+      </div>
+
+      <div class="lp-card" style="top:340px">
+        <h4>触发与记录</h4>
+        <div class="lp-kv"><span class="k">触发条件</span><span class="v">每天 08:30<br>或手机离开家中</span></div>
+        <div class="lp-kv"><span class="k">最近触发</span><span class="v sm">今天 08:30:05</span></div>
+      </div>
+
+      <span class="lp-edge"></span>
+    </div>
+    <figcaption>
+      <b>LP3 · 逻辑程序详情 · 离家模式（异常）</b>
+      <span>点按首页「离家模式」异常行进入：图标转琥珀、状态胶囊「异常」；状态卡内新增 13px 琥珀原因行「CH1 继电器离线，动作未执行」（带 16px 警示三角）；所需插件 chips：执行·氛围灯 绿点在线、执行·CH1继电器 琥珀告警（离线导致未执行）；当前动作：氛围灯 已关闭（灰）/ 客厅继电器 未执行（琥珀）；触发与记录保留；异常屏底部不放只读小字，画面让位给原因与动作；左边缘 5×48 短条。</span>
+    </figcaption>
+  </figure>
+
+  <!-- LP4 详情 · 观影模式（无法启动 · 依赖缺失） -->
+  <figure>
+    <div class="lp-screen">
+      <div class="lp-back"><svg width="20" height="20" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4 5.8 9 11 14"/></svg></div>
+      <div class="lp-sub-t">观影模式</div>
+
+      <div class="lp-hero miss">
+        <div class="lp-hrow">
+          <span class="lp-dico miss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10.2 9.4 14.6 12l-4.4 2.6z"/></svg></span>
+          <div class="lp-hinfo">
+            <span class="lp-st miss"><i></i>无法启动</span>
+            <div class="lp-hmeta">缺少 1 个插件 · 检测通过后可启动</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lp-card" style="top:150px">
+        <h4>所需插件（3 个）</h4>
+        <div class="lp-row">
+          <span class="lp-tag det">检测</span>
+          <span class="nm">环境光传感器</span>
+          <span class="vv no">未接入</span>
+        </div>
+        <div class="lp-row">
+          <span class="lp-tag act">执行</span>
+          <span class="nm">氛围灯</span>
+          <span class="vv ok">已接入</span>
+        </div>
+        <div class="lp-row">
+          <span class="lp-tag act">执行</span>
+          <span class="nm">CH3 照明灯</span>
+          <span class="vv ok">已接入</span>
+        </div>
+      </div>
+
+      <div class="lp-card" style="top:314px">
+        <h4>配置动作（启动后生效）</h4>
+        <div class="lp-row">
+          <span class="dot" style="background:#1AB2FF"></span>
+          <span class="nm">氛围灯</span>
+          <span class="vv">冰蓝 · 亮度 35%</span>
+        </div>
+        <div class="lp-row">
+          <span class="dot" style="background:#3a414c"></span>
+          <span class="nm">照明灯</span>
+          <span class="vv">已关闭</span>
+        </div>
+      </div>
+
+      <div class="lp-note">接入缺失插件后自动重新检测 · 通过即可启动</div>
+      <span class="lp-edge"></span>
+    </div>
+    <figcaption>
+      <b>LP4 · 启动前依赖检查 · 观影模式无法启动（依赖缺失）</b>
+      <span>每个逻辑启动前逐一校验所需插件是否接入并在线：检测插件（雷达 / 环境光传感器等）与执行插件（氛围灯 / 继电器 / 照明灯等）任一缺失即拒绝启动。本屏示例：观影模式缺少「环境光传感器（CH5）」——状态卡为琥珀虚线描边 + 56px 琥珀图标 + 虚线「无法启动」胶囊 + 副行「缺少 1 个插件 · 检测通过后可启动」；「所需插件（3 个）」卡逐项列出 22px 角色标签（检测 / 执行）+ 插件名 + 接入状态（未接入 琥珀 / 已接入 绿）；「配置动作（启动后生效）」卡预览该程序原本要执行的动作；底部提示「接入缺失插件后自动重新检测 · 通过即可启动」；设备端只读，不提供强制启动。</span>
+    </figcaption>
+  </figure>
+
+  <!-- LP5 空态 -->
+  <figure>
+    <div class="lp-screen">
+      <div class="lp-head"><div class="lp-title">逻辑程序</div></div>
+      <div class="lp-home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/></svg></div>
+
+      <div class="lp-empty">
+        <div class="lp-eico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5.5" r="2.4"/><circle cx="18" cy="5.5" r="2.4"/><circle cx="12" cy="18.5" r="2.4"/><path d="M7.8 7.2 10.8 16.4M16.2 7.2 13.2 16.4"/></svg></div>
+        <h3>暂无逻辑程序</h3>
+        <p>请在电脑端添加逻辑程序<br>添加后将自动同步到这里</p>
+      </div>
+
+      <span class="lp-edge"></span>
+    </div>
+    <figcaption>
+      <b>LP5 · 逻辑程序首页 · 空态（上位机未下发逻辑程序）</b>
+      <span>上位机未下发任何逻辑程序时首页不显示列表与计数：居中 76px 流程图标 + 「暂无逻辑程序」21px + 「请在电脑端添加逻辑程序，添加后将自动同步到这里」；仅保留右上 44px 圆形主页按钮与左边缘短条，避免设备端误改配置。</span>
+    </figcaption>
+  </figure>
+
+</div>
+
+<div class="foot">示意稿：程序名（上位机配置）、设备、时间均为占位；预览画布 480×480，真机 460×460 等比缩约 4%。</div>
+
+</body>
+</html>

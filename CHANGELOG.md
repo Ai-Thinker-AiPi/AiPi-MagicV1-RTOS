@@ -1,5 +1,14 @@
 # 变更记录
 
+## 未发布 — 逻辑程序页框架与滑动切换（2026-12-31）
+
+- **新增逻辑程序页 `s_lp`**（`app/ui/axk_home_ui.c`）：位于主页左侧的只读页面。主页**右滑**进入（≥24px 且方向占优，页从 x=-460 跟手滑入），页内**左滑**回主页或点右上 42px 主页圆钮；右滑不切页。动画复用同一套：`axk_gest_anim_ms()` + `lv_anim_path_ease_in_out`、松手 350ms 左右、60ms 延迟释放、`s_lp_cover` 垫底避免重画主页；用 `s_lp_x` 状态跟踪 x（不用新建对象同帧未刷新的 `lv_obj_get_x`）。
+- **页面内容（本阶段）**：标题「逻辑程序」、右上主页圆钮、左边缘 5×46 蓝条、**LP5 空态**（76px 圆 + 流程图标 +「暂无逻辑程序」+ 两行说明）。列表/详情/依赖缺失控件按 `docs/logic-program-ui-plan.md` 单独开发。
+- **资源**：`docs/lp_ui/AiPi逻辑程序_预览.html` 设计源；`tools/lp_ui/`（`gen_fonts.sh`、`render_lp_assets.mjs`、`gen_icons.py`、README）；新增 `app/ui/axk_lp_font_title.c`（21px Bold：逻辑程序/暂无）、`axk_lp_font_body.c`（13px Regular）、`axk_lp_icons.c`（`axk_lp_icon_home` 20×20、`axk_lp_icon_flow` 34×34，白色 ARGB 运行时 recolor），`CMakeLists.txt` 登记。
+- **调试命令**（`AXK_UI_RGB_DEBUG_SHELL`，默认 0，发布固件不编入）：`rgb lp open|close|status` 供研发验证。
+- **计划文档**：`docs/logic-program-ui-plan.md` —— 六屏状态/控件清单、数据缺口、`program.catalog` 元数据通道（产品侧拦截）、运行时状态扩展（最近触发/动作轨迹/依赖检查/run 门禁）、列表/详情 UI 方案、M1–M5 里程碑与验收清单。
+- **验证**：host 422 checks 全过；固件构建通过；调试版（macro=1）实机 `rgb lp open` → `lp anim x -460->0 dur=350ms`、状态 `built=1 open=1 x=0`；`rgb lp close` → `lp anim x 0->-460 dur=350ms`、`lp closed`/`lp released deferred` → `built=0 open=0 x=-460`；期间 RGB 页 open/close 回归正常。
+
 ## 未发布 — 氛围灯页逻辑程序占用提示（R3/R4）（2026-12-31）
 
 - **R3/R4 状态机**（`app/ui/axk_home_ui.c`）：新增 200ms 刷新（仅氛围灯页打开期间）：逻辑程序运行且其 `cap_ref` 引用 `led.fill/led.power`（plugin 0, cap 20/21）时进入 **R3 锁定态**——圆盘/亮度卡/文字/电源开关整体降透明至约 42% 并禁用触摸，底部 420×73 快捷色托盘替换为琥珀提示条「逻辑程序正在控制 / 灯环颜色与亮度由逻辑程序调节，手动操作已禁用」+「接管」按钮；点「接管」进入 **R4 已接管态**——提示条转蓝（「已接管手动控制 / 逻辑程序已暂停灯环控制，本次修改优先」+「恢复自动」），控件恢复可用。R3 下界面按规则侧最新灯色/开关快照同步显示（色票/亮度数值/圆盘滑块/开关）；R4 下保持手动值；「恢复自动」后等规则下一次写灯再取回显示。逻辑程序停止/换成不引用灯环的程序或重载新程序时自动退出接管/恢复托盘。页面未打开或无逻辑程序引用灯环时行为与原先完全一致。

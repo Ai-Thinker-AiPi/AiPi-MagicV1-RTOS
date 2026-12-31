@@ -100,6 +100,11 @@ extern const lv_font_t axk_rgb_font_auto14;
 extern const lv_font_t axk_rgb_font_auto11;
 extern const lv_image_dsc_t axk_rgb_icon_lock;
 extern const lv_image_dsc_t axk_rgb_icon_check;
+/* 逻辑程序页（s_lp）：微软雅黑 Bold 21 / Regular 13 + 20px home / 34px flow 图标 */
+extern const lv_font_t axk_lp_font_title;
+extern const lv_font_t axk_lp_font_body;
+extern const lv_image_dsc_t axk_lp_icon_home;
+extern const lv_image_dsc_t axk_lp_icon_flow;
 
 static void axk_home_plugin_fmt_value(const axk_ch_slot_t *slot, uint32_t fi, char *out, size_t n);
 
@@ -2771,7 +2776,28 @@ static uint8_t s_rgb_prog_syncing;          /* 1 = 正在把规则灯色同步�
 #endif
 #if AXK_UI_RGB_DEBUG_SHELL
 static volatile uint8_t s_dbg_rgb_req;      /* 1=open 2=close 3=takeover 4=restore 5=status（1s 刷新 timer 在 LVGL 上下文消费） */
+static volatile uint8_t s_dbg_lp_req;       /* 1=open 2=close 3=status（同上；lp 调试用） */
 #endif
+
+/* ---- 逻辑程序页 s_lp（位于主页左侧：主页右滑进入、页内左滑/右上主页圆钮回主页） ---- */
+static lv_obj_t *s_lp;
+static lv_obj_t *s_lp_cover;            /* 页面垫底（与 s_rgb_cover 同法，避免每帧重画主页） */
+static uint8_t s_lp_open;
+static uint8_t s_lp_closing;
+static uint8_t s_lp_animating;
+static int32_t s_lp_x = -460;           /* 页面当前 x（-460=主页左侧隐藏；0=在屏）。
+                                         * 不用 lv_obj_get_x(s_lp)：新建对象同帧 coords 未刷新会读到 0 */
+static uint8_t s_lp_drag;               /* 1 = 主页右滑切页候选（未显页） */
+static uint8_t s_lp_drag_shown;
+static int32_t s_lp_drag_start_x;
+static int32_t s_lp_drag_start_y;
+static int32_t s_lp_drag_dx;
+static uint8_t s_lp_close_drag;         /* 1 = 逻辑程序页左滑回主页候选 */
+static int32_t s_lp_close_start_x;
+static int32_t s_lp_close_start_y;
+static int32_t s_lp_close_dx;
+static uint8_t s_lp_close_shown;
+static lv_timer_t *s_lp_cleanup_timer;
 
 static void axk_home_rgb_update_ui(void);
 static void axk_home_rgb_apply_now(void);
@@ -2788,6 +2814,13 @@ static void axk_home_rgb_prog_refresh(void);
 static void axk_home_rgb_prog_apply_mode(uint8_t mode);
 static void axk_home_rgb_sync_from_led_cap(uint8_t r, uint8_t g, uint8_t b, uint8_t on);
 static void axk_home_rgb_auto_btn_cb(lv_event_t *e);
+static void axk_home_lp_open(void);
+static void axk_home_lp_close(int8_t dir);
+static void axk_home_lp_ensure(void);
+static void axk_home_lp_release(void);
+static void axk_home_lp_set_x(int32_t x);
+static void axk_home_lp_cover_show(void);
+static void axk_home_lp_cover_hide(void);
 static void axk_home_cc_tile_long_cb(lv_event_t *e);
 
 static void axk_home_cc_refresh(void);
@@ -5024,6 +5057,253 @@ static void axk_home_rgb_release(void)
     s_rgb_ui_sel = 0xFEU;
     s_rgb_ui_tickmask = 0xFFFFU;
     s_rgb_ui_chip_w = -1;
+}
+
+/* =====================================================================
+ * 逻辑程序页（s_lp）—— 位于主页左侧的只读页面
+ *   入口：主页右滑（手指右移，页从 x=-460 跟手滑入）；
+ *   离开：页内左滑（回主页）或右上 42px 圆形主页按钮；
+ *   动画：与氛围灯/设置页同一套引擎 —— 阈值 24px、松手 axk_gest_anim_ms + ease-in-out。
+ *   当前只实现页面框架 + 空态（LP5）；列表/详情/依赖缺失等控件见
+ *   docs/logic-program-ui-plan.md（单独开发计划）。
+ * ===================================================================== */
+static void axk_home_lp_set_x(int32_t x)
+{
+    s_lp_x = x;
+    if (s_lp != NULL) {
+        lv_obj_set_x(s_lp, x);
+    }
+    if (s_lp_cover != NULL) {
+        lv_obj_set_x(s_lp_cover, x);
+    }
+}
+
+static void axk_home_lp_cover_show(void)
+{
+    int32_t idx;
+
+    if ((s_lp == NULL) || (s_lp_cover == NULL)) {
+        return;
+    }
+    lv_obj_remove_flag(s_lp_cover, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(s_lp_cover, s_lp_x);
+    idx = lv_obj_get_index(s_lp);
+    if (idx > 0) {
+        lv_obj_move_to_index(s_lp_cover, idx - 1);
+    }
+}
+
+static void axk_home_lp_cover_hide(void)
+{
+    if (s_lp_cover != NULL) {
+        lv_obj_add_flag(s_lp_cover, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void axk_home_lp_x_exec(void *var, int32_t v)
+{
+    (void)var;
+    axk_home_lp_set_x(v);
+}
+
+static void axk_home_lp_cleanup_cb(lv_timer_t *t)
+{
+    s_lp_cleanup_timer = NULL;
+    lv_timer_delete(t);
+    if ((s_lp == NULL) || (s_lp_open != 0U) || (s_lp_closing != 0U) || (s_lp_animating != 0U) ||
+        (s_lp_drag != 0U) || (s_lp_drag_shown != 0U) || (s_lp_close_drag != 0U) ||
+        (s_lp_close_shown != 0U)) {
+        return;
+    }
+    axk_home_lp_release();
+    AXK_LOGI("[ui] lp released deferred (cleanup done)");
+}
+
+static void axk_home_lp_close_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_lp == NULL) {
+        return;
+    }
+    lv_obj_set_pos(s_lp, -460, 0);
+    s_lp_x = -460;
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
+    s_lp_closing = 0U;
+    s_lp_animating = 0U;
+    axk_home_lp_cover_hide();
+    if (s_lp_cleanup_timer != NULL) {
+        lv_timer_delete(s_lp_cleanup_timer);
+        s_lp_cleanup_timer = NULL;
+    }
+    s_lp_cleanup_timer = lv_timer_create(axk_home_lp_cleanup_cb, 60U, NULL);
+    if (s_lp_cleanup_timer == NULL) {
+        axk_home_lp_release();
+    }
+    AXK_LOGI("[ui] lp closed (cleanup deferred 60ms)");
+}
+
+static void axk_home_lp_open_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_lp != NULL) {
+        axk_home_lp_set_x(0);
+        lv_obj_invalidate(s_lp);
+    }
+    s_lp_animating = 0U;
+}
+
+static void axk_home_lp_anim_x(int32_t to, lv_anim_completed_cb_t done)
+{
+    lv_anim_t a;
+    int32_t from = s_lp_x;
+    int32_t vx = axk_gest_vel_axis(0U);
+    uint32_t dur = axk_gest_anim_ms(to - from, vx);
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_lp);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_time(&a, dur);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, axk_home_lp_x_exec);
+    lv_anim_set_completed_cb(&a, done);
+    (void)lv_anim_start(&a);
+    AXK_LOGI("[ui] lp anim x %d->%d dur=%u ms (vx=%d px/s)", (int)from, (int)to, (unsigned)dur,
+             (int)vx);
+}
+
+static void axk_home_lp_home_cb(lv_event_t *e)
+{
+    if (!axk_home_click_is_tap(e)) {
+        return;
+    }
+    if ((s_lp != NULL) && (s_lp_open != 0U)) {
+        axk_home_lp_close(1);
+        AXK_LOGI("[ui] lp home button -> close");
+    }
+}
+
+static void axk_home_lp_create(lv_obj_t *s)
+{
+    lv_obj_t *home_btn;
+    lv_obj_t *ico;
+    lv_obj_t *img;
+    lv_obj_t *tx;
+
+    /* 页容器/垫底同 s_rgb：460×460、圆角 13、深色底；初始在主页左侧 x=-460 */
+    s_lp = axk_home_box(s, -460, 0, 460, 460, 13, AXK_RGB_COL_BG, LV_OPA_COVER,
+                        AXK_RGB_COL_BD, LV_OPA_COVER, 1);
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
+    s_lp_cover = axk_home_box(s, -460, 0, 460, 460, 0, AXK_RGB_COL_BG, LV_OPA_COVER,
+                              0, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_lp_cover, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(s_lp_cover, lv_obj_get_index(s_lp));
+
+    /* 标题（HTML .lp-head 左 16 + padding 6、22px Bold → 460 坐标 (21,10) 21px） */
+    (void)axk_home_label(s_lp, "逻辑程序", 0xFFFFFFU, &axk_lp_font_title, 21, 10);
+
+    /* 右上 44px 圆形主页按钮（HTML right 14/top 8 → 460: 42px @ (405,8)） */
+    home_btn = axk_home_box(s_lp, 405, 8, 42, 42, LV_RADIUS_CIRCLE, 0x0D1014U, LV_OPA_COVER,
+                            0x2B313AU, LV_OPA_COVER, 1);
+    lv_obj_add_flag(home_btn, LV_OBJ_FLAG_CLICKABLE);
+    img = axk_home_pic(home_btn, &axk_lp_icon_home, 11, 11);
+    lv_obj_set_style_image_recolor(img, lv_color_hex(0xC9CED6U), 0);
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(home_btn, axk_home_lp_home_cb, LV_EVENT_CLICKED, NULL);
+
+    /* 左边缘 5×46 蓝色短条（可左滑回主页；与氛围灯页同款） */
+    (void)axk_home_box(s_lp, 0, 207, 5, 46, 3, AXK_CC_COL_BLUE, LV_OPA_COVER, 0, LV_OPA_TRANSP, 0);
+
+    /* LP5 空态（上位机未下发逻辑程序时）：76px 圆 + 流程图标 + 标题 + 两行说明 */
+    ico = axk_home_box(s_lp, 193, 140, 73, 73, LV_RADIUS_CIRCLE, 0x0D1117U, LV_OPA_COVER,
+                       0x232B36U, LV_OPA_COVER, 1);
+    img = axk_home_pic(ico, &axk_lp_icon_flow, 19, 19);
+    lv_obj_set_style_image_recolor(img, lv_color_hex(0x5B6675U), 0);
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+    tx = axk_home_label(s_lp, "暂无逻辑程序", 0xEEF1F5U, &axk_lp_font_title, 0, 228);
+    lv_obj_set_width(tx, 460);
+    lv_obj_set_style_text_align(tx, LV_TEXT_ALIGN_CENTER, 0);
+    tx = axk_home_label(s_lp, "请在电脑端添加逻辑程序", 0x8A929EU, &axk_lp_font_body, 0, 264);
+    lv_obj_set_width(tx, 460);
+    lv_obj_set_style_text_align(tx, LV_TEXT_ALIGN_CENTER, 0);
+    tx = axk_home_label(s_lp, "添加后将自动同步到这里", 0x8A929EU, &axk_lp_font_body, 0, 284);
+    lv_obj_set_width(tx, 460);
+    lv_obj_set_style_text_align(tx, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(s_lp, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    axk_home_gesture_bubble(s_lp);
+}
+
+static void axk_home_lp_ensure(void)
+{
+    if ((s_lp == NULL) && (s_home_screen != NULL)) {
+        axk_home_lp_create(s_home_screen);
+    }
+}
+
+static void axk_home_lp_release(void)
+{
+    if (s_lp_cover != NULL) {
+        lv_obj_delete(s_lp_cover);
+        s_lp_cover = NULL;
+    }
+    if (s_lp != NULL) {
+        lv_obj_delete(s_lp);
+        s_lp = NULL;
+    }
+    s_lp_x = -460;
+}
+
+static void axk_home_lp_open(void)
+{
+    int32_t x;
+
+    if (s_lp_open != 0U) {
+        return;
+    }
+    if (s_lp_cleanup_timer != NULL) {
+        lv_timer_delete(s_lp_cleanup_timer);
+        s_lp_cleanup_timer = NULL;
+    }
+    axk_home_lp_ensure();
+    if (s_lp == NULL) {
+        return;
+    }
+    s_lp_open = 1U;
+    s_lp_closing = 0U;
+    s_lp_drag = 0U;
+    s_lp_drag_shown = 0U;
+    s_lp_close_drag = 0U;
+    s_lp_close_shown = 0U;
+    (void)lv_anim_delete(s_lp, axk_home_lp_x_exec);
+    lv_obj_remove_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_lp);
+    axk_home_lp_cover_show();
+    x = s_lp_x;
+    s_lp_animating = (x != 0) ? 1U : 0U;
+    if (x != 0) {
+        axk_home_lp_anim_x(0, axk_home_lp_open_done);
+    }
+    AXK_LOGI("[ui] lp open");
+}
+
+static void axk_home_lp_close(int8_t dir)
+{
+    (void)dir;
+    if ((s_lp == NULL) || (s_lp_open == 0U)) {
+        return;
+    }
+    s_lp_open = 0U;
+    s_lp_close_drag = 0U;
+    s_lp_close_shown = 0U;
+    s_lp_drag = 0U;
+    s_lp_drag_shown = 0U;
+    s_lp_closing = 1U;
+    s_lp_animating = 1U;
+    (void)lv_anim_delete(s_lp, axk_home_lp_x_exec);
+    axk_home_lp_anim_x(-460, axk_home_lp_close_done);
+    AXK_LOGI("[ui] lp close");
 }
 
 /* =====================================================================
@@ -8355,6 +8635,12 @@ static void axk_home_cc_pressed(lv_point_t p)
     s_rgb_close_drag = 0U;
     s_rgb_close_dx = 0;
     s_rgb_close_shown = 0U;
+    s_lp_drag = 0U;
+    s_lp_drag_shown = 0U;
+    s_lp_drag_dx = 0;
+    s_lp_close_drag = 0U;
+    s_lp_close_dx = 0;
+    s_lp_close_shown = 0U;
     s_set_drag = 0U;
     s_set_drag_shown = 0U;
     s_set_drag_dy = 0;
@@ -8364,12 +8650,17 @@ static void axk_home_cc_pressed(lv_point_t p)
     if ((s_cc_open == 0U) && (s_cc_closing == 0U) && (s_card_modal == NULL) &&
         (s_wifi_modal == NULL) && (s_alert_modal == NULL) && (s_wfg_modal == NULL)) {
         if ((s_rgb_open == 0U) && (s_rgb_closing == 0U) && (s_rgb_animating == 0U) &&
+            (s_lp_open == 0U) && (s_lp_closing == 0U) && (s_lp_animating == 0U) &&
             (s_set_open == 0U) && (s_set_closing == 0U) && (s_set_animating == 0U) &&
             (s_upd_active == 0U)) {
-            /* 主页横向滑动 → 氛围灯页跟手（左滑下一页 / 右滑上一页；与任意位置下拉按方向仲裁） */
+            /* 主页横向滑动 → 左滑下一屏（氛围灯）/ 右滑上一屏（逻辑程序，主页面左侧）；
+             * 与任意位置下拉按方向仲裁 */
             s_rgb_drag = 1U;
             s_rgb_drag_start_x = p.x;
             s_rgb_drag_start_y = p.y;
+            s_lp_drag = 1U;
+            s_lp_drag_start_x = p.x;
+            s_lp_drag_start_y = p.y;
             /* 主页纵向候选：上滑 → 系统设置页（与左滑共用同一套阈值/跟手/动画） */
             s_set_drag = 1U;
             s_set_drag_start_x = p.x;
@@ -8394,6 +8685,12 @@ static void axk_home_cc_pressed(lv_point_t p)
         s_rgb_close_start_x = p.x;
         s_rgb_close_start_y = p.y;
     }
+    if ((s_lp_open != 0U) && (s_lp_closing == 0U) && (s_lp_animating == 0U)) {
+        /* 逻辑程序页：只支持左滑回主页（右滑不切页；阈值见 PRESSING） */
+        s_lp_close_drag = 1U;
+        s_lp_close_start_x = p.x;
+        s_lp_close_start_y = p.y;
+    }
     if ((s_set_open != 0U) && (s_set_closing == 0U) && (s_set_animating == 0U) &&
         (s_upd_active == 0U) && (s_set_cur == AXK_SET_P_MAIN)) {
         /* 设置主页：上/下滑关闭（上滑下一屏回主页 / 下滑退回主页；阈值见 PRESSING） */
@@ -8409,6 +8706,79 @@ static void axk_home_cc_pressing(lv_point_t p)
     int32_t dy;
 
     axk_gest_vel_add(p);
+    if (s_lp_drag != 0U) {
+        int32_t dxl = p.x - s_lp_drag_start_x;
+        int32_t dyl = p.y - s_lp_drag_start_y;
+        int32_t adx = (dxl >= 0) ? dxl : -dxl;
+        int32_t ady = (dyl >= 0) ? dyl : -dyl;
+
+        if (s_lp_drag_shown == 0U) {
+            if ((dxl > 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                /* 主页右滑 ≥24px 且水平占优 → 上一屏（逻辑程序）：页在左侧，从 x=-460 跟手滑入 */
+                s_rgb_drag = 0U;
+                s_set_drag = 0U;
+                s_cc_drag = 0U;
+                if (s_cc_drag_shown != 0U) {
+                    s_cc_drag_shown = 0U;
+                    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_set_pos(s_cc, 0, 0);
+                    axk_home_cc_release();
+                }
+                axk_home_lp_ensure();
+                if (s_lp == NULL) {
+                    s_lp_drag = 0U;
+                    return;
+                }
+                lv_obj_remove_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(s_lp);
+                axk_home_lp_cover_show();
+                s_lp_drag_shown = 1U;
+            } else if ((dxl < 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                s_lp_drag = 0U;   /* 左滑交给后面的 s_rgb_drag（下一屏=氛围灯） */
+            } else if ((dyl > 0) && (ady >= AXK_CC_SWIPE_DOWN_START) && (ady * 2 > adx * 3)) {
+                s_lp_drag = 0U;   /* 下滑交给任意位置下拉（CC） */
+            } else {
+                return;
+            }
+        }
+        if (s_lp_drag_shown != 0U) {
+            if (dxl < 0) {
+                dxl = 0;
+            }
+            if (dxl > 460) {
+                dxl = 460;
+            }
+            s_lp_drag_dx = dxl;
+            axk_home_lp_set_x(dxl - 460);
+            return;
+        }
+    }
+    if (s_lp_close_drag != 0U) {
+        int32_t dxc = p.x - s_lp_close_start_x;
+        int32_t dyc = p.y - s_lp_close_start_y;
+        int32_t adx = (dxc >= 0) ? dxc : -dxc;
+        int32_t ady = (dyc >= 0) ? dyc : -dyc;
+
+        if (s_lp_close_shown == 0U) {
+            if ((dxc < 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                s_lp_close_shown = 1U;
+            } else if ((dxc > 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
+                s_lp_close_drag = 0U;   /* 逻辑程序页只支持左滑回主页：右滑不切页 */
+                return;
+            } else {
+                return;
+            }
+        }
+        if (dxc > 0) {
+            dxc = 0;
+        }
+        if (dxc < -460) {
+            dxc = -460;
+        }
+        s_lp_close_dx = dxc;
+        axk_home_lp_set_x(dxc);
+        return;
+    }
     if (s_set_close_drag != 0U) {
         int32_t dxs = p.x - s_set_close_start_x;
         int32_t dys = p.y - s_set_close_start_y;
@@ -8521,6 +8891,7 @@ static void axk_home_cc_pressing(lv_point_t p)
             }
             if ((dxr < 0) && (adx >= AXK_RGB_SWIPE_START) && (adx * 2 > ady * 3)) {
                 /* 左滑 ≥24px 且水平占优 → 下一页（氛围灯）；优先于任意位置下拉 */
+                s_lp_drag = 0U;
                 s_cc_drag = 0U;
                 if (s_cc_drag_shown != 0U) {
                     s_cc_drag_shown = 0U;
@@ -8662,6 +9033,38 @@ static void axk_home_cc_released(void)
             return;
         }
     }
+    if (s_lp_close_drag != 0U) {
+        int32_t dxc = s_lp_close_dx;
+
+        s_lp_close_drag = 0U;
+        s_lp_close_shown = 0U;
+        if (dxc < 0) {
+            axk_home_lp_close(1);    /* 左滑 → 回主页 */
+            AXK_LOGI("[ui] lp drag close dx=%d", (int)dxc);
+        } else {
+            axk_home_lp_set_x(0);
+        }
+        return;
+    }
+    if (s_lp_drag != 0U) {
+        uint8_t shown = s_lp_drag_shown;
+        int32_t dxl = s_lp_drag_dx;
+
+        s_lp_drag = 0U;
+        s_lp_drag_shown = 0U;
+        if (shown != 0U) {
+            if (dxl > 0) {
+                axk_home_lp_open();      /* 从当前 x 动画到 0 */
+                AXK_LOGI("[ui] lp release open dx=%d", (int)dxl);
+            } else {
+                lv_obj_add_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_pos(s_lp, -460, 0);
+                axk_home_lp_cover_hide();
+                axk_home_lp_release();
+            }
+            return;
+        }
+    }
     if (s_rgb_close_drag != 0U) {
         int32_t dxc = s_rgb_close_dx;
 
@@ -8763,6 +9166,21 @@ static void axk_home_cc_lost(void)
         }
         s_set_drag = 0U;
         s_set_drag_shown = 0U;
+    }
+    if (s_lp_close_drag != 0U) {
+        s_lp_close_drag = 0U;
+        s_lp_close_shown = 0U;
+        axk_home_lp_set_x(0);
+    }
+    if (s_lp_drag != 0U) {
+        if (s_lp_drag_shown != 0U) {
+            lv_obj_add_flag(s_lp, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(s_lp, -460, 0);
+            axk_home_lp_cover_hide();
+            axk_home_lp_release();
+        }
+        s_lp_drag = 0U;
+        s_lp_drag_shown = 0U;
     }
     if (s_rgb_close_drag != 0U) {
         s_rgb_close_drag = 0U;
@@ -8932,16 +9350,36 @@ static void axk_home_refresh_cb(lv_timer_t *t)
         }
     }
 #endif
+#if AXK_UI_RGB_DEBUG_SHELL
+    if (s_dbg_lp_req != 0U) {
+        uint8_t req = s_dbg_lp_req;
+
+        s_dbg_lp_req = 0U;
+        if (req == 1U) {
+            axk_home_lp_ensure();
+            axk_home_lp_open();
+        } else if (req == 2U) {
+            if (s_lp_open != 0U) {
+                axk_home_lp_close(1);
+            }
+        } else if (req == 3U) {
+            AXK_LOGI("[ui] lp dbg built=%u open=%u closing=%u animating=%u x=%d", (unsigned)(s_lp != NULL),
+                     (unsigned)s_lp_open, (unsigned)s_lp_closing, (unsigned)s_lp_animating, (int)s_lp_x);
+        }
+    }
+#endif
     axk_gcard_preview_poll(s_home_screen);
     gc_visible = ((s_rgb_open == 0U) && (s_rgb_closing == 0U) &&
+                  (s_lp_open == 0U) && (s_lp_closing == 0U) &&
                   (s_set_open == 0U) && (s_set_closing == 0U) && (s_upd_active == 0U) &&
                   (s_cc_open == 0U) && (s_cc_closing == 0U) && (s_wfg_modal == NULL) &&
                   (s_card_modal == NULL) && (s_wifi_modal == NULL) && (s_alert_modal == NULL)) ? 1U : 0U;
     /* 手势进行中暂停 gcard 每秒整树重建：gc_live_page_show() 的 lv_obj_clean() 会删掉当前触摸目标，
      * LVGL 就收不到 RELEASED/PRESS_LOST，控制中心会停在跟手的半展开位置（既不回缩也不展开）。
      * 候选在 PRESSED 即置位，直到 RELEASED/PRESS_LOST 才清零，所以按住期间都不重建；松手后下一拍恢复。 */
-    if ((s_cc_drag != 0U) || (s_rgb_drag != 0U) || (s_set_drag != 0U) ||
-        (s_cc_drag_up != 0U) || (s_rgb_close_drag != 0U) || (s_set_close_drag != 0U)) {
+    if ((s_cc_drag != 0U) || (s_rgb_drag != 0U) || (s_lp_drag != 0U) || (s_set_drag != 0U) ||
+        (s_cc_drag_up != 0U) || (s_rgb_close_drag != 0U) || (s_lp_close_drag != 0U) ||
+        (s_set_close_drag != 0U)) {
         gc_visible = 0U;
     }
     axk_gcard_live_poll(gc_visible);
@@ -9209,6 +9647,10 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
         lv_timer_delete(s_set_info_timer);
         s_set_info_timer = NULL;
     }
+    if (s_lp_cleanup_timer != NULL) {
+        lv_timer_delete(s_lp_cleanup_timer);
+        s_lp_cleanup_timer = NULL;
+    }
     if (s_set_upd_timer != NULL) {
         lv_timer_delete(s_set_upd_timer);
         s_set_upd_timer = NULL;
@@ -9235,6 +9677,18 @@ lv_obj_t *axk_home_ui_create(lv_obj_t *screen, uint8_t variant)
     s_cc_closing = 0U;
     s_cc_time_on = 1U;
     s_cc_led_on = 1U;
+    s_lp = NULL;
+    s_lp_cover = NULL;
+    s_lp_x = -460;
+    s_lp_open = 0U;
+    s_lp_closing = 0U;
+    s_lp_animating = 0U;
+    s_lp_drag = 0U;
+    s_lp_drag_shown = 0U;
+    s_lp_drag_dx = 0;
+    s_lp_close_drag = 0U;
+    s_lp_close_dx = 0;
+    s_lp_close_shown = 0U;
     s_rgb = NULL;
     s_rgb_cover = NULL;
     s_rgb_open = 0U;
@@ -9421,8 +9875,18 @@ static int rgb_cmd(int argc, char **argv)
         s_dbg_rgb_req = 4U;
     } else if (strcmp(argv[1], "status") == 0) {
         s_dbg_rgb_req = 5U;
+    } else if (strcmp(argv[1], "lp") == 0) {
+        if ((argc >= 3) && (strcmp(argv[2], "open") == 0)) {
+            s_dbg_lp_req = 1U;
+        } else if ((argc >= 3) && (strcmp(argv[2], "close") == 0)) {
+            s_dbg_lp_req = 2U;
+        } else if ((argc >= 3) && (strcmp(argv[2], "status") == 0)) {
+            s_dbg_lp_req = 3U;
+        } else {
+            AXK_LOGI("rgb lp: open | close | status");
+        }
     } else {
-        AXK_LOGI("rgb: open | close | takeover | restore | status");
+        AXK_LOGI("rgb: open | close | takeover | restore | status | lp ...");
     }
     return 0;
 }
